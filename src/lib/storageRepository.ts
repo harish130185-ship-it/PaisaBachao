@@ -1,0 +1,376 @@
+import { supabase } from './supabase';
+import {
+  V2_GUEST_STORAGE_KEY,
+  createDefaultAppState,
+} from './migrationV1';
+import {
+  DEFAULT_CATEGORIES,
+  DEFAULT_STORES,
+  type AppDataState,
+  type ExpenseCategory,
+  type ExpenseEntry,
+  type FamilyGroup,
+  type IncomeEntry,
+  type OfferEntry,
+  type PriceQuoteItem,
+  type RechargePlan,
+  type SavingsGoal,
+  type ShoppingItem,
+  type ShoppingList,
+  type StoreConfigItem,
+  type UserProfile,
+  type WishlistItem,
+} from '@/types/domain';
+import { todayIso } from './format';
+
+export function loadGuestState(): AppDataState {
+  try {
+    const raw = localStorage.getItem(V2_GUEST_STORAGE_KEY);
+    if (!raw) return createDefaultAppState();
+    const parsed = JSON.parse(raw) as Partial<AppDataState>;
+    const defaults = createDefaultAppState();
+    return {
+      ...defaults,
+      ...parsed,
+      profile: {
+        ...defaults.profile,
+        ...(parsed.profile ?? {}),
+        notifications: {
+          ...defaults.profile.notifications,
+          ...(parsed.profile?.notifications ?? {}),
+        },
+      },
+      categories: parsed.categories?.length ? parsed.categories : defaults.categories,
+      shoppingLists: parsed.shoppingLists?.length ? parsed.shoppingLists : defaults.shoppingLists,
+      storeConfigs: parsed.storeConfigs?.length ? parsed.storeConfigs : defaults.storeConfigs,
+      localFamilyLabels: parsed.localFamilyLabels?.length ? parsed.localFamilyLabels : defaults.localFamilyLabels,
+    };
+  } catch {
+    return createDefaultAppState();
+  }
+}
+
+export function saveGuestState(state: AppDataState): void {
+  try {
+    localStorage.setItem(V2_GUEST_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore quota errors gracefully
+  }
+}
+
+export async function loadSupabaseState(userId: string, email: string): Promise<AppDataState> {
+  if (!supabase) return createDefaultAppState();
+  const defaults = createDefaultAppState();
+
+  // Ensure profile exists
+  const { data: existingProfile } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', userId)
+    .maybeSingle();
+
+  let profileRow = existingProfile;
+  if (!profileRow) {
+    const { data: inserted } = await supabase
+      .from('profiles')
+      .upsert({
+        id: userId,
+        email,
+        name: email.split('@')[0] || 'PaisaBachao User',
+      })
+      .select()
+      .single();
+    profileRow = inserted;
+  }
+
+  const [
+    catRes,
+    incRes,
+    expRes,
+    goalRes,
+    listRes,
+    itemRes,
+    storeRes,
+    quoteRes,
+    wishRes,
+    planRes,
+    offerRes,
+    famMemRes,
+  ] = await Promise.all([
+    supabase.from('expense_categories').select('*').eq('user_id', userId),
+    supabase.from('incomes').select('*').eq('user_id', userId).order('received_date', { ascending: false }),
+    supabase.from('expenses').select('*').order('expense_date', { ascending: false }),
+    supabase.from('savings_goals').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+    supabase.from('shopping_lists').select('*').order('created_at', { ascending: true }),
+    supabase.from('shopping_items').select('*').order('created_at', { ascending: true }),
+    supabase.from('store_configs').select('*').eq('user_id', userId),
+    supabase.from('price_quotes').select('*').eq('user_id', userId).order('checked_at', { ascending: false }),
+    supabase.from('wishlist_items').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+    supabase.from('recharge_plans').select('*').eq('user_id', userId),
+    supabase.from('offers').select('*').eq('user_id', userId),
+    supabase.from('family_members').select('*'),
+  ]);
+
+  // Seed default categories if empty
+  let categories: ExpenseCategory[] = (catRes.data ?? []).map((c) => ({
+    id: c.id,
+    name: c.name,
+    monthlyLimit: c.monthly_limit !== null ? Number(c.monthly_limit) : null,
+    isDefault: Boolean(c.is_default),
+  }));
+
+  if (categories.length === 0) {
+    const { data: seededCats } = await supabase
+      .from('expense_categories')
+      .insert(DEFAULT_CATEGORIES.map((name) => ({ user_id: userId, name, is_default: true })))
+      .select();
+    categories = (seededCats ?? []).map((c) => ({
+      id: c.id,
+      name: c.name,
+      monthlyLimit: null,
+      isDefault: true,
+    }));
+  }
+
+  // Ensure at least one shopping list exists
+  let shoppingLists: ShoppingList[] = (listRes.data ?? []).map((l) => ({
+    id: l.id,
+    name: l.name,
+    isShared: Boolean(l.is_shared),
+    familyId: l.family_id,
+    createdAt: l.created_at?.slice(0, 10) || todayIso(),
+  }));
+
+  if (shoppingLists.length === 0) {
+    const { data: createdList } = await supabase
+      .from('shopping_lists')
+      .insert({ user_id: userId, name: 'Monthly Household Groceries', is_shared: false })
+      .select()
+      .single();
+    if (createdList) {
+      shoppingLists = [
+        {
+          id: createdList.id,
+          name: createdList.name,
+          isShared: false,
+          familyId: null,
+          createdAt: createdList.created_at?.slice(0, 10) || todayIso(),
+        },
+      ];
+    }
+  }
+
+  // Merge store configs with defaults
+  const storeMap = new Map<string, StoreConfigItem>(
+    DEFAULT_STORES.map((store) => [
+      store,
+      {
+        store,
+        deliveryFee: 0,
+        platformFee: 0,
+        minOrderAmount: 0,
+        freeDeliveryAbove: null,
+        discountAmount: 0,
+      },
+    ]),
+  );
+  for (const s of storeRes.data ?? []) {
+    storeMap.set(s.store_name, {
+      store: s.store_name,
+      deliveryFee: Number(s.delivery_fee || 0),
+      platformFee: Number(s.platform_fee || 0),
+      minOrderAmount: Number(s.min_order_amount || 0),
+      freeDeliveryAbove: s.free_delivery_above !== null ? Number(s.free_delivery_above) : null,
+      discountAmount: Number(s.discount_amount || 0),
+    });
+  }
+
+  // Resolve family group if user belongs to one
+  let familyGroup: FamilyGroup | null = null;
+  const membersList = famMemRes.data ?? [];
+  if (membersList.length > 0) {
+    const familyId = membersList[0].family_id;
+    const [{ data: groupRow }, { data: invitesRows }] = await Promise.all([
+      supabase.from('family_groups').select('*').eq('id', familyId).maybeSingle(),
+      supabase.from('family_invites').select('*').eq('family_id', familyId),
+    ]);
+
+    if (groupRow) {
+      familyGroup = {
+        id: groupRow.id,
+        name: groupRow.name,
+        ownerId: groupRow.owner_id,
+        sharedMonthlyBudget: Number(groupRow.shared_monthly_budget || 25000),
+        members: membersList
+          .filter((m) => m.family_id === familyId)
+          .map((m) => ({
+            id: m.id,
+            familyId: m.family_id,
+            userId: m.user_id,
+            displayName: m.display_name,
+            role: m.role,
+            joinedAt: m.joined_at,
+          })),
+        invites: (invitesRows ?? []).map((inv) => ({
+          id: inv.id,
+          familyId: inv.family_id,
+          invitedEmail: inv.invited_email,
+          inviteCode: inv.invite_code,
+          role: 'member',
+          status: inv.status,
+          expiresAt: inv.expires_at,
+        })),
+      };
+    }
+  }
+
+  const profile: UserProfile = {
+    id: userId,
+    email: profileRow?.email || email,
+    name: profileRow?.name || 'PaisaBachao User',
+    avatarUrl: profileRow?.avatar_url || null,
+    preferredLanguage: profileRow?.preferred_language || 'en',
+    city: profileRow?.city || '',
+    pinCode: profileRow?.pin_code || '',
+    monthlyBudget: Number(profileRow?.monthly_budget ?? 25000),
+    monthlyIncome: profileRow?.monthly_income !== null && profileRow?.monthly_income !== undefined ? Number(profileRow.monthly_income) : null,
+    approxGroceryExpense:
+      profileRow?.approx_grocery_expense !== null && profileRow?.approx_grocery_expense !== undefined
+        ? Number(profileRow.approx_grocery_expense)
+        : null,
+    familySize: Number(profileRow?.family_size ?? 1),
+    preferredPlatforms: Array.isArray(profileRow?.preferred_platforms)
+      ? profileRow.preferred_platforms
+      : defaults.profile.preferredPlatforms,
+    currency: profileRow?.currency === 'USD' ? 'USD' : 'INR',
+    notifications: profileRow?.notifications ?? defaults.profile.notifications,
+    onboardingCompleted: Boolean(profileRow?.onboarding_completed),
+    onboardingSkipped: Boolean(profileRow?.onboarding_skipped),
+    largeTextMode: false,
+  };
+
+  const incomes: IncomeEntry[] = (incRes.data ?? []).map((i) => ({
+    id: i.id,
+    source: i.source,
+    amount: Number(i.amount),
+    frequency: i.frequency,
+    receivedDate: i.received_date,
+    notes: i.notes ?? undefined,
+  }));
+
+  const expenses: ExpenseEntry[] = (expRes.data ?? []).map((e) => ({
+    id: e.id,
+    description: e.description,
+    amount: Number(e.amount),
+    category: e.category,
+    memberLabel: e.member_label,
+    date: e.expense_date,
+    visibility: e.visibility,
+    familyId: e.family_id,
+    isRecurring: Boolean(e.is_recurring),
+    recurrenceInterval: e.recurrence_interval,
+    nextDueDate: e.next_due_date,
+    billStoragePath: e.bill_storage_path,
+    notes: e.notes ?? undefined,
+  }));
+
+  const goals: SavingsGoal[] = (goalRes.data ?? []).map((g) => ({
+    id: g.id,
+    title: g.title,
+    targetAmount: Number(g.target_amount),
+    savedAmount: Number(g.saved_amount),
+    targetDate: g.target_date,
+    status: g.status,
+  }));
+
+  const shoppingItems: ShoppingItem[] = (itemRes.data ?? []).map((it) => ({
+    id: it.id,
+    listId: it.list_id,
+    name: it.name,
+    quantity: Number(it.quantity),
+    unit: it.unit,
+    preferredBrand: it.preferred_brand ?? '',
+    isCustom: Boolean(it.is_custom),
+    purchased: Boolean(it.purchased),
+    localShopPrice: it.local_shop_price !== null ? Number(it.local_shop_price) : null,
+  }));
+
+  const priceQuotes: PriceQuoteItem[] = (quoteRes.data ?? []).map((q) => ({
+    id: q.id,
+    itemId: q.item_id,
+    store: q.store_name,
+    price: Number(q.price),
+    packQuantity: Number(q.pack_quantity || 1),
+    packUnit: q.pack_unit || 'pack',
+    discountAmount: Number(q.discount_amount || 0),
+    inStock: Boolean(q.in_stock),
+    pinCode: q.pin_code ?? undefined,
+    dataSource: q.data_source || 'Manual entry',
+    isVerifiedLive: Boolean(q.is_verified_live),
+    checkedAt: q.checked_at,
+  }));
+
+  const wishlist: WishlistItem[] = (wishRes.data ?? []).map((w) => ({
+    id: w.id,
+    name: w.name,
+    storeName: w.store_name ?? undefined,
+    productUrl: w.product_url ?? undefined,
+    targetPrice: Number(w.target_price),
+    currentPrice: Number(w.current_price),
+    priceHistory: Array.isArray(w.price_history) ? w.price_history : [],
+    notifyChannel: w.notify_channel || 'in_app',
+    isPaused: Boolean(w.is_paused),
+    dataSource: w.data_source || 'Manual price check',
+    lastCheckedAt: w.last_checked_at,
+  }));
+
+  const rechargePlans: RechargePlan[] = (planRes.data ?? []).map((p) => ({
+    id: p.id,
+    operator: p.operator,
+    price: Number(p.price),
+    validityDays: Number(p.validity_days),
+    dailyData: p.daily_data ?? '',
+    totalData: p.total_data ?? '',
+    callingBenefits: p.calling_benefits ?? '',
+    smsBenefits: p.sms_benefits ?? '',
+    officialUrl: p.official_url ?? undefined,
+    dataSource: p.data_source || 'User-entered',
+    lastVerified: p.last_verified,
+    isUserPlan: true,
+  }));
+
+  const offers: OfferEntry[] = (offerRes.data ?? []).map((o) => ({
+    id: o.id,
+    title: o.title,
+    category: o.category,
+    merchant: o.merchant,
+    couponCode: o.coupon_code,
+    description: o.description ?? undefined,
+    terms: o.terms ?? undefined,
+    sourceUrl: o.source_url ?? undefined,
+    expiryDate: o.expiry_date,
+    lastVerifiedDate: o.last_verified_date,
+    isSponsored: Boolean(o.is_sponsored),
+  }));
+
+  const familyLabels = familyGroup
+    ? Array.from(new Set([profile.name, ...familyGroup.members.map((m) => m.displayName)]))
+    : [profile.name || 'Me'];
+
+  return {
+    profile,
+    categories,
+    incomes,
+    expenses,
+    goals,
+    shoppingLists,
+    shoppingItems,
+    storeConfigs: Array.from(storeMap.values()),
+    priceQuotes,
+    wishlist,
+    rechargePlans,
+    offers,
+    familyGroup,
+    localFamilyLabels: familyLabels,
+  };
+}

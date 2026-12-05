@@ -1,1 +1,30 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#075b40"><link rel="manifest" href="manifest.json"><link rel="stylesheet" href="style.css"><title>PaisaBachao</title></head><body><header><strong>₹ PaisaBachao</strong><small>Har Kharch Mein Bachat</small><select id="lang"><option value="en">English</option><option value="hi">हिंदी</option><option value="hg">Hinglish</option></select></header><nav id="nav"></nav><main id="main"></main><footer>Private local storage • No live retailer feeds connected</footer><script src="app.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#075b40" />
+    <meta
+      name="description"
+      content="PaisaBachao – Har Kharch Mein Bachat. Manage family budgets, track expenses, scan bills, compare prices and optimize your Smart Basket."
+    />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" href="/manifest.json" />
+    <title>PaisaBachao – Har Kharch Mein Bachat</title>
+    <script>
+      (() => {
+        try {
+          const stored = localStorage.getItem('paisabachao-theme');
+          const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          if (stored === 'dark' || ((!stored || stored === 'system') && prefersDark)) {
+            document.documentElement.classList.add('dark');
+          }
+        } catch {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#f4f7f5] text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

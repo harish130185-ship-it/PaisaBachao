@@ -1,0 +1,281 @@
+export type LanguageCode = 'en' | 'hi' | 'hg';
+export type CurrencyCode = 'INR' | 'USD';
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export type StoreName =
+  | 'Amazon'
+  | 'Flipkart'
+  | 'Blinkit'
+  | 'Zepto'
+  | 'BigBasket'
+  | 'JioMart'
+  | 'Local shop'
+  | string;
+
+export const DEFAULT_STORES: string[] = [
+  'Amazon',
+  'Flipkart',
+  'Blinkit',
+  'Zepto',
+  'BigBasket',
+  'JioMart',
+  'Local shop',
+];
+
+export const DEFAULT_CATEGORIES: string[] = [
+  'Grocery',
+  'Rent',
+  'Electricity',
+  'Travel',
+  'EMI',
+  'Shopping',
+  'Health',
+  'Other',
+];
+
+export const GROCERY_UNITS = [
+  'kg',
+  'g',
+  'L',
+  'ml',
+  'pack',
+  'pcs',
+  'dozen',
+  'bottle',
+  'box',
+] as const;
+
+export const COMMON_INDIAN_GROCERIES: Array<{
+  name: string;
+  unit: string;
+  defaultBrand: string;
+}> = [
+  { name: 'Chakki Fresh Atta', unit: 'kg', defaultBrand: 'Aashirvaad' },
+  { name: 'Basmati Rice', unit: 'kg', defaultBrand: 'India Gate' },
+  { name: 'Toor Dal', unit: 'kg', defaultBrand: 'Tata Sampann' },
+  { name: 'Mustard / Refined Oil', unit: 'L', defaultBrand: 'Fortune' },
+  { name: 'Full Cream Milk', unit: 'L', defaultBrand: 'Amul' },
+  { name: 'Fresh Paneer', unit: 'g', defaultBrand: 'Amul' },
+  { name: 'Iodized Salt', unit: 'kg', defaultBrand: 'Tata Salt' },
+  { name: 'CTC Tea Leaves', unit: 'g', defaultBrand: 'Tata Tea' },
+  { name: 'Sugar', unit: 'kg', defaultBrand: 'Local / Loose' },
+  { name: 'Onions', unit: 'kg', defaultBrand: 'Fresh Produce' },
+  { name: 'Tomatoes', unit: 'kg', defaultBrand: 'Fresh Produce' },
+  { name: 'Detergent Powder', unit: 'kg', defaultBrand: 'Surf Excel' },
+];
+
+export interface NotificationPrefs {
+  budgetAlerts: boolean;
+  billReminders: boolean;
+  priceDrops: boolean;
+  emailDigest: boolean;
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  preferredLanguage: LanguageCode;
+  city: string;
+  pinCode: string;
+  monthlyBudget: number;
+  monthlyIncome: number | null;
+  approxGroceryExpense: number | null;
+  familySize: number;
+  preferredPlatforms: string[];
+  currency: CurrencyCode;
+  notifications: NotificationPrefs;
+  onboardingCompleted: boolean;
+  onboardingSkipped: boolean;
+  largeTextMode: boolean;
+}
+
+export interface ExpenseCategory {
+  id: string;
+  name: string;
+  monthlyLimit: number | null;
+  isDefault: boolean;
+}
+
+export interface IncomeEntry {
+  id: string;
+  source: string;
+  amount: number;
+  frequency: 'monthly' | 'weekly' | 'one-time';
+  receivedDate: string;
+  notes?: string;
+}
+
+export interface ExpenseEntry {
+  id: string;
+  description: string;
+  amount: number;
+  category: string;
+  memberLabel: string;
+  date: string;
+  visibility: 'private' | 'family';
+  familyId?: string | null;
+  isRecurring: boolean;
+  recurrenceInterval?: 'daily' | 'weekly' | 'monthly' | 'yearly' | null;
+  nextDueDate?: string | null;
+  billStoragePath?: string | null;
+  notes?: string;
+}
+
+export interface SavingsGoal {
+  id: string;
+  title: string;
+  targetAmount: number;
+  savedAmount: number;
+  targetDate?: string | null;
+  status: 'active' | 'completed' | 'paused';
+}
+
+export interface ShoppingList {
+  id: string;
+  name: string;
+  isShared: boolean;
+  familyId?: string | null;
+  createdAt: string;
+}
+
+export interface ShoppingItem {
+  id: string;
+  listId: string;
+  name: string;
+  quantity: number;
+  unit: string;
+  preferredBrand?: string;
+  isCustom: boolean;
+  purchased: boolean;
+  localShopPrice?: number | null;
+}
+
+export interface StoreConfigItem {
+  store: string;
+  deliveryFee: number;
+  platformFee: number;
+  minOrderAmount: number;
+  freeDeliveryAbove: number | null;
+  discountAmount: number;
+}
+
+export interface PriceQuoteItem {
+  id: string;
+  itemId: string;
+  store: string;
+  price: number;
+  packQuantity: number;
+  packUnit: string;
+  discountAmount: number;
+  inStock: boolean;
+  pinCode?: string;
+  dataSource: string;
+  isVerifiedLive: boolean;
+  checkedAt: string;
+}
+
+export interface WishlistPricePoint {
+  price: number;
+  date: string;
+  source: string;
+}
+
+export interface WishlistItem {
+  id: string;
+  name: string;
+  storeName?: string;
+  productUrl?: string;
+  targetPrice: number;
+  currentPrice: number;
+  priceHistory: WishlistPricePoint[];
+  notifyChannel: 'in_app' | 'email' | 'both';
+  isPaused: boolean;
+  dataSource: string;
+  lastCheckedAt: string;
+}
+
+export type TelecomOperator = 'Jio' | 'Airtel' | 'Vi' | 'BSNL';
+
+export interface RechargePlan {
+  id: string;
+  operator: TelecomOperator;
+  price: number;
+  validityDays: number;
+  dailyData: string;
+  totalData: string;
+  callingBenefits: string;
+  smsBenefits: string;
+  officialUrl?: string;
+  dataSource: string;
+  lastVerified: string;
+  isUserPlan?: boolean;
+}
+
+export type OfferCategory =
+  | 'Shopping'
+  | 'Grocery'
+  | 'Recharge'
+  | 'Bank'
+  | 'Coupon'
+  | 'Gift Card';
+
+export interface OfferEntry {
+  id: string;
+  title: string;
+  category: OfferCategory;
+  merchant: string;
+  couponCode?: string | null;
+  description?: string;
+  terms?: string;
+  sourceUrl?: string;
+  expiryDate?: string | null;
+  lastVerifiedDate: string;
+  isSponsored: boolean;
+}
+
+export interface FamilyMember {
+  id: string;
+  familyId: string;
+  userId?: string | null;
+  displayName: string;
+  role: 'owner' | 'member';
+  joinedAt: string;
+}
+
+export interface FamilyInvite {
+  id: string;
+  familyId: string;
+  invitedEmail?: string | null;
+  inviteCode: string;
+  role: 'member';
+  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  expiresAt: string;
+}
+
+export interface FamilyGroup {
+  id: string;
+  name: string;
+  ownerId: string;
+  sharedMonthlyBudget: number;
+  members: FamilyMember[];
+  invites: FamilyInvite[];
+}
+
+export interface AppDataState {
+  profile: UserProfile;
+  categories: ExpenseCategory[];
+  incomes: IncomeEntry[];
+  expenses: ExpenseEntry[];
+  goals: SavingsGoal[];
+  shoppingLists: ShoppingList[];
+  shoppingItems: ShoppingItem[];
+  storeConfigs: StoreConfigItem[];
+  priceQuotes: PriceQuoteItem[];
+  wishlist: WishlistItem[];
+  rechargePlans: RechargePlan[];
+  offers: OfferEntry[];
+  familyGroup: FamilyGroup | null;
+  localFamilyLabels: string[];
+}

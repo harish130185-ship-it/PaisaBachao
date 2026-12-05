@@ -1,8 +1,35 @@
-# PaisaBachao V1
-Static, dependency-free prototype. Open folder in AntiGravity. Run `python -m http.server 8080` (Windows: `py -m http.server 8080`) and visit http://localhost:8080. Deploy to Vercel as Other framework, no build command, root output directory. HTTPS or localhost required for service worker and UUID. No credentials required.
+# PaisaBachao V2.0 — *Har Kharch Mein Bachat*
 
-Features: local expense ledger, monthly budget, savings estimate, grocery list, manual retailer quotes, basket optimizer including per-store fees, manual recharge comparison, saved offers, wishlist target status, bill image preview/manual entry, local family labels, JSON backup, partial navigation localization, offline shell. No demo prices. Data stored unencrypted in browser localStorage; no cloud sync. Do not enter sensitive financial identifiers. Backup before clearing browser data.
+PaisaBachao V2.0 is a full-stack household savings, expense management, grocery comparison, and Smart Basket optimization platform built for Indian families.
 
-Smart Basket assumes identical pack sizes, available quantities, no minimum orders or coupons, and manually entered fees. Compare actual checkout totals. Bill scanner is preview only, not OCR. Price alerts are manual status only. No live retailer or telecom APIs, no push notifications, no authentication, no affiliate integration. Language selection translates navigation and dashboard labels only. PWA installation depends on browser support. Production launch requires privacy policy, secure backend, authorized retailer feeds, product matching, location-specific quotes, OCR, notification consent, full translations, accessibility and security testing. No APK included.
+> **V1 Backup:** The original static V1 prototype is preserved intact inside [`backup/v1/`](./backup/v1).  
+> **Progress & Architecture Docs:** See [`docs/PROGRESS.md`](./docs/PROGRESS.md), [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md), and [`docs/SUPABASE_SETUP.md`](./docs/SUPABASE_SETUP.md).
 
-Suggested next steps: integrate authorized retailer feeds via server-side adapters (never expose API keys), add quote freshness and location, OCR with consent, authentication and per-family authorization, scheduled price checks and opt-in push, then test on real Android devices. Use official retailer terms and disclose affiliate links.
+## Stack
+
+- **Frontend:** React 19, TypeScript, Tailwind CSS, Vite, React Router, Recharts, Lucide Icons, Tesseract.js (local in-browser bill OCR), PWA Service Worker
+- **Shared Core Domain:** `shared/smartBasket.ts` (exact subset-enumeration Smart Basket optimizer with delivery fees, platform fees, discounts, and minimum order rules)
+- **Backend API:** Node.js + Express (`server/src/`) with modular provider adapters (`Amazon Creators API` stub, manual/verified comparison adapters, official telecom links)
+- **Database & Auth:** Supabase PostgreSQL + Row Level Security + Auth (Google, Email, Verification, Password Reset) + Private Storage + Edge Functions (`supabase/`)
+- **Guest Mode & Safe V1 Migration:** Full offline-capable local mode (`paisabachao-v2-guest`) with safe non-destructive migration of existing `paisabachao-v1` data
+
+## Quick Start (Local Development)
+
+1. Install dependencies:
+   ```bash
+   npm install
+   ```
+2. Optional: Copy `.env.example` to `.env` and add your Supabase credentials (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`). Guest Mode works immediately even without `.env`.
+3. Run both Vite web app (`http://localhost:5173`) and Express backend (`http://127.0.0.1:4000`):
+   ```bash
+   npm run dev
+   ```
+4. Run unit tests and production build:
+   ```bash
+   npm test
+   npm run build
+   ```
+   Serve the built production app + API together:
+   ```bash
+   npm start
+   ```
