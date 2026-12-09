@@ -63,15 +63,19 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
   const defaults = createDefaultAppState();
 
   // Ensure profile exists
-  const { data: existingProfile } = await supabase
+  const { data: existingProfile, error: profileReadError } = await supabase
     .from('profiles')
     .select('*')
     .eq('id', userId)
     .maybeSingle();
 
+  if (profileReadError) {
+    throw new Error(`Profile read failed (${profileReadError.message}). Check Supabase SQL migrations 0001-0003.`);
+  }
+
   let profileRow = existingProfile;
   if (!profileRow) {
-    const { data: inserted } = await supabase
+    const { data: inserted, error: profileInsertError } = await supabase
       .from('profiles')
       .upsert({
         id: userId,
@@ -80,6 +84,9 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
       })
       .select()
       .single();
+    if (profileInsertError) {
+      throw new Error(`Profile setup failed (${profileInsertError.message}).`);
+    }
     profileRow = inserted;
   }
 
@@ -139,10 +146,13 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
   }));
 
   if (categories.length === 0) {
-    const { data: seededCats } = await supabase
+    const { data: seededCats, error: seedCatError } = await supabase
       .from('expense_categories')
       .insert(DEFAULT_CATEGORIES.map((name) => ({ user_id: userId, name, is_default: true })))
       .select();
+    if (seedCatError) {
+      throw new Error(`Failed to initialize default categories (${seedCatError.message}).`);
+    }
     categories = (seededCats ?? []).map((c) => ({
       id: c.id,
       name: c.name,
@@ -161,11 +171,14 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
   }));
 
   if (shoppingLists.length === 0) {
-    const { data: createdList } = await supabase
+    const { data: createdList, error: createListError } = await supabase
       .from('shopping_lists')
       .insert({ user_id: userId, name: 'Monthly Household Groceries', is_shared: false })
       .select()
       .single();
+    if (createListError) {
+      throw new Error(`Failed to create default shopping list (${createListError.message}).`);
+    }
     if (createdList) {
       shoppingLists = [
         {
