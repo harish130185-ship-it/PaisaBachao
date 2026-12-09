@@ -15,7 +15,8 @@ Deno.serve(async (req) => {
 
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
+    const publishableKey =
+      Deno.env.get('SUPABASE_PUBLISHABLE_KEY') || Deno.env.get('SUPABASE_ANON_KEY')!;
     const authHeader = req.headers.get('Authorization');
 
     if (!authHeader) {
@@ -25,7 +26,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    const client = createClient(supabaseUrl, anonKey, {
+    const client = createClient(supabaseUrl, publishableKey, {
       global: { headers: { Authorization: authHeader } },
     });
     const {

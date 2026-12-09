@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Info, RotateCw, X } from 'lucide-react';
 import { useData } from '@/context/DataContext';
 
 export const ToastContainer: React.FC = () => {
@@ -9,7 +9,7 @@ export const ToastContainer: React.FC = () => {
   return (
     <div
       aria-live="polite"
-      className="no-print fixed bottom-20 right-4 z-50 flex max-w-sm flex-col gap-2 md:bottom-5"
+      className="no-print fixed bottom-20 left-4 right-4 z-50 flex flex-col gap-2 sm:left-auto sm:right-4 sm:max-w-sm md:bottom-5"
     >
       {toasts.map((toast) => {
         const Icon =
@@ -28,15 +28,31 @@ export const ToastContainer: React.FC = () => {
         return (
           <div
             key={toast.id}
+            role={toast.type === 'error' ? 'alert' : 'status'}
             className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm shadow-lg ${color}`}
           >
             <Icon className="mt-0.5 h-4 w-4 shrink-0" />
-            <p className="flex-1">{toast.text}</p>
+            <div className="flex-1 space-y-2">
+              <p>{toast.text}</p>
+              {toast.action ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissToast(toast.id);
+                    toast.action?.onClick();
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-current/25 bg-white/90 px-3.5 py-2 text-xs font-bold hover:bg-white dark:bg-slate-900/80"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                  {toast.action.label}
+                </button>
+              ) : null}
+            </div>
             <button
               type="button"
               onClick={() => dismissToast(toast.id)}
               aria-label="Dismiss notification"
-              className="rounded-lg p-1 opacity-70 hover:opacity-100"
+              className="flex h-11 w-11 items-center justify-center rounded-lg opacity-70 hover:opacity-100"
             >
               <X className="h-4 w-4" />
             </button>

@@ -26,7 +26,7 @@ export async function requireSupabaseAuth(
   }
 
   const token = header.slice('Bearer '.length).trim();
-  const client = createClient(env.supabaseUrl, env.supabaseAnonKey, {
+  const client = createClient(env.supabaseUrl, env.supabasePublishableKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 

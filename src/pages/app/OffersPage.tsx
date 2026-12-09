@@ -55,7 +55,7 @@ export const OffersPage: React.FC = () => {
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !merchant.trim()) return;
-    await addOffer({
+    const res = await addOffer({
       title: title.trim(),
       category,
       merchant: merchant.trim(),
@@ -66,6 +66,7 @@ export const OffersPage: React.FC = () => {
       expiryDate: expiryDate || null,
       isSponsored,
     });
+    if (!res.ok) return;
     setTitle('');
     setMerchant('');
     setCouponCode('');

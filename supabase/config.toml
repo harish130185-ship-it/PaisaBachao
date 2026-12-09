@@ -1,0 +1,12 @@
+# Supabase Edge Functions configuration
+# Our Edge Functions validate user session JWTs explicitly via supabase.auth.getUser()
+# so they work cleanly with sb_publishable_ API keys in the `apikey` header.
+
+[functions.delete-account]
+verify_jwt = false
+
+[functions.export-data]
+verify_jwt = false
+
+[functions.price-provider-proxy]
+verify_jwt = false

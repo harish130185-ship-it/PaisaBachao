@@ -15,7 +15,7 @@ const SupabaseNotice: React.FC = () => {
       <div className="font-semibold">Supabase environment keys not configured yet</div>
       <p className="mt-1 text-xs">
         Add <code className="font-mono">VITE_SUPABASE_URL</code> and{' '}
-        <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> in <code className="font-mono">.env</code> to enable Google Sign-In and cloud sync. Meanwhile, all features work locally in Guest Mode.
+        <code className="font-mono">VITE_SUPABASE_PUBLISHABLE_KEY</code> (<code className="font-mono">sb_publishable_...</code>) in <code className="font-mono">.env</code> to enable Google Sign-In and cloud sync. Meanwhile, all features work locally in Guest Mode.
       </p>
       <button
         type="button"

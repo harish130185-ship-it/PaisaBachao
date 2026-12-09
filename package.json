@@ -13,7 +13,8 @@
     "preview": "vite preview --port 4173",
     "start": "node dist-server/server/src/index.js",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "verify:supabase": "tsx server/src/verifySupabase.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.4",

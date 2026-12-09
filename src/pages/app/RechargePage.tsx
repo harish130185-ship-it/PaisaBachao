@@ -80,7 +80,7 @@ export const RechargePage: React.FC = () => {
     const d = Number(validityDays);
     if (!Number.isFinite(p) || p <= 0 || !Number.isFinite(d) || d <= 0) return;
     const officialUrl = operators.find((o) => o.operator === operator)?.officialRechargeUrl;
-    await addRechargePlan({
+    const res = await addRechargePlan({
       operator,
       price: p,
       validityDays: d,
@@ -91,6 +91,7 @@ export const RechargePage: React.FC = () => {
       officialUrl,
       dataSource: 'User-entered',
     });
+    if (!res.ok) return;
     setPrice('');
     setDailyData('');
     setTotalData('');
@@ -216,7 +217,7 @@ export const RechargePage: React.FC = () => {
                   key={op}
                   type="button"
                   onClick={() => setFilterOp(op)}
-                  className={`min-h-[36px] rounded-xl px-3 text-xs font-semibold ${
+                  className={`min-h-[44px] rounded-xl px-3.5 text-xs font-semibold ${
                     filterOp === op
                       ? 'bg-brand-600 text-white'
                       : 'border border-slate-300 dark:border-slate-700'

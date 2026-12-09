@@ -19,7 +19,7 @@ PaisaBachao V2.0 is a full-stack household savings, expense management, grocery 
    ```bash
    npm install
    ```
-2. Optional: Copy `.env.example` to `.env` and add your Supabase credentials (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`). Guest Mode works immediately even without `.env`.
+2. Optional: Copy `.env.example` to `.env` and add your Supabase Project URL and Publishable Key (`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and server-only `SUPABASE_SECRET_KEY`). Guest Mode works immediately even without `.env`.
 3. Run both Vite web app (`http://localhost:5173`) and Express backend (`http://127.0.0.1:4000`):
    ```bash
    npm run dev

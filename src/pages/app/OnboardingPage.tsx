@@ -30,7 +30,7 @@ export const OnboardingPage: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateProfile({
+    const res = await updateProfile({
       monthlyBudget: Math.max(0, Number(monthlyBudget) || 25000),
       monthlyIncome: monthlyIncome.trim() ? Math.max(0, Number(monthlyIncome) || 0) : null,
       approxGroceryExpense: approxGrocery.trim() ? Math.max(0, Number(approxGrocery) || 0) : null,
@@ -40,6 +40,8 @@ export const OnboardingPage: React.FC = () => {
       onboardingCompleted: true,
       onboardingSkipped: false,
     });
+
+    if (!res.ok) return;
 
     if (goalTitle.trim() && Number(goalTarget) > 0) {
       await addGoal({

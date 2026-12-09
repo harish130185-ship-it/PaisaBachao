@@ -111,6 +111,25 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     supabase.from('family_members').select('*'),
   ]);
 
+  const queryErrors = [
+    catRes.error,
+    incRes.error,
+    expRes.error,
+    goalRes.error,
+    listRes.error,
+    itemRes.error,
+    storeRes.error,
+    quoteRes.error,
+    wishRes.error,
+    planRes.error,
+    offerRes.error,
+    famMemRes.error,
+  ].filter(Boolean);
+
+  if (queryErrors.length > 0) {
+    throw new Error(queryErrors[0]?.message || 'Failed to load cloud data from Supabase.');
+  }
+
   // Seed default categories if empty
   let categories: ExpenseCategory[] = (catRes.data ?? []).map((c) => ({
     id: c.id,

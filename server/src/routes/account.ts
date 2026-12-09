@@ -9,7 +9,7 @@ accountRouter.post('/export', requireSupabaseAuth, async (req: AuthenticatedRequ
   const user = req.authUser!;
   const token = req.accessToken!;
 
-  const userClient = createClient(env.supabaseUrl, env.supabaseAnonKey, {
+  const userClient = createClient(env.supabaseUrl, env.supabasePublishableKey, {
     global: { headers: { Authorization: `Bearer ${token}` } },
     auth: { persistSession: false, autoRefreshToken: false },
   });
@@ -53,13 +53,13 @@ accountRouter.delete('/', requireSupabaseAuth, async (req: AuthenticatedRequest,
   if (!isSupabaseAdminConfigured()) {
     res.status(503).json({
       error:
-        'Server SUPABASE_SERVICE_ROLE_KEY is not configured. Deploy supabase/functions/delete-account or set SUPABASE_SERVICE_ROLE_KEY on the backend.',
+        'Server SUPABASE_SECRET_KEY is not configured. Deploy supabase/functions/delete-account or set SUPABASE_SECRET_KEY on the backend.',
     });
     return;
   }
 
   const user = req.authUser!;
-  const adminClient = createClient(env.supabaseUrl, env.supabaseServiceRoleKey, {
+  const adminClient = createClient(env.supabaseUrl, env.supabaseSecretKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 

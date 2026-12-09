@@ -23,7 +23,7 @@ contactRouter.post('/', async (req, res) => {
 
   if (isSupabaseServerConfigured()) {
     try {
-      const client = createClient(env.supabaseUrl, env.supabaseAnonKey, {
+      const client = createClient(env.supabaseUrl, env.supabasePublishableKey, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
       const { error } = await client.from('contact_messages').insert({

@@ -30,7 +30,7 @@ export const WishlistPage: React.FC = () => {
     const current = Number(currentPrice);
     if (!name.trim() || !Number.isFinite(target) || !Number.isFinite(current)) return;
 
-    await addWishlistItem({
+    const res = await addWishlistItem({
       name: name.trim(),
       storeName: storeName.trim(),
       productUrl: productUrl.trim() || undefined,
@@ -41,6 +41,7 @@ export const WishlistPage: React.FC = () => {
       dataSource: 'Manual price check',
     });
 
+    if (!res.ok) return;
     setName('');
     setProductUrl('');
     setTargetPrice('');
@@ -174,11 +175,13 @@ export const WishlistPage: React.FC = () => {
                         min={0}
                         step="0.01"
                         defaultValue={item.currentPrice}
-                        onBlur={(e) => {
+                        onBlur={async (e) => {
                           const val = Number(e.target.value);
                           if (Number.isFinite(val) && val >= 0 && val !== item.currentPrice) {
-                            updateWishlistPrice(item.id, val);
-                            pushToast('Price history updated.', 'success');
+                            const r = await updateWishlistPrice(item.id, val);
+                            if (r.ok) {
+                              pushToast('Price history updated.', 'success');
+                            }
                           }
                         }}
                         aria-label={`Update observed price for ${item.name}`}

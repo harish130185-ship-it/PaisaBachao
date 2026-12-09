@@ -173,9 +173,9 @@ export const FamilyPage: React.FC = () => {
                         min={0}
                         value={editBudget}
                         onChange={(e) => setEditBudget(e.target.value)}
-                        className="w-28 rounded-lg border border-slate-300 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="min-h-[44px] w-28 rounded-xl border border-slate-300 px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
                       />
-                      <button type="submit" className="pb-btn-secondary min-h-[32px] px-2.5 py-1 text-xs">
+                      <button type="submit" className="pb-btn-secondary min-h-[44px] px-3 py-1 text-xs">
                         Update
                       </button>
                     </form>

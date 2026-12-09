@@ -10,7 +10,7 @@ rechargeRouter.get('/operators', async (_req, res) => {
 
   if (isSupabaseServerConfigured()) {
     try {
-      const client = createClient(env.supabaseUrl, env.supabaseAnonKey, {
+      const client = createClient(env.supabaseUrl, env.supabasePublishableKey, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
       const { data } = await client

@@ -72,7 +72,7 @@ export const BillScannerPage: React.FC = () => {
       storagePath = await uploadBillImagePrivately(selectedFile);
     }
 
-    await addExpense({
+    const res = await addExpense({
       description: `${storeName.trim()} Bill`,
       amount: numericTotal,
       category,
@@ -83,6 +83,8 @@ export const BillScannerPage: React.FC = () => {
       billStoragePath: storagePath,
       notes: lines.length ? lines.map((l) => `${l.name} (${l.quantity}): ₹${l.price}`).join('; ') : undefined,
     });
+
+    if (!res.ok) return;
 
     pushToast(
       saveImageOptIn && user

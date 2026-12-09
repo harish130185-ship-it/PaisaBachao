@@ -137,4 +137,132 @@ describe('optimizeSmartBasket', () => {
     expect(oosRes.status).toBe('missing_quotes');
     expect(oosRes.missingItems[0]?.reason).toBe('all_out_of_stock');
   });
+
+  it('normalizes pack sizes across units (1 kg vs 2 x 500 g packs) and volume units (L vs ml)', () => {
+    const riceRes = optimizeSmartBasket({
+      items: [{ id: 'rice', name: 'Basmati Rice', quantity: 1, unit: 'kg' }],
+      quotes: [
+        { itemId: 'rice', store: 'Blinkit', price: 30, packQuantity: 500, packUnit: 'g', inStock: true },
+        { itemId: 'rice', store: 'BigBasket', price: 50, packQuantity: 1, packUnit: 'kg', inStock: true },
+      ],
+    });
+
+    expect(riceRes.status).toBe('ok');
+    expect(riceRes.recommendedBasket?.totalPayable).toBe(50);
+    expect(riceRes.recommendedBasket?.stores[0]?.store).toBe('BigBasket');
+    expect(riceRes.recommendedBasket?.assignments[0]?.packsRequired).toBe(1);
+
+    const blinkitOption = riceRes.singleStoreBaskets.find((b) => b.label === 'Blinkit');
+    expect(blinkitOption?.totalPayable).toBe(60);
+    expect(blinkitOption?.assignments[0]?.packsRequired).toBe(2);
+
+    const milkRes = optimizeSmartBasket({
+      items: [{ id: 'milk', name: 'Full Cream Milk', quantity: 2, unit: 'L' }],
+      quotes: [
+        { itemId: 'milk', store: 'Zepto', price: 28, packQuantity: 500, packUnit: 'ml', inStock: true },
+        { itemId: 'milk', store: 'Blinkit', price: 60, packQuantity: 1, packUnit: 'L', inStock: true },
+      ],
+    });
+
+    expect(milkRes.status).toBe('ok');
+    expect(milkRes.recommendedBasket?.totalPayable).toBe(112);
+    expect(milkRes.recommendedBasket?.stores[0]?.store).toBe('Zepto');
+    expect(milkRes.recommendedBasket?.assignments[0]?.packsRequired).toBe(4);
+  });
+
+  it('flags missing or incompatible units for user correction instead of guessing', () => {
+    const incompatible = optimizeSmartBasket({
+      items: [{ id: 'rice', name: 'Basmati Rice', quantity: 1, unit: 'kg' }],
+      quotes: [
+        { itemId: 'rice', store: 'Blinkit', price: 30, packQuantity: 500, packUnit: 'ml', inStock: true },
+      ],
+    });
+
+    expect(incompatible.status).toBe('unit_mismatch');
+    expect(incompatible.recommendedBasket).toBeNull();
+    expect(incompatible.unitIssues[0]?.reason).toBe('incompatible_units');
+
+    const missingPackUnit = optimizeSmartBasket({
+      items: [{ id: 'rice', name: 'Basmati Rice', quantity: 1, unit: 'kg' }],
+      quotes: [
+        { itemId: 'rice', store: 'Blinkit', price: 30, packQuantity: 500, inStock: true },
+      ],
+    });
+
+    expect(missingPackUnit.status).toBe('unit_mismatch');
+    expect(missingPackUnit.recommendedBasket).toBeNull();
+    expect(missingPackUnit.unitIssues[0]?.reason).toBe('missing_pack_unit');
+
+    const missingItemUnit = optimizeSmartBasket({
+      items: [{ id: 'rice', name: 'Basmati Rice', quantity: 1, unit: '' }],
+      quotes: [
+        { itemId: 'rice', store: 'Blinkit', price: 30, packQuantity: 500, packUnit: 'g', inStock: true },
+      ],
+    });
+
+    expect(missingItemUnit.status).toBe('unit_mismatch');
+    expect(missingItemUnit.recommendedBasket).toBeNull();
+    expect(missingItemUnit.unitIssues[0]?.reason).toBe('missing_item_unit');
+  });
+
+  it('regression: shifts item from cheaper store to satisfy minimum order instead of picking invalid ₹150 split', () => {
+    const result = optimizeSmartBasket({
+      items: [
+        { id: 'A', name: 'Item A', quantity: 1, unit: 'pack' },
+        { id: 'B', name: 'Item B', quantity: 1, unit: 'pack' },
+        { id: 'C', name: 'Item C', quantity: 1, unit: 'pack' },
+      ],
+      quotes: [
+        { itemId: 'A', store: 'X', price: 60, packQuantity: 1, packUnit: 'pack', inStock: true },
+        { itemId: 'B', store: 'Y', price: 60, packQuantity: 1, packUnit: 'pack', inStock: true },
+        { itemId: 'C', store: 'X', price: 40, packQuantity: 1, packUnit: 'pack', inStock: true },
+        { itemId: 'C', store: 'Y', price: 30, packQuantity: 1, packUnit: 'pack', inStock: true },
+      ],
+      storeConfigs: [
+        { store: 'X', deliveryFee: 0, platformFee: 0, minOrderAmount: 100 },
+        { store: 'Y', deliveryFee: 0, platformFee: 0, minOrderAmount: 0 },
+      ],
+      enforceMinOrder: true,
+    });
+
+    expect(result.status).toBe('ok');
+    expect(result.naiveItemCheapestTotal).toBe(150);
+    expect(result.recommendedBasket).not.toBeNull();
+    expect(result.recommendedBasket?.meetsAllMinOrders).toBe(true);
+    expect(result.recommendedBasket?.totalPayable).toBe(160);
+    const storeX = result.recommendedBasket?.stores.find((s) => s.store === 'X');
+    const storeY = result.recommendedBasket?.stores.find((s) => s.store === 'Y');
+    expect(storeX?.itemsSubtotal).toBe(100);
+    expect(storeX?.meetsMinOrder).toBe(true);
+    expect(storeY?.itemsSubtotal).toBe(60);
+  });
+
+  it('returns no_valid_basket with shortfall and never recommends an invalid basket when min order is impossible', () => {
+    const result = optimizeSmartBasket({
+      items: [
+        { id: 'A', name: 'Item A', quantity: 1, unit: 'pack' },
+        { id: 'B', name: 'Item B', quantity: 1, unit: 'pack' },
+        { id: 'C', name: 'Item C', quantity: 1, unit: 'pack' },
+      ],
+      quotes: [
+        { itemId: 'A', store: 'X', price: 60, packQuantity: 1, packUnit: 'pack', inStock: true },
+        { itemId: 'B', store: 'Y', price: 60, packQuantity: 1, packUnit: 'pack', inStock: true },
+        { itemId: 'C', store: 'X', price: 40, packQuantity: 1, packUnit: 'pack', inStock: true },
+        { itemId: 'C', store: 'Y', price: 30, packQuantity: 1, packUnit: 'pack', inStock: true },
+      ],
+      storeConfigs: [
+        { store: 'X', deliveryFee: 0, platformFee: 0, minOrderAmount: 200 },
+        { store: 'Y', deliveryFee: 0, platformFee: 0, minOrderAmount: 0 },
+      ],
+      enforceMinOrder: true,
+    });
+
+    expect(result.status).toBe('no_valid_basket');
+    expect(result.recommendedBasket).toBeNull();
+    expect(result.cheapestMultiStore).toBeNull();
+    expect(result.cheapestSingleStore).toBeNull();
+    expect(result.shortfallSummary).toEqual([
+      { store: 'X', subtotal: 100, minOrderAmount: 200, shortfall: 100 },
+    ]);
+  });
 });

@@ -11,6 +11,18 @@ export function formatMoney(amount: number, currency: CurrencyCode = 'INR'): str
   });
 }
 
+export function formatMoneyClean(amount: number, currency: CurrencyCode = 'INR'): string {
+  const num = Number.isFinite(amount) ? amount : 0;
+  const locale = currency === 'INR' ? 'en-IN' : 'en-US';
+  const hasDecimals = Math.abs(num - Math.round(num)) >= 0.005;
+  return num.toLocaleString(locale, {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: hasDecimals ? 2 : 0,
+    maximumFractionDigits: hasDecimals ? 2 : 0,
+  });
+}
+
 export function todayIso(): string {
   return new Date().toLocaleDateString('en-CA');
 }

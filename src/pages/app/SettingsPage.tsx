@@ -36,7 +36,7 @@ export const SettingsPage: React.FC = () => {
       pushToast('Indian PIN code must be exactly 6 digits.', 'error');
       return;
     }
-    await updateProfile({
+    const res = await updateProfile({
       name: name.trim() || 'PaisaBachao User',
       city: city.trim(),
       pinCode: pinCode.trim(),
@@ -46,7 +46,9 @@ export const SettingsPage: React.FC = () => {
       largeTextMode,
       notifications,
     });
-    pushToast('Profile and preferences saved.', 'success');
+    if (res.ok) {
+      pushToast('Profile and preferences saved.', 'success');
+    }
   };
 
   const handleImportFile = async (file: File | undefined) => {
@@ -153,9 +155,9 @@ export const SettingsPage: React.FC = () => {
                 onChange={(e) => setTheme(e.target.value as ThemeMode)}
                 className="pb-input"
               >
-                <option value="system">System Default</option>
-                <option value="light">Light Mode</option>
+                <option value="light">Light Mode (Default)</option>
                 <option value="dark">Dark Mode</option>
+                <option value="system">System Preference</option>
               </select>
             </div>
           </div>
