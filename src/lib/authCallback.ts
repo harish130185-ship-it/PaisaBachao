@@ -46,6 +46,17 @@ export function parseAuthCallbackParams(search: string, hash: string): ParsedCal
   };
 }
 
+export function hasOAuthCallbackParams(search: string, hash: string): boolean {
+  const parsed = parseAuthCallbackParams(search, hash);
+  return Boolean(
+    parsed.code ||
+      parsed.error ||
+      parsed.errorCode ||
+      parsed.errorDescription ||
+      parsed.accessToken,
+  );
+}
+
 export function toReadableAuthError(raw?: string | null, code?: string | null): string {
   const combined = `${code || ''} ${raw || ''}`.toLowerCase();
 

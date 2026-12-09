@@ -1,9 +1,10 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { DataProvider } from '@/context/DataContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { ToastContainer } from '@/components/common/Toast';
+import { hasOAuthCallbackParams } from '@/lib/authCallback';
 
 import { LandingPage } from '@/pages/public/LandingPage';
 import { AboutPage, ContactPage, PrivacyPage, TermsPage } from '@/pages/public/StaticPages';
@@ -42,6 +43,14 @@ const RequireAppAccess: React.FC<{ children: React.ReactNode }> = ({ children })
   return <>{children}</>;
 };
 
+const HomeOrOAuthCallback: React.FC = () => {
+  const location = useLocation();
+  if (hasOAuthCallbackParams(location.search, location.hash)) {
+    return <Navigate to={`/auth/callback${location.search}${location.hash}`} replace />;
+  }
+  return <LandingPage />;
+};
+
 export const App: React.FC = () => (
   <ThemeProvider>
     <AuthProvider>
@@ -49,7 +58,7 @@ export const App: React.FC = () => (
         <BrowserRouter>
           <Routes>
             {/* Public Website */}
-            <Route path="/" element={<LandingPage />} />
+            <Route path="/" element={<HomeOrOAuthCallback />} />
             <Route path="/about" element={<AboutPage />} />
             <Route path="/contact" element={<ContactPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />

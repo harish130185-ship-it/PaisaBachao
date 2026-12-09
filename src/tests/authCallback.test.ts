@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Session } from '@supabase/supabase-js';
 import {
+  hasOAuthCallbackParams,
   parseAuthCallbackParams,
   resolveAuthCallback,
   type AuthCallbackClient,
@@ -81,5 +82,12 @@ describe('authCallback resolution', () => {
     if (recovery.status === 'authenticated') {
       expect(recovery.redirectTo).toBe('/reset-password');
     }
+  });
+
+  it('detects root Site URL OAuth fallback parameters so /?code=... forwards to /auth/callback', () => {
+    expect(hasOAuthCallbackParams('?code=e730b6cd-ad74-4e99-a02e-ddf2bb8b2f42', '')).toBe(true);
+    expect(hasOAuthCallbackParams('?error=access_denied', '')).toBe(true);
+    expect(hasOAuthCallbackParams('', '#access_token=abc')).toBe(true);
+    expect(hasOAuthCallbackParams('', '')).toBe(false);
   });
 });
