@@ -19,7 +19,7 @@ PaisaBachao V2.0 works immediately in **Guest / Local Mode** (including safe mig
 4. **Security rule:** Never put `SUPABASE_SECRET_KEY` (`sb_secret_...`) in any `VITE_*` variable or frontend source file. Keep `SUPABASE_SECRET_KEY` strictly server-side in `.env` (only needed on Express for `DELETE /api/account`).
 5. **Legacy alias compatibility:** Existing `.env` setups using `VITE_SUPABASE_ANON_KEY`, `SUPABASE_ANON_KEY`, or server-side `SUPABASE_SERVICE_ROLE_KEY` continue to work automatically as fallback aliases, while `sb_secret_...` keys are always blocked from frontend `VITE_*` variables.
 
-## 2. Run the Three SQL Migrations in Order
+## 2. Run the Four SQL Migrations in Order
 
 Open **SQL Editor → New query** in your Supabase Dashboard and execute each file sequentially:
 
@@ -29,6 +29,8 @@ Open **SQL Editor → New query** in your Supabase Dashboard and execute each fi
    Creates `shopping_lists`, `shopping_items`, `store_configs`, `price_quotes`, `wishlist_items`, `recharge_plans`, `offers`, `bill_records`, and `contact_messages`.
 3. [`supabase/migrations/0003_rls_and_functions.sql`](../supabase/migrations/0003_rls_and_functions.sql)  
    Enables Row Level Security (RLS) on every table, creates triggers (`on_auth_user_created`, `on_family_group_created`), creates the `accept_family_invite` RPC, and creates the private `bill-uploads` storage bucket with folder-level RLS policies.
+4. [`supabase/migrations/0004_table_grants.sql`](../supabase/migrations/0004_table_grants.sql)  
+   Grants explicit `schema`, `table`, `sequence`, and `function` privileges to `authenticated` (all tables, protected by RLS) and `anon` (`offers`/`recharge_plans` read and `contact_messages` insert), avoiding `42501 permission denied for table ...` errors.
 
 ## 3. Verify the Live Database Connection
 

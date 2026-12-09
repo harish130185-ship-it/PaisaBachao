@@ -70,11 +70,26 @@ export async function verifySupabaseConnection(): Promise<SupabaseVerificationRe
 
   try {
     const restRes = await fetch(`${env.supabaseUrl}/rest/v1/`, {
-      headers: { apikey: env.supabasePublishableKey },
+      headers: { apikey: isSupabaseAdminConfigured() ? env.supabaseSecretKey : env.supabasePublishableKey },
     });
-    restReachable = restRes.ok;
-    if (!restRes.ok) {
-      errors.push(`PostgREST endpoint returned HTTP ${restRes.status}.`);
+    if (restRes.ok) {
+      restReachable = true;
+    } else {
+      const restBody = await restRes.text().catch(() => '');
+      // Modern Supabase sb_publishable_ keys block the OpenAPI schema root with HTTP 401
+      // ("Secret API key required"). Probe a table endpoint directly to verify PostgREST.
+      if (restRes.status === 401 && /secret api key required/i.test(restBody)) {
+        const tableProbeRes = await fetch(`${env.supabaseUrl}/rest/v1/offers?select=id&limit=1`, {
+          headers: { apikey: env.supabasePublishableKey, Accept: 'application/json' },
+        });
+        const probeBody = await tableProbeRes.text().catch(() => '');
+        restReachable = tableProbeRes.ok || /"code"\s*:/i.test(probeBody);
+        if (!restReachable) {
+          errors.push(`PostgREST table probe returned HTTP ${tableProbeRes.status}.`);
+        }
+      } else {
+        errors.push(`PostgREST endpoint returned HTTP ${restRes.status}.`);
+      }
     }
   } catch (err) {
     errors.push(`PostgREST endpoint unreachable: ${err instanceof Error ? err.message : 'network error'}`);
@@ -84,9 +99,12 @@ export async function verifySupabaseConnection(): Promise<SupabaseVerificationRe
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
+  const PUBLIC_READ_TABLES = new Set(['offers', 'recharge_plans']);
   const checkedTables: Array<{ table: string; exists: boolean; error?: string }> = [];
+  let missingPublicGrants = false;
+
   for (const table of CORE_TABLES) {
-    const { error } = await client.from(table).select('*', { count: 'exact', head: true });
+    const { error } = await client.from(table).select('id').limit(1);
     if (!error) {
       checkedTables.push({ table, exists: true });
     } else {
@@ -94,13 +112,26 @@ export async function verifySupabaseConnection(): Promise<SupabaseVerificationRe
         error.code === '42P01' ||
         error.code === 'PGRST205' ||
         /could not find the table/i.test(error.message);
+      const permissionDenied =
+        error.code === '42501' || /permission denied/i.test(error.message);
       if (missing) {
         checkedTables.push({ table, exists: false, error: error.message });
+      } else if (permissionDenied && PUBLIC_READ_TABLES.has(table)) {
+        missingPublicGrants = true;
+        checkedTables.push({ table, exists: true, error: `Missing SQL GRANT: ${error.message}` });
+      } else if (permissionDenied) {
+        // Private tables locked for anon role (exists in schema; requires signed-in user + 0004 grants)
+        checkedTables.push({ table, exists: true, error: 'Protected for signed-in users (anon blocked)' });
       } else {
-        // RLS or permission response means the table itself exists in schema
         checkedTables.push({ table, exists: true, error: error.message });
       }
     }
+  }
+
+  if (missingPublicGrants) {
+    errors.push(
+      'SQL table GRANT privileges missing (e.g. 42501 permission denied on offers/recharge_plans). Run supabase/migrations/0004_table_grants.sql in Supabase SQL Editor.',
+    );
   }
 
   const migrationsApplied =
