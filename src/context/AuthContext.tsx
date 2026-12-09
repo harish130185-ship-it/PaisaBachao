@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { apiFetch } from '@/lib/api';
@@ -13,6 +13,7 @@ interface AuthContextValue {
   isSupabaseReady: boolean;
   enterGuestMode: () => void;
   exitGuestMode: () => void;
+  syncSession: () => Promise<Session | null>;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<{ needsVerification?: boolean }>;
   signUpWithEmail: (
@@ -28,6 +29,9 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+const UNAVAILABLE_ERROR =
+  'Google & email sign-in is unavailable right now. Please continue as Guest below.';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [session, setSession] = useState<Session | null>(null);
@@ -54,7 +58,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(data.session?.user ?? null);
       if (data.session?.user) {
         setIsGuest(false);
-        localStorage.removeItem(GUEST_MODE_KEY);
+        try {
+          localStorage.removeItem(GUEST_MODE_KEY);
+        } catch {
+          // ignore
+        }
       }
       setLoading(false);
     });
@@ -64,7 +72,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(nextSession?.user ?? null);
       if (nextSession?.user) {
         setIsGuest(false);
-        localStorage.removeItem(GUEST_MODE_KEY);
+        try {
+          localStorage.removeItem(GUEST_MODE_KEY);
+        } catch {
+          // ignore
+        }
       }
     });
 
@@ -92,11 +104,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const syncSession = useCallback(async (): Promise<Session | null> => {
+    if (!supabase) return null;
+    const { data } = await supabase.auth.getSession();
+    const nextSession = data.session ?? null;
+    setSession(nextSession);
+    setUser(nextSession?.user ?? null);
+    if (nextSession?.user) {
+      setIsGuest(false);
+      try {
+        localStorage.removeItem(GUEST_MODE_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    return nextSession;
+  }, []);
+
   const signInWithGoogle = async () => {
     if (!supabase) {
-      throw new Error(
-        'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY or use Guest Mode.',
-      );
+      throw new Error(UNAVAILABLE_ERROR);
     }
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
@@ -109,7 +136,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signInWithEmail = async (email: string, password: string) => {
     if (!supabase) {
-      throw new Error('Supabase is not configured. Use Guest Mode or configure .env.');
+      throw new Error(UNAVAILABLE_ERROR);
     }
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) {
@@ -121,12 +148,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!data.user?.email_confirmed_at) {
       return { needsVerification: true };
     }
+    setSession(data.session ?? null);
+    setUser(data.user ?? null);
     return { needsVerification: false };
   };
 
   const signUpWithEmail = async (name: string, email: string, password: string) => {
     if (!supabase) {
-      throw new Error('Supabase is not configured. Use Guest Mode or configure .env.');
+      throw new Error(UNAVAILABLE_ERROR);
     }
     const { data, error } = await supabase.auth.signUp({
       email,
@@ -137,11 +166,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
     });
     if (error) throw error;
+    if (data.session) {
+      setSession(data.session);
+      setUser(data.user ?? null);
+    }
     return { needsVerification: !data.session };
   };
 
   const resendVerificationEmail = async (email: string) => {
-    if (!supabase) throw new Error('Supabase is not configured.');
+    if (!supabase) throw new Error(UNAVAILABLE_ERROR);
     const { error } = await supabase.auth.resend({
       type: 'signup',
       email,
@@ -151,7 +184,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const sendPasswordReset = async (email: string) => {
-    if (!supabase) throw new Error('Supabase is not configured.');
+    if (!supabase) throw new Error(UNAVAILABLE_ERROR);
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
       redirectTo: `${window.location.origin}/reset-password`,
     });
@@ -159,7 +192,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updatePassword = async (newPassword: string) => {
-    if (!supabase) throw new Error('Supabase is not configured.');
+    if (!supabase) throw new Error(UNAVAILABLE_ERROR);
     const { error } = await supabase.auth.updateUser({ password: newPassword });
     if (error) throw error;
   };
@@ -175,13 +208,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const deleteAccount = async () => {
     if (!supabase || !session?.access_token) {
-      // Guest data reset
       localStorage.removeItem('paisabachao-v2-guest');
       exitGuestMode();
       return;
     }
 
-    // Try Express API first, then fallback to Supabase Edge Function
     try {
       await apiFetch('/api/account', {
         method: 'DELETE',
@@ -204,6 +235,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isSupabaseReady: isSupabaseConfigured,
         enterGuestMode,
         exitGuestMode,
+        syncSession,
         signInWithGoogle,
         signInWithEmail,
         signUpWithEmail,

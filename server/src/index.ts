@@ -37,7 +37,16 @@ const indexHtml = path.join(distDir, 'index.html');
 
 if (fs.existsSync(indexHtml)) {
   app.use(express.static(distDir));
-  app.use((_req, res) => {
+  app.use((req, res) => {
+    if (
+      req.path === '/api' ||
+      req.path.startsWith('/api/') ||
+      req.path.startsWith('/assets/') ||
+      /\.[a-zA-Z0-9]+$/.test(req.path)
+    ) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
     res.sendFile(indexHtml);
   });
 }

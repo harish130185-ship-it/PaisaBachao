@@ -49,15 +49,24 @@ Confirm:
 
 1. Go to **Authentication → Providers → Email** and enable **Confirm email**.
 2. Go to **Authentication → URL Configuration**:
-   - Set **Site URL** to `http://localhost:5173` (or your production domain).
-   - Add Redirect URLs:
+   - Set **Site URL** to your production domain (`https://paisabachao.railplus.in`) or `http://localhost:5173` for local-only testing.
+   - Add **Redirect URLs**:
+     - `https://paisabachao.railplus.in/auth/callback`
+     - `https://paisabachao.railplus.in/reset-password`
      - `http://localhost:5173/auth/callback`
      - `http://localhost:5173/reset-password`
-     - `https://<your-domain>/auth/callback`
-     - `https://<your-domain>/reset-password`
 3. For **Google Sign-In**:
    - Create an OAuth 2.0 Client ID in Google Cloud Console with authorized redirect URI: `https://<your-project-ref>.supabase.co/auth/v1/callback`.
-   - Paste Client ID & Client Secret into **Authentication → Providers → Google**.
+   - Enable **Google** in **Authentication → Providers → Google** and paste Client ID & Client Secret.
+
+## 5. Vercel Production Environment & SPA Rewrites
+
+1. [`vercel.json`](../vercel.json) configures SPA rewrites for `/login`, `/auth/callback`, `/reset-password`, and `/app/*` while keeping `/api/*` and static files excluded from the HTML fallback.
+2. In Vercel Project Settings → **Environment Variables (Production)**, set:
+   - `VITE_SUPABASE_URL=https://<your-project-ref>.supabase.co`
+   - `VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...`
+   - Never put `sb_secret_...` or `service_role` keys in any `VITE_*` variable.
+3. **Important:** After adding or changing `VITE_*` environment variables in Vercel, trigger a fresh **Production rebuild / redeploy** so Vite bakes the updated publishable keys into the client bundle.
 
 ## 5. Deploy Edge Functions (Optional / Serverless Account Actions)
 

@@ -1,39 +1,117 @@
-import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Mail } from 'lucide-react';
-import { PublicLayout } from '@/components/layout/PublicLayout';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
+  Mail,
+  RotateCw,
+} from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { useData } from '@/context/DataContext';
+import { resolveAuthCallback } from '@/lib/authCallback';
 import { supabase } from '@/lib/supabase';
+import type { LanguageCode } from '@/types/domain';
 
-const SupabaseNotice: React.FC = () => {
-  const { isSupabaseReady, enterGuestMode } = useAuth();
-  const navigate = useNavigate();
-  if (isSupabaseReady) return null;
+const GoogleMark: React.FC = () => (
+  <span
+    aria-hidden="true"
+    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white text-xs font-extrabold text-slate-800 shadow-sm"
+  >
+    G
+  </span>
+);
+
+const AuthCardShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { data, updateProfile } = useData();
+  const lang = data.profile.preferredLanguage;
 
   return (
-    <div className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-100">
-      <div className="font-semibold">Supabase environment keys not configured yet</div>
-      <p className="mt-1 text-xs">
-        Add <code className="font-mono">VITE_SUPABASE_URL</code> and{' '}
-        <code className="font-mono">VITE_SUPABASE_PUBLISHABLE_KEY</code> (<code className="font-mono">sb_publishable_...</code>) in <code className="font-mono">.env</code> to enable Google Sign-In and cloud sync. Meanwhile, all features work locally in Guest Mode.
-      </p>
-      <button
-        type="button"
-        onClick={() => {
-          enterGuestMode();
-          navigate('/app');
-        }}
-        className="pb-btn-primary mt-3 text-xs"
-      >
-        Continue in Guest Mode
-      </button>
+    <div className="min-h-screen flex flex-col justify-center bg-[#f5f7f6] px-4 py-6 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <div className="mx-auto w-full max-w-md space-y-3">
+        <div className="flex items-center justify-between">
+          <Link
+            to="/"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-2 text-xs font-semibold text-slate-600 hover:text-brand-700 dark:text-slate-300"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Home</span>
+          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              const order: LanguageCode[] = ['en', 'hi', 'hg'];
+              const nextLang = order[(order.indexOf(lang) + 1) % order.length];
+              void updateProfile({ preferredLanguage: nextLang });
+            }}
+            aria-label="Switch language"
+            className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+          >
+            {lang === 'hi' ? 'हिंदी' : lang === 'hg' ? 'Hinglish' : 'EN'}
+          </button>
+        </div>
+
+        <div className="pb-card p-6 sm:p-8 space-y-5">
+          {/* PaisaBachao Logo */}
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-brand-600 text-xl font-extrabold text-white shadow-sm">
+              ₹
+            </span>
+            <div className="min-w-0 leading-tight">
+              <div className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                PaisaBachao
+              </div>
+              <div className="text-xs font-medium text-brand-700 dark:text-brand-300">
+                Har Kharch Mein Bachat
+              </div>
+            </div>
+          </div>
+
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const GoogleUnavailableMessage: React.FC<{ visible: boolean; lang: LanguageCode }> = ({
+  visible,
+  lang,
+}) => {
+  if (!visible) return null;
+  const text =
+    lang === 'hi'
+      ? 'गूगल साइन-इन अभी उपलब्ध नहीं है। आप नीचे गेस्ट के रूप में जारी रख सकते हैं।'
+      : lang === 'hg'
+        ? 'Google sign-in abhi available nahi hai. Neeche Continue as Guest par tap karein.'
+        : 'Google sign-in is currently unavailable. Continue as Guest below.';
+
+  return (
+    <div
+      role="status"
+      className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-950 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-100"
+    >
+      {text}
     </div>
   );
 };
 
 export const LoginPage: React.FC = () => {
-  const { signInWithEmail, signInWithGoogle, resendVerificationEmail, enterGuestMode, isSupabaseReady } = useAuth();
+  const {
+    signInWithEmail,
+    signInWithGoogle,
+    resendVerificationEmail,
+    enterGuestMode,
+    isSupabaseReady,
+  } = useAuth();
+  const { data } = useData();
   const navigate = useNavigate();
+
+  const lang = data.profile.preferredLanguage;
+  const [emailOpen, setEmailOpen] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -53,121 +131,176 @@ export const LoginPage: React.FC = () => {
         navigate('/app');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed');
+      setError(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
     } finally {
       setBusy(false);
     }
   };
 
+  const handleGoogleClick = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.');
+      setBusy(false);
+    }
+  };
+
   return (
-    <PublicLayout>
-      <div className="mx-auto max-w-md px-4 py-12">
-        <div className="pb-card p-6 sm:p-8">
-          <h1 className="text-2xl font-bold">Welcome back</h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Sign in to access your PaisaBachao household workspace.
-          </p>
+    <AuthCardShell>
+      <div className="space-y-4">
+        <GoogleUnavailableMessage visible={!isSupabaseReady} lang={lang} />
 
-          <div className="mt-5">
-            <SupabaseNotice />
-          </div>
-
-          {error ? (
-            <div className="mb-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          ) : null}
-
-          {needsVerify ? (
-            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
-              <p>Please verify your email address before signing in.</p>
-              <button
-                type="button"
-                onClick={() => resendVerificationEmail(email)}
-                className="mt-2 font-semibold underline"
-              >
-                Resend verification link
-              </button>
-            </div>
-          ) : null}
-
-          <button
-            type="button"
-            disabled={!isSupabaseReady || busy}
-            onClick={() => signInWithGoogle().catch((e) => setError(e.message))}
-            className="pb-btn-secondary w-full"
+        {error ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs sm:text-sm text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100"
           >
-            Continue with Google
-          </button>
-
-          <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
-            <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-            <span>OR WITH EMAIL</span>
-            <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error}</span>
           </div>
+        ) : null}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="mb-1 block text-sm font-medium">Email</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="pb-input"
-                placeholder="you@example.com"
-              />
-            </div>
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label className="text-sm font-medium">Password</label>
-                <Link to="/forgot-password" className="text-xs font-semibold text-brand-700 hover:underline dark:text-brand-300">
-                  Forgot password?
-                </Link>
-              </div>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="pb-input"
-                placeholder="••••••••"
-              />
-            </div>
-
-            <button type="submit" disabled={!isSupabaseReady || busy} className="pb-btn-primary w-full">
-              {busy ? 'Signing in...' : 'Sign In'}
-            </button>
-          </form>
-
-          <div className="mt-5 flex flex-col gap-3 border-t border-slate-100 pt-5 text-center text-sm dark:border-slate-800">
+        {needsVerify ? (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs sm:text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+            <p>Please verify your email address before signing in.</p>
             <button
               type="button"
-              onClick={() => {
-                enterGuestMode();
-                navigate('/app');
-              }}
-              className="pb-btn-secondary w-full"
+              onClick={() => void resendVerificationEmail(email).catch((e) => setError(e.message))}
+              className="mt-2 min-h-[44px] font-semibold underline"
             >
-              Continue as Guest (Local Device)
+              Resend verification link
             </button>
-            <p className="text-slate-600 dark:text-slate-400">
-              New to PaisaBachao?{' '}
-              <Link to="/register" className="font-semibold text-brand-700 hover:underline dark:text-brand-300">
-                Create account
-              </Link>
-            </p>
           </div>
+        ) : null}
+
+        {/* Primary Action: Continue with Google */}
+        <button
+          type="button"
+          disabled={!isSupabaseReady || busy}
+          onClick={() => void handleGoogleClick()}
+          className="pb-btn-primary min-h-[48px] w-full text-base"
+        >
+          <GoogleMark />
+          <span>Continue with Google</span>
+        </button>
+
+        {/* Secondary Expandable: Continue with Email */}
+        <div className="space-y-3">
+          <button
+            type="button"
+            aria-expanded={emailOpen}
+            onClick={() => setEmailOpen((v) => !v)}
+            className="pb-btn-secondary min-h-[48px] w-full justify-between px-4"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Mail className="h-4 w-4 text-brand-600" />
+              <span>Continue with Email</span>
+            </span>
+            {emailOpen ? (
+              <ChevronUp className="h-4 w-4 text-slate-500" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-500" />
+            )}
+          </button>
+
+          {emailOpen ? (
+            <form
+              onSubmit={handleSubmit}
+              className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950"
+            >
+              <div>
+                <label htmlFor="login-email" className="mb-1 block text-xs font-semibold">
+                  Email
+                </label>
+                <input
+                  id="login-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="pb-input"
+                  placeholder="you@example.com"
+                />
+              </div>
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label htmlFor="login-password" className="text-xs font-semibold">
+                    Password
+                  </label>
+                  <Link
+                    to="/forgot-password"
+                    className="text-xs font-semibold text-brand-700 hover:underline dark:text-brand-300"
+                  >
+                    Forgot password?
+                  </Link>
+                </div>
+                <input
+                  id="login-password"
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="pb-input"
+                  placeholder="••••••••"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={!isSupabaseReady || busy}
+                className="pb-btn-primary w-full"
+              >
+                {busy ? 'Signing in...' : 'Sign In'}
+              </button>
+              <p className="text-center text-xs text-slate-600 dark:text-slate-400">
+                New to PaisaBachao?{' '}
+                <Link
+                  to="/register"
+                  className="font-semibold text-brand-700 hover:underline dark:text-brand-300"
+                >
+                  Create account
+                </Link>
+              </p>
+            </form>
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-3 text-xs text-slate-400">
+          <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+          <span>or</span>
+          <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+        </div>
+
+        {/* Single Guest Action */}
+        <div className="text-center">
+          <button
+            type="button"
+            onClick={() => {
+              enterGuestMode();
+              navigate('/app');
+            }}
+            className="pb-btn-secondary min-h-[48px] w-full"
+          >
+            Continue as Guest
+          </button>
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            Data isi device par save hoga.
+          </p>
         </div>
       </div>
-    </PublicLayout>
+    </AuthCardShell>
   );
 };
 
 export const RegisterPage: React.FC = () => {
   const { signUpWithEmail, signInWithGoogle, enterGuestMode, isSupabaseReady } = useAuth();
+  const { data } = useData();
   const navigate = useNavigate();
+
+  const lang = data.profile.preferredLanguage;
+  const [emailOpen, setEmailOpen] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -194,122 +327,157 @@ export const RegisterPage: React.FC = () => {
   };
 
   return (
-    <PublicLayout>
-      <div className="mx-auto max-w-md px-4 py-12">
-        <div className="pb-card p-6 sm:p-8">
-          <h1 className="text-2xl font-bold">Create your account</h1>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Start managing family budgets and grocery savings securely.
-          </p>
+    <AuthCardShell>
+      <div className="space-y-4">
+        <GoogleUnavailableMessage visible={!isSupabaseReady} lang={lang} />
 
-          <div className="mt-5">
-            <SupabaseNotice />
-          </div>
-
-          {verificationSent ? (
-            <div className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-sm text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
-              <div className="flex items-center gap-2 font-bold">
-                <Mail className="h-5 w-5" /> Check your inbox
-              </div>
-              <p>
-                We sent a verification link to <strong>{email}</strong>. Click it to confirm your email and begin your personalized onboarding.
-              </p>
-              <Link to="/login" className="pb-btn-primary w-full">
-                Go to Sign In
-              </Link>
+        {verificationSent ? (
+          <div className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-sm text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
+            <div className="flex items-center gap-2 font-bold">
+              <Mail className="h-5 w-5" /> Check your inbox
             </div>
-          ) : (
-            <>
-              {error ? (
-                <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100">
-                  {error}
-                </div>
-              ) : null}
+            <p>
+              We sent a verification link to <strong>{email}</strong>. Click it to confirm your
+              email and continue.
+            </p>
+            <Link to="/login" className="pb-btn-primary w-full">
+              Go to Sign In
+            </Link>
+          </div>
+        ) : (
+          <>
+            {error ? (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs sm:text-sm text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            ) : null}
 
+            <button
+              type="button"
+              disabled={!isSupabaseReady || busy}
+              onClick={() => signInWithGoogle().catch((e) => setError(e.message))}
+              className="pb-btn-primary min-h-[48px] w-full text-base"
+            >
+              <GoogleMark />
+              <span>Continue with Google</span>
+            </button>
+
+            <div className="space-y-3">
               <button
                 type="button"
-                disabled={!isSupabaseReady || busy}
-                onClick={() => signInWithGoogle().catch((e) => setError(e.message))}
-                className="pb-btn-secondary w-full"
+                aria-expanded={emailOpen}
+                onClick={() => setEmailOpen((v) => !v)}
+                className="pb-btn-secondary min-h-[48px] w-full justify-between px-4"
               >
-                Sign up with Google
+                <span className="inline-flex items-center gap-2">
+                  <Mail className="h-4 w-4 text-brand-600" />
+                  <span>Sign up with Email</span>
+                </span>
+                {emailOpen ? (
+                  <ChevronUp className="h-4 w-4 text-slate-500" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-slate-500" />
+                )}
               </button>
 
-              <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
-                <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                <span>OR WITH EMAIL</span>
-                <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-              </div>
-
-              <form onSubmit={handleSubmit} className="space-y-4">
-                <div>
-                  <label className="mb-1 block text-sm font-medium">Full Name</label>
-                  <input
-                    type="text"
-                    required
-                    minLength={2}
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    className="pb-input"
-                    placeholder="e.g. Priya Verma"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-sm font-medium">Email</label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="pb-input"
-                    placeholder="you@example.com"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-sm font-medium">Password (min 8 chars)</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="pb-input"
-                    placeholder="Create a strong password"
-                  />
-                </div>
-                <button type="submit" disabled={!isSupabaseReady || busy} className="pb-btn-primary w-full">
-                  {busy ? 'Creating account...' : 'Create Account'}
-                </button>
-              </form>
-
-              <div className="mt-5 flex flex-col gap-3 border-t border-slate-100 pt-5 text-center text-sm dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => {
-                    enterGuestMode();
-                    navigate('/app/onboarding');
-                  }}
-                  className="pb-btn-secondary w-full"
+              {emailOpen ? (
+                <form
+                  onSubmit={handleSubmit}
+                  className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950"
                 >
-                  Try Guest Mode First
-                </button>
-                <p className="text-slate-600 dark:text-slate-400">
-                  Already have an account?{' '}
-                  <Link to="/login" className="font-semibold text-brand-700 hover:underline dark:text-brand-300">
-                    Log In
-                  </Link>
-                </p>
-              </div>
-            </>
-          )}
-        </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Full Name</label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      className="pb-input"
+                      placeholder="e.g. Priya Verma"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Email</label>
+                    <input
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      className="pb-input"
+                      placeholder="you@example.com"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">
+                      Password (min 8 chars)
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="pb-input"
+                      placeholder="Create a strong password"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={!isSupabaseReady || busy}
+                    className="pb-btn-primary w-full"
+                  >
+                    {busy ? 'Creating account...' : 'Create Account'}
+                  </button>
+                </form>
+              ) : null}
+            </div>
+
+            <div className="flex items-center gap-3 text-xs text-slate-400">
+              <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+              <span>or</span>
+              <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+            </div>
+
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  enterGuestMode();
+                  navigate('/app');
+                }}
+                className="pb-btn-secondary min-h-[48px] w-full"
+              >
+                Continue as Guest
+              </button>
+              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                Data isi device par save hoga.
+              </p>
+            </div>
+
+            <p className="text-center text-xs text-slate-600 dark:text-slate-400">
+              Already have an account?{' '}
+              <Link
+                to="/login"
+                className="font-semibold text-brand-700 hover:underline dark:text-brand-300"
+              >
+                Log In
+              </Link>
+            </p>
+          </>
+        )}
       </div>
-    </PublicLayout>
+    </AuthCardShell>
   );
 };
 
 export const ForgotPasswordPage: React.FC = () => {
   const { sendPasswordReset, isSupabaseReady } = useAuth();
+  const { data } = useData();
   const [email, setEmail] = useState('');
   const [sent, setSent] = useState(false);
   const [error, setError] = useState('');
@@ -326,43 +494,44 @@ export const ForgotPasswordPage: React.FC = () => {
   };
 
   return (
-    <PublicLayout>
-      <div className="mx-auto max-w-md px-4 py-14">
-        <div className="pb-card p-6 sm:p-8 space-y-4">
-          <h1 className="text-2xl font-bold">Reset your password</h1>
-          <SupabaseNotice />
-          {sent ? (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
-              <div className="flex items-center gap-2 font-semibold">
-                <CheckCircle2 className="h-4 w-4" /> Password reset link sent
-              </div>
-              <p className="mt-1">Check {email} for your recovery link.</p>
+    <AuthCardShell>
+      <div className="space-y-4">
+        <h1 className="text-lg font-bold">Reset your password</h1>
+        <GoogleUnavailableMessage visible={!isSupabaseReady} lang={data.profile.preferredLanguage} />
+        {sent ? (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
+            <div className="flex items-center gap-2 font-semibold">
+              <CheckCircle2 className="h-4 w-4" /> Password reset link sent
             </div>
-          ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {error ? <p className="text-sm text-red-600">{error}</p> : null}
-              <div>
-                <label className="mb-1 block text-sm font-medium">Account Email</label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="pb-input"
-                  placeholder="you@example.com"
-                />
-              </div>
-              <button type="submit" disabled={!isSupabaseReady} className="pb-btn-primary w-full">
-                Send Reset Link
-              </button>
-            </form>
-          )}
-          <Link to="/login" className="block text-center text-sm font-semibold text-brand-700 hover:underline">
-            Back to Sign In
-          </Link>
-        </div>
+            <p className="mt-1">Check {email} for your recovery link.</p>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {error ? <p className="text-sm text-red-600">{error}</p> : null}
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Account Email</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="pb-input"
+                placeholder="you@example.com"
+              />
+            </div>
+            <button type="submit" disabled={!isSupabaseReady} className="pb-btn-primary w-full">
+              Send Reset Link
+            </button>
+          </form>
+        )}
+        <Link
+          to="/login"
+          className="inline-flex min-h-[44px] w-full items-center justify-center text-sm font-semibold text-brand-700 hover:underline dark:text-brand-300"
+        >
+          Back to Sign In
+        </Link>
       </div>
-    </PublicLayout>
+    </AuthCardShell>
   );
 };
 
@@ -386,61 +555,126 @@ export const ResetPasswordPage: React.FC = () => {
   };
 
   return (
-    <PublicLayout>
-      <div className="mx-auto max-w-md px-4 py-14">
-        <div className="pb-card p-6 sm:p-8 space-y-4">
-          <h1 className="text-2xl font-bold">Choose a new password</h1>
-          {done ? (
-            <div className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-900">
-              Password updated! Redirecting to dashboard...
+    <AuthCardShell>
+      <div className="space-y-4">
+        <h1 className="text-lg font-bold">Choose a new password</h1>
+        {done ? (
+          <div className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-900 dark:bg-emerald-950 dark:text-emerald-100">
+            Password updated! Redirecting to app...
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {error ? <p className="text-sm text-red-600">{error}</p> : null}
+            <div>
+              <label className="mb-1 block text-xs font-semibold">
+                New Password (min 8 chars)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="pb-input"
+              />
             </div>
-          ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {error ? <p className="text-sm text-red-600">{error}</p> : null}
-              <div>
-                <label className="mb-1 block text-sm font-medium">New Password (min 8 chars)</label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="pb-input"
-                />
-              </div>
-              <button type="submit" className="pb-btn-primary w-full">
-                Update Password
-              </button>
-            </form>
-          )}
-        </div>
+            <button type="submit" className="pb-btn-primary w-full">
+              Update Password
+            </button>
+          </form>
+        )}
       </div>
-    </PublicLayout>
+    </AuthCardShell>
   );
 };
 
 export const AuthCallbackPage: React.FC = () => {
+  const { syncSession, enterGuestMode } = useAuth();
+  const location = useLocation();
   const navigate = useNavigate();
 
-  useEffect(() => {
-    if (!supabase) {
-      navigate('/login');
+  const [checking, setChecking] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const verifyCallback = useCallback(async () => {
+    setChecking(true);
+    setErrorMessage(null);
+
+    const outcome = await resolveAuthCallback({
+      client: supabase ? supabase.auth : null,
+      search: location.search,
+      hash: location.hash,
+    });
+
+    if (outcome.status === 'authenticated') {
+      await syncSession();
+      navigate(outcome.redirectTo, { replace: true });
       return;
     }
-    supabase.auth.getSession().then(({ data }) => {
-      if (data.session) {
-        navigate('/app');
-      } else {
-        navigate('/login');
-      }
-    });
-  }, [navigate]);
+
+    setErrorMessage(outcome.message);
+    setChecking(false);
+  }, [location.hash, location.search, navigate, syncSession]);
+
+  useEffect(() => {
+    void verifyCallback();
+  }, [verifyCallback]);
 
   return (
-    <PublicLayout>
-      <div className="flex min-h-[50vh] items-center justify-center p-8 text-sm text-slate-600">
-        Completing secure sign-in...
-      </div>
-    </PublicLayout>
+    <AuthCardShell>
+      {checking ? (
+        <div className="flex flex-col items-center justify-center gap-3 py-6 text-center">
+          <Loader2 className="h-7 w-7 animate-spin text-brand-600" />
+          <div className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+            Completing secure sign-in...
+          </div>
+          <p className="text-xs text-slate-500">Please wait a moment.</p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100"
+          >
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-red-400" />
+            <div className="space-y-1">
+              <div className="font-bold">Sign-in could not be completed</div>
+              <p className="text-xs leading-relaxed">{errorMessage}</p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => void verifyCallback()}
+              className="pb-btn-primary min-h-[48px] w-full"
+            >
+              <RotateCw className="h-4 w-4" />
+              Retry
+            </button>
+
+            <Link to="/login" className="pb-btn-secondary min-h-[48px] w-full">
+              Back to Login
+            </Link>
+
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  enterGuestMode();
+                  navigate('/app', { replace: true });
+                }}
+                className="pb-btn-secondary min-h-[48px] w-full"
+              >
+                Continue as Guest
+              </button>
+              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                Data isi device par save hoga.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+    </AuthCardShell>
   );
 };

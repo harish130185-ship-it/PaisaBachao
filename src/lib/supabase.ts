@@ -80,6 +80,7 @@ export const supabase: SupabaseClient | null = supabaseConfig.configured
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,
+        flowType: 'pkce',
       },
     })
   : null;
