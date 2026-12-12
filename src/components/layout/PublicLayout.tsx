@@ -19,11 +19,11 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
   const hasAppAccess = Boolean(user || isGuest);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#f4f7f5] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
+    <div className="min-h-screen flex flex-col bg-[var(--pb-bg)] text-[var(--pb-text-primary)]">
+      <header className="sticky top-0 z-30 border-b border-[var(--pb-border)] bg-[var(--pb-surface)]">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
           <Link to="/" className="flex items-center gap-2.5 shrink-0">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-600 text-xl font-bold text-white shadow-sm">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#087F5B] text-xl font-bold text-white shadow-sm">
               ₹
             </span>
             <span className="flex flex-col leading-tight">

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
@@ -10,9 +10,9 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { useData } from '@/context/DataContext';
-import { formatMoney, todayIso } from '@/lib/format';
-import { t } from '@/lib/i18n';
-import type { ExpenseEntry } from '@/types/domain';
+import { formatMoneyClean, todayIso } from '@/lib/format';
+import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
+import { PAYMENT_METHODS, type ExpenseEntry, type PaymentMethod, type TransactionType } from '@/types/domain';
 
 interface QuickExpenseFormProps {
   editingExpense?: ExpenseEntry | null;
@@ -22,6 +22,8 @@ interface QuickExpenseFormProps {
   compactHeader?: boolean;
 }
 
+const QUICK_CHIPS = [50, 100, 200, 500, 1000];
+
 export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
   editingExpense = null,
   onCancelEdit,
@@ -29,14 +31,21 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
   autoFocusAmount = false,
   compactHeader = false,
 }) => {
-  const { data, addExpense, updateExpense, pushToast } = useData();
+  const { data, addExpense, updateExpense, deleteExpense, pushToast } = useData();
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
-  const today = todayIso();
+  const today = todayIso(data.profile.timezone);
+
+  const submittingRef = useRef(false);
 
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState(data.categories[0]?.name || 'Grocery');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    data.profile.lastPaymentMethod || 'upi',
+  );
+  const [transactionType, setTransactionType] = useState<TransactionType>('expense');
+  const [dealSavedAmount, setDealSavedAmount] = useState('');
   const [date, setDate] = useState(today);
   const [memberLabel, setMemberLabel] = useState(data.localFamilyLabels[0] || 'Me');
   const [visibility, setVisibility] = useState<'private' | 'family'>('private');
@@ -45,6 +54,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
     'daily' | 'weekly' | 'monthly' | 'yearly'
   >('monthly');
   const [nextDueDate, setNextDueDate] = useState('');
+  const [notes, setNotes] = useState('');
   const [showMore, setShowMore] = useState(false);
 
   const [saving, setSaving] = useState(false);
@@ -60,16 +70,24 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       setAmount(String(editingExpense.amount));
       setDescription(editingExpense.description);
       setCategory(editingExpense.category);
+      setPaymentMethod(editingExpense.paymentMethod || 'upi');
+      setTransactionType(editingExpense.transactionType || 'expense');
+      setDealSavedAmount(
+        editingExpense.dealSavedAmount ? String(editingExpense.dealSavedAmount) : '',
+      );
       setDate(editingExpense.date);
       setMemberLabel(editingExpense.memberLabel);
       setVisibility(editingExpense.visibility);
       setIsRecurring(editingExpense.isRecurring);
       setRecurrenceInterval(editingExpense.recurrenceInterval || 'monthly');
       setNextDueDate(editingExpense.nextDueDate || '');
+      setNotes(editingExpense.notes || '');
       setShowMore(
         editingExpense.date !== today ||
           editingExpense.isRecurring ||
-          editingExpense.visibility === 'family',
+          editingExpense.visibility === 'family' ||
+          Boolean(editingExpense.dealSavedAmount) ||
+          Boolean(editingExpense.notes),
       );
       setSavedBanner(null);
       setErrorBanner(null);
@@ -80,57 +98,68 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
     targetEditId: string | null,
     payload: Omit<ExpenseEntry, 'id'>,
   ) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSaving(true);
     setErrorBanner(null);
     setSavedBanner(null);
     setLastPayload({ editingId: targetEditId, payload });
 
-    const res = targetEditId
-      ? await updateExpense(targetEditId, payload)
-      : await addExpense(payload);
+    try {
+      const res = targetEditId
+        ? await updateExpense(targetEditId, payload)
+        : await addExpense(payload);
 
-    setSaving(false);
+      if (!res.ok) {
+        setErrorBanner(res.error || t(lang, 'saveFailedRestored'));
+        return;
+      }
 
-    if (!res.ok) {
-      setErrorBanner(res.error || t(lang, 'saveFailedRestored'));
-      return;
+      const summary = `${formatMoneyClean(payload.amount, currency)} • ${payload.description} (${payload.category})`;
+      const msg = targetEditId
+        ? `${t(lang, 'expenseUpdatedConfirm')} ${summary}`
+        : `${t(lang, 'expenseSavedConfirm')} ${summary}`;
+
+      setSavedBanner(msg);
+      pushToast(
+        msg,
+        'success',
+        !targetEditId && res.createdId
+          ? {
+              label: t(lang, 'undoBtn'),
+              onClick: () => void deleteExpense(res.createdId!),
+            }
+          : undefined,
+      );
+      setLastPayload(null);
+
+      if (targetEditId) {
+        onCancelEdit?.();
+      }
+      setAmount('');
+      setDescription('');
+      setDealSavedAmount('');
+      setNotes('');
+      setDate(today);
+      setIsRecurring(false);
+      setNextDueDate('');
+      onSaved?.(summary);
+    } finally {
+      submittingRef.current = false;
+      setSaving(false);
     }
-
-    const summary = `${formatMoney(payload.amount, currency)} • ${payload.description} (${payload.category})`;
-    const msg = targetEditId
-      ? `${t(lang, 'expenseUpdatedConfirm')} ${summary}`
-      : `${t(lang, 'expenseSavedConfirm')} ${summary}`;
-
-    setSavedBanner(msg);
-    pushToast(msg, 'success');
-    setLastPayload(null);
-
-    if (targetEditId) {
-      onCancelEdit?.();
-    }
-    setAmount('');
-    setDescription('');
-    setDate(today);
-    setIsRecurring(false);
-    setNextDueDate('');
-    onSaved?.(summary);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numeric = Number(amount);
+    const numeric = Math.round((Number(amount) + Number.EPSILON) * 100) / 100;
     if (!Number.isFinite(numeric) || numeric <= 0) {
-      setErrorBanner(
-        lang === 'hi'
-          ? 'कृपया 0 से बड़ी राशि लिखें।'
-          : lang === 'hg'
-            ? 'Please 0 se zyada amount daalein.'
-            : 'Please enter an amount greater than 0.',
-      );
+      setErrorBanner(t(lang, 'invalidAmountErr'));
       return;
     }
 
     const cleanDesc = description.trim() || category;
+    const cleanDeal = dealSavedAmount.trim() ? Math.max(0, Number(dealSavedAmount) || 0) : 0;
     const payload: Omit<ExpenseEntry, 'id'> = {
       description: cleanDesc,
       amount: numeric,
@@ -142,6 +171,10 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       isRecurring,
       recurrenceInterval: isRecurring ? recurrenceInterval : null,
       nextDueDate: isRecurring && nextDueDate ? nextDueDate : null,
+      paymentMethod,
+      transactionType,
+      dealSavedAmount: cleanDeal,
+      notes: notes.trim() || undefined,
     };
 
     await submitPayload(editingExpense?.id ?? null, payload);
@@ -149,23 +182,23 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
 
   const notePlaceholder =
     lang === 'hi'
-      ? 'जैसे: दूध, सब्ज़ी, ऑटो'
+      ? 'जैसे: दूध, सब्ज़ी, पेट्रोल'
       : lang === 'hg'
-        ? 'e.g. Doodh, Sabzi, Auto'
-        : 'e.g. Milk, Vegetables, Auto';
+        ? 'e.g. Doodh, Sabzi, Petrol'
+        : 'e.g. Milk, Vegetables, Petrol';
 
   return (
     <form onSubmit={handleSubmit} className="pb-card p-4 sm:p-6 space-y-4">
       {!compactHeader ? (
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-lg font-bold tracking-tight">
+          <h2 className="pb-heading-section">
             {editingExpense ? t(lang, 'editExpenseTitle') : t(lang, 'quickAddTitle')}
           </h2>
           <Link
             to="/app/scanner"
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="pb-btn-secondary min-h-[44px] px-3 text-xs"
           >
-            <Camera className="h-4 w-4 text-brand-600" />
+            <Camera className="h-4 w-4 text-[#087F5B]" />
             <span>{t(lang, 'scanBillShortcut')}</span>
           </Link>
         </div>
@@ -174,9 +207,9 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       {savedBanner ? (
         <div
           role="status"
-          className="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-sm font-semibold text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-100"
+          className="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-[#E8F8F0] px-3.5 py-3 text-sm font-semibold text-[#065F46] dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-100"
         >
-          <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <CheckCircle2 className="h-5 w-5 shrink-0 text-[#087F5B]" />
           <span>{savedBanner}</span>
         </div>
       ) : null}
@@ -184,10 +217,10 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       {errorBanner ? (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-sm text-red-900 dark:border-red-800 dark:bg-red-950/60 dark:text-red-100"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-sm text-[#C2413B] dark:border-red-800 dark:bg-red-950/60 dark:text-red-200"
         >
           <div className="flex items-start gap-2">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{errorBanner}</span>
           </div>
           {lastPayload ? (
@@ -195,7 +228,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
               type="button"
               disabled={saving}
               onClick={() => void submitPayload(lastPayload.editingId, lastPayload.payload)}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-300 bg-white px-3 py-1.5 text-xs font-bold text-red-800 hover:bg-red-50 dark:border-red-700 dark:bg-slate-900 dark:text-red-200"
+              className="pb-btn-secondary min-h-[44px] px-3 text-xs"
             >
               <RotateCw className="h-3.5 w-3.5" />
               {t(lang, 'retry')}
@@ -204,28 +237,50 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         </div>
       ) : null}
 
-      {/* 1. Amount + 2. Item/Note */}
+      {/* Amount + Quick Chips + Note */}
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
-          <label htmlFor="quick-expense-amount" className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+          <label
+            htmlFor="quick-expense-amount"
+            className="mb-1.5 block text-xs font-semibold text-[var(--pb-text-secondary)]"
+          >
             {t(lang, 'amountLabel')}
           </label>
-          <input
-            id="quick-expense-amount"
-            type="number"
-            inputMode="decimal"
-            required
-            min="0.01"
-            step="0.01"
-            autoFocus={autoFocusAmount}
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            placeholder="0"
-            className="pb-input text-xl font-bold tabular-nums"
-          />
+          <div className="flex items-center gap-2 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-3 focus-within:border-[#087F5B]">
+            <span className="text-xl font-extrabold text-[#087F5B]">₹</span>
+            <input
+              id="quick-expense-amount"
+              type="number"
+              inputMode="decimal"
+              required
+              min="0.01"
+              step="0.01"
+              autoFocus={autoFocusAmount}
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="0"
+              className="min-h-[48px] w-full bg-transparent text-xl font-extrabold tabular-nums focus:outline-none"
+            />
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {QUICK_CHIPS.map((val) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setAmount(String(val))}
+                className="min-h-[38px] rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2.5 text-xs font-bold hover:border-[#087F5B]"
+              >
+                ₹{val}
+              </button>
+            ))}
+          </div>
         </div>
+
         <div>
-          <label htmlFor="quick-expense-note" className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+          <label
+            htmlFor="quick-expense-note"
+            className="mb-1.5 block text-xs font-semibold text-[var(--pb-text-secondary)]"
+          >
             {t(lang, 'itemNoteLabel')}
           </label>
           <input
@@ -236,16 +291,30 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
             placeholder={notePlaceholder}
             className="pb-input"
           />
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {PAYMENT_METHODS.slice(0, 4).map((pm) => (
+              <button
+                key={pm.id}
+                type="button"
+                onClick={() => setPaymentMethod(pm.id)}
+                className={`min-h-[38px] rounded-lg border px-2.5 text-xs font-semibold ${
+                  paymentMethod === pm.id
+                    ? 'border-[#087F5B] bg-[#087F5B] text-white'
+                    : 'border-[var(--pb-border)] bg-[var(--pb-surface)]'
+                }`}
+              >
+                {getPaymentMethodLabel(pm.id, lang)}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* 3. Category Pills */}
+      {/* Category Pills */}
       <div>
-        <div className="mb-1.5 flex items-center justify-between">
-          <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-            {t(lang, 'categoryLabel')}
-          </span>
-          <span className="text-xs text-slate-500">
+        <div className="mb-1.5 flex items-center justify-between text-xs text-[var(--pb-text-secondary)]">
+          <span className="font-semibold">{t(lang, 'categoryLabel')}</span>
+          <span>
             {date === today
               ? lang === 'hi'
                 ? 'तारीख: आज'
@@ -266,33 +335,33 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
                 onClick={() => setCategory(c.name)}
                 className={`min-h-[44px] rounded-xl border px-3.5 py-2 text-sm font-semibold transition-colors ${
                   active
-                    ? 'border-brand-600 bg-brand-600 text-white'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    ? 'border-[#087F5B] bg-[#087F5B] text-white'
+                    : 'border-[var(--pb-border)] bg-[var(--pb-surface-muted)] hover:border-[#087F5B]'
                 }`}
               >
-                {c.name}
+                {getCategoryLabel(c.name, lang)}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Collapsible More Details (Date, Member, Visibility, Recurring) */}
-      <div className="border-t border-slate-100 pt-2 dark:border-slate-800">
+      {/* Collapsible More Details */}
+      <div className="border-t border-[var(--pb-border)] pt-2">
         <button
           type="button"
           onClick={() => setShowMore((v) => !v)}
           aria-expanded={showMore}
-          className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-brand-700 dark:text-slate-300"
+          className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-[var(--pb-text-secondary)] hover:text-[#087F5B]"
         >
           {showMore ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
           {showMore ? t(lang, 'hideDetails') : t(lang, 'moreDetails')}
         </button>
 
         {showMore ? (
-          <div className="mt-3 grid gap-3 rounded-xl bg-slate-50 p-3.5 sm:grid-cols-2 dark:bg-slate-950">
+          <div className="mt-3 grid gap-3 rounded-xl bg-[var(--pb-surface-muted)] p-3.5 sm:grid-cols-2">
             <div>
-              <label htmlFor="expense-date" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <label htmlFor="expense-date" className="mb-1 block text-xs font-semibold">
                 {t(lang, 'dateLabel')}
               </label>
               <input
@@ -306,7 +375,23 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
             </div>
 
             <div>
-              <label htmlFor="expense-member" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <label htmlFor="expense-type" className="mb-1 block text-xs font-semibold">
+                Entry Type
+              </label>
+              <select
+                id="expense-type"
+                value={transactionType}
+                onChange={(e) => setTransactionType(e.target.value as TransactionType)}
+                className="pb-input"
+              >
+                <option value="expense">Expense</option>
+                <option value="refund">Refund / Reversal</option>
+                <option value="transfer">Transfer (not counted as spend)</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="expense-member" className="mb-1 block text-xs font-semibold">
                 Family Member
               </label>
               <select
@@ -324,7 +409,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
             </div>
 
             <div>
-              <label htmlFor="expense-visibility" className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <label htmlFor="expense-visibility" className="mb-1 block text-xs font-semibold">
                 Privacy
               </label>
               <select
@@ -338,13 +423,39 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
               </select>
             </div>
 
-            <div className="flex flex-col justify-center gap-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">
+                Actual Deal Discount Saved (₹, optional)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={dealSavedAmount}
+                onChange={(e) => setDealSavedAmount(e.target.value)}
+                placeholder="0"
+                className="pb-input"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Notes (optional)</label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Any extra detail"
+                className="pb-input"
+              />
+            </div>
+
+            <div className="sm:col-span-2 flex flex-col justify-center gap-2">
               <label className="inline-flex min-h-[44px] items-center gap-2 text-sm font-medium">
                 <input
                   type="checkbox"
                   checked={isRecurring}
                   onChange={(e) => setIsRecurring(e.target.checked)}
-                  className="h-5 w-5 accent-brand-600"
+                  className="h-5 w-5 accent-[#087F5B]"
                 />
                 Recurring bill / expense
               </label>
@@ -378,14 +489,14 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         ) : null}
       </div>
 
-      {/* Primary Save + Secondary Bill Scan */}
+      {/* Primary Save */}
       <div className="flex flex-wrap items-center gap-2.5 pt-1">
         <button
           type="submit"
           disabled={saving}
-          className="pb-btn-primary min-h-[48px] flex-1 sm:flex-initial sm:min-w-[180px]"
+          className="pb-btn-primary flex-1 sm:flex-initial sm:min-w-[200px]"
         >
-          <Plus className="h-4 w-4" />
+          <Plus className="h-5 w-5" />
           {saving
             ? '...'
             : editingExpense
@@ -406,17 +517,10 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
               setSavedBanner(null);
               onCancelEdit();
             }}
-            className="pb-btn-secondary min-h-[48px]"
+            className="pb-btn-secondary"
           >
             {t(lang, 'cancelEditBtn')}
           </button>
-        ) : null}
-
-        {compactHeader ? (
-          <Link to="/app/scanner" className="pb-btn-secondary min-h-[48px]">
-            <Camera className="h-4 w-4 text-brand-600" />
-            <span>{t(lang, 'scanBillShortcut')}</span>
-          </Link>
         ) : null}
       </div>
     </form>

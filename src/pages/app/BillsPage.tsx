@@ -1,0 +1,286 @@
+import React, { useState } from 'react';
+import { Bell, CalendarClock, CheckCircle2, Plus, Trash2 } from 'lucide-react';
+import { AppShell } from '@/components/layout/AppShell';
+import { EmptyState } from '@/components/common/EmptyState';
+import { useData } from '@/context/DataContext';
+import { formatIndianDate, formatMoneyClean, todayIso } from '@/lib/format';
+import { t } from '@/lib/i18n';
+import type { BillCategory } from '@/types/domain';
+
+const BILL_CATEGORIES: BillCategory[] = [
+  'Electricity',
+  'Water',
+  'Gas',
+  'Internet',
+  'Mobile Recharge',
+  'School Fees',
+  'Rent',
+  'Loan EMI',
+  'Insurance',
+  'Credit Card',
+  'OTT Subscription',
+  'Custom Reminder',
+];
+
+export const BillsPage: React.FC = () => {
+  const { data, addBillReminder, markBillReminderPaid, deleteBillReminder, updateProfile, pushToast } =
+    useData();
+  const lang = data.profile.preferredLanguage;
+  const currency = data.profile.currency;
+  const tz = data.profile.timezone;
+  const today = todayIso(tz);
+
+  const [title, setTitle] = useState('');
+  const [category, setCategory] = useState<BillCategory>('Electricity');
+  const [amount, setAmount] = useState('');
+  const [dueDate, setDueDate] = useState(today);
+  const [frequency, setFrequency] = useState<'one-time' | 'monthly' | 'quarterly' | 'yearly'>('monthly');
+  const [reminderDaysBefore, setReminderDaysBefore] = useState<7 | 3 | 1 | 0>(3);
+  const [createExpOnPay, setCreateExpOnPay] = useState(true);
+
+  const notifSupported = typeof window !== 'undefined' && 'Notification' in window;
+  const notifPermission = notifSupported ? Notification.permission : 'denied';
+
+  const handleRequestNotifications = async () => {
+    if (!notifSupported) return;
+    const res = await Notification.requestPermission();
+    await updateProfile({
+      notifications: {
+        ...data.profile.notifications,
+        pushPermissionAsked: true,
+        pushEnabled: res === 'granted',
+      },
+    });
+    if (res === 'granted') {
+      pushToast('Browser reminders enabled when app is open.', 'success');
+    } else {
+      pushToast('In-app reminders remain active without browser permission.', 'info');
+    }
+  };
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const val = Number(amount);
+    if (!title.trim() || !Number.isFinite(val) || val <= 0) return;
+
+    const res = await addBillReminder({
+      title: title.trim(),
+      category,
+      amount: val,
+      dueDate: dueDate || today,
+      frequency,
+      reminderDaysBefore,
+      isPaid: false,
+    });
+
+    if (res.ok) {
+      setTitle('');
+      setAmount('');
+      pushToast('Bill reminder saved!', 'success');
+    }
+  };
+
+  return (
+    <AppShell>
+      <div className="space-y-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="pb-heading-screen">{t(lang, 'bills')}</h1>
+            <p className="text-sm text-[var(--pb-text-secondary)]">
+              Track Electricity, Rent, School Fees, EMIs & subscriptions. In-app reminders are always active.
+            </p>
+          </div>
+          {notifSupported && notifPermission !== 'granted' ? (
+            <button
+              type="button"
+              onClick={() => void handleRequestNotifications()}
+              className="pb-btn-secondary shrink-0 text-xs"
+            >
+              <Bell className="h-4 w-4 text-[#087F5B]" />
+              Enable Browser Alert Permission
+            </button>
+          ) : null}
+        </div>
+
+        {/* Add Reminder Form */}
+        <form onSubmit={handleAdd} className="pb-card p-5 space-y-4">
+          <h2 className="pb-heading-section">Add Bill / EMI / Subscription Reminder</h2>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Bill name (e.g. BESCOM Electricity)"
+              className="pb-input"
+            />
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value as BillCategory)}
+              className="pb-input"
+            >
+              {BILL_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              required
+              min={1}
+              step="0.01"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="Amount ₹"
+              className="pb-input"
+            />
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Due Date</label>
+              <input
+                type="date"
+                required
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="pb-input"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Frequency</label>
+              <select
+                value={frequency}
+                onChange={(e) =>
+                  setFrequency(e.target.value as 'one-time' | 'monthly' | 'quarterly' | 'yearly')
+                }
+                className="pb-input"
+              >
+                <option value="monthly">Monthly</option>
+                <option value="quarterly">Quarterly</option>
+                <option value="yearly">Yearly</option>
+                <option value="one-time">One-time</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Remind Before</label>
+              <select
+                value={reminderDaysBefore}
+                onChange={(e) => setReminderDaysBefore(Number(e.target.value) as 7 | 3 | 1 | 0)}
+                className="pb-input"
+              >
+                <option value={7}>7 days before</option>
+                <option value={3}>3 days before</option>
+                <option value={1}>1 day before</option>
+                <option value={0}>On due date</option>
+              </select>
+            </div>
+          </div>
+          <button type="submit" className="pb-btn-primary w-full sm:w-auto">
+            <Plus className="h-4 w-4" /> Save Bill Reminder
+          </button>
+        </form>
+
+        {/* Option for Marking Paid */}
+        {data.billReminders.length > 0 ? (
+          <div className="pb-card flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
+            <label className="inline-flex min-h-[44px] items-center gap-2 font-semibold">
+              <input
+                type="checkbox"
+                checked={createExpOnPay}
+                onChange={(e) => setCreateExpOnPay(e.target.checked)}
+                className="h-5 w-5 accent-[#087F5B]"
+              />
+              Also add an expense entry automatically when marking a bill paid (prevents duplicates)
+            </label>
+          </div>
+        ) : null}
+
+        {data.billReminders.length === 0 ? (
+          <EmptyState
+            icon={CalendarClock}
+            title="No bills or reminders added yet"
+            description="Add your monthly Electricity, Rent, Internet, EMI, or OTT reminders to never miss a due date."
+          />
+        ) : (
+          <div className="space-y-3">
+            {data.billReminders.map((b) => {
+              const overdue = !b.isPaid && b.dueDate < today;
+              return (
+                <div key={b.id} className="pb-card p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-base font-extrabold">{b.title}</span>
+                        <span className="rounded-lg bg-[var(--pb-surface-muted)] px-2 py-0.5 text-xs font-bold">
+                          {b.category}
+                        </span>
+                        <span
+                          className={`rounded-lg px-2 py-0.5 text-xs font-bold ${
+                            b.isPaid
+                              ? 'bg-[#E8F8F0] text-[#065F46]'
+                              : overdue
+                                ? 'bg-red-100 text-[#C2413B]'
+                                : 'bg-amber-100 text-[#B45309]'
+                          }`}
+                        >
+                          {b.isPaid ? 'Paid' : overdue ? 'Overdue' : 'Unpaid'}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-[var(--pb-text-secondary)]">
+                        Due: {formatIndianDate(b.dueDate, tz)} • {b.frequency} • Remind {b.reminderDaysBefore}d before
+                      </div>
+                    </div>
+
+                    <div className="text-right">
+                      <div className="text-xl font-extrabold tabular-nums">
+                        {formatMoneyClean(b.amount, currency)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--pb-border)] pt-3">
+                    <div className="flex flex-wrap gap-2">
+                      {!b.isPaid ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const r = await markBillReminderPaid(b.id, createExpOnPay);
+                            if (r.ok) {
+                              pushToast(
+                                createExpOnPay
+                                  ? 'Marked paid and added expense without duplicate.'
+                                  : 'Marked bill as paid.',
+                                'success',
+                              );
+                            }
+                          }}
+                          className="pb-btn-primary min-h-[44px] px-4 text-xs"
+                        >
+                          <CheckCircle2 className="h-4 w-4" /> Mark as Paid
+                        </button>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void deleteBillReminder(b.id)}
+                      aria-label={`Delete ${b.title}`}
+                      className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-red-200 px-3 text-xs font-bold text-[#C2413B]"
+                    >
+                      <Trash2 className="h-4 w-4" /> Delete
+                    </button>
+                  </div>
+
+                  {b.paymentHistory.length > 0 ? (
+                    <div className="text-xs text-[var(--pb-text-secondary)]">
+                      Last paid: {formatIndianDate(b.paymentHistory[0].paidDate, tz)} (
+                      {b.paymentHistory.length} recorded payments)
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </AppShell>
+  );
+};

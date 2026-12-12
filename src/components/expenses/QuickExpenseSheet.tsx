@@ -1,0 +1,830 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  MessageSquareText,
+  Mic,
+  MicOff,
+  Plus,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useData } from '@/context/DataContext';
+import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
+import { formatMoneyClean, todayIso } from '@/lib/format';
+import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
+import {
+  parseNaturalLanguageTransactions,
+  type ParsedTransactionDraft,
+} from '@/lib/nlExpenseParser';
+import {
+  PAYMENT_METHODS,
+  type PaymentMethod,
+  type TransactionType,
+} from '@/types/domain';
+
+interface QuickExpenseSheetProps {
+  open: boolean;
+  initialMode?: 'expense' | 'income' | 'nl' | 'transfer';
+  onClose: () => void;
+}
+
+const QUICK_AMOUNTS = [50, 100, 200, 500, 1000];
+
+export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
+  open,
+  initialMode = 'expense',
+  onClose,
+}) => {
+  const { data, addExpense, addIncome, deleteExpense, deleteIncome, pushToast } = useData();
+  const lang = data.profile.preferredLanguage;
+  const currency = data.profile.currency;
+  const tz = data.profile.timezone;
+  const today = todayIso(tz);
+
+  const amountRef = useRef<HTMLInputElement | null>(null);
+  const submittingRef = useRef(false);
+
+  const [tab, setTab] = useState<'form' | 'nl'>(initialMode === 'nl' ? 'nl' : 'form');
+  const [entryMode, setEntryMode] = useState<'expense' | 'income' | 'transfer'>(
+    initialMode === 'income' ? 'income' : initialMode === 'transfer' ? 'transfer' : 'expense',
+  );
+
+  const [amount, setAmount] = useState('');
+  const [category, setCategory] = useState(data.categories[0]?.name || 'Grocery');
+  const [description, setDescription] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    data.profile.lastPaymentMethod || 'upi',
+  );
+  const [date, setDate] = useState(today);
+  const [memberLabel, setMemberLabel] = useState(data.localFamilyLabels[0] || 'Me');
+  const [visibility, setVisibility] = useState<'private' | 'family'>('private');
+  const [txType, setTxType] = useState<TransactionType>('expense');
+  const [notes, setNotes] = useState('');
+  const [incomeSource, setIncomeSource] = useState('Salary');
+  const [incomeFreq, setIncomeFreq] = useState<'monthly' | 'weekly' | 'one-time'>('one-time');
+  const [showOptional, setShowOptional] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // Natural Language Quick Entry
+  const [nlText, setNlText] = useState('');
+  const [nlDrafts, setNlDrafts] = useState<ParsedTransactionDraft[]>([]);
+  const [nlClarify, setNlClarify] = useState<string | null>(null);
+  const [listening, setListening] = useState(false);
+  const [voiceDisclosed, setVoiceDisclosed] = useState(false);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+
+  const speechSupported =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as unknown as Record<string, unknown>).SpeechRecognition ||
+        (window as unknown as Record<string, unknown>).webkitSpeechRecognition,
+    );
+
+  useEffect(() => {
+    if (!open) return;
+    setTab(initialMode === 'nl' ? 'nl' : 'form');
+    if (initialMode === 'income') {
+      setEntryMode('income');
+    } else if (initialMode === 'transfer') {
+      setEntryMode('transfer');
+      setTxType('transfer');
+    } else {
+      setEntryMode('expense');
+      setTxType('expense');
+    }
+    setPaymentMethod(data.profile.lastPaymentMethod || 'upi');
+    setDate(today);
+    setErrorMsg(null);
+    setTimeout(() => {
+      if (initialMode !== 'nl') {
+        amountRef.current?.focus();
+      }
+    }, 60);
+  }, [open, initialMode, data.profile.lastPaymentMethod, today]);
+
+  if (!open) return null;
+
+  const handleSaveForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submittingRef.current) return;
+
+    const cleanVal = Math.round((Number(amount) + Number.EPSILON) * 100) / 100;
+    if (!Number.isFinite(cleanVal) || cleanVal <= 0) {
+      setErrorMsg(t(lang, 'invalidAmountErr'));
+      amountRef.current?.focus();
+      return;
+    }
+
+    submittingRef.current = true;
+    setSaving(true);
+    setErrorMsg(null);
+
+    try {
+      if (entryMode === 'income') {
+        const cleanSrc = incomeSource.trim() || 'Income';
+        const res = await addIncome({
+          source: cleanSrc,
+          amount: cleanVal,
+          frequency: incomeFreq,
+          receivedDate: date || today,
+          paymentMethod,
+          notes: notes.trim() || undefined,
+        });
+        if (!res.ok) {
+          setErrorMsg(res.error || 'Could not save income.');
+          return;
+        }
+        pushToast(
+          lang === 'hi'
+            ? `${formatMoneyClean(cleanVal, currency)} की आय (${cleanSrc}) सेव हो गई।`
+            : lang === 'hg'
+              ? `${formatMoneyClean(cleanVal, currency)} ki income (${cleanSrc}) add ho gayi.`
+              : `Added ${formatMoneyClean(cleanVal, currency)} income (${cleanSrc}).`,
+          'success',
+          res.createdId
+            ? {
+                label: t(lang, 'undoBtn'),
+                onClick: () => void deleteIncome(res.createdId!),
+              }
+            : undefined,
+        );
+      } else {
+        const cleanDesc = description.trim() || getCategoryLabel(category, lang);
+        const effectiveType: TransactionType = entryMode === 'transfer' ? 'transfer' : txType;
+        const res = await addExpense({
+          description: cleanDesc,
+          amount: cleanVal,
+          category,
+          memberLabel,
+          date: date || today,
+          visibility,
+          familyId: visibility === 'family' ? (data.familyGroup?.id ?? null) : null,
+          isRecurring: false,
+          paymentMethod,
+          transactionType: effectiveType,
+          notes: notes.trim() || undefined,
+        });
+
+        if (!res.ok) {
+          setErrorMsg(res.error || t(lang, 'saveFailedRestored'));
+          return;
+        }
+
+        const confirmText =
+          lang === 'hi'
+            ? `${formatMoneyClean(cleanVal, currency)} का ${getCategoryLabel(category, 'hi')} खर्च जोड़ दिया गया।`
+            : lang === 'hg'
+              ? `${formatMoneyClean(cleanVal, currency)} ka ${category.toLowerCase()} expense add ho gaya.`
+              : `Added ${formatMoneyClean(cleanVal, currency)} for ${cleanDesc}.`;
+
+        pushToast(
+          res.savedOffline
+            ? `${confirmText} (${t(lang, 'savedDevice')})`
+            : confirmText,
+          'success',
+          res.createdId
+            ? {
+                label: t(lang, 'undoBtn'),
+                onClick: () => void deleteExpense(res.createdId!),
+              }
+            : undefined,
+        );
+      }
+
+      setAmount('');
+      setDescription('');
+      setNotes('');
+      onClose();
+    } finally {
+      submittingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const handleAnalyzeNl = () => {
+    const res = parseNaturalLanguageTransactions(nlText, today);
+    if (res.status === 'empty') {
+      setNlDrafts([]);
+      setNlClarify(null);
+      return;
+    }
+    if (res.status === 'needs_clarification') {
+      setNlDrafts([]);
+      setNlClarify(res.clarificationPrompt || 'Please clarify the amount.');
+      return;
+    }
+    setNlClarify(null);
+    setNlDrafts(res.drafts);
+  };
+
+  const handleToggleVoice = () => {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    if (!speechSupported) return;
+    setVoiceDisclosed(true);
+
+    const SpeechCtor =
+      (window as unknown as Record<string, unknown>).SpeechRecognition ||
+      (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
+
+    if (typeof SpeechCtor !== 'function') return;
+    const rec = new (SpeechCtor as new () => {
+      lang: string;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+      onerror: () => void;
+      onend: () => void;
+      start: () => void;
+      stop: () => void;
+    })();
+    rec.lang = lang === 'hi' ? 'hi-IN' : 'en-IN';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (ev) => {
+      const spoken = ev.results?.[0]?.[0]?.transcript || '';
+      if (spoken) {
+        setNlText(spoken);
+        const parsed = parseNaturalLanguageTransactions(spoken, today);
+        if (parsed.status === 'ok') {
+          setNlDrafts(parsed.drafts);
+          setNlClarify(null);
+        } else if (parsed.clarificationPrompt) {
+          setNlClarify(parsed.clarificationPrompt);
+        }
+      }
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
+  };
+
+  const handleSaveNlDrafts = async () => {
+    if (submittingRef.current || nlDrafts.length === 0) return;
+    submittingRef.current = true;
+    setSaving(true);
+    let savedCount = 0;
+    try {
+      for (const draft of nlDrafts) {
+        if (!Number.isFinite(draft.amount) || draft.amount <= 0) continue;
+        if (draft.kind === 'income') {
+          const r = await addIncome({
+            source: draft.description,
+            amount: draft.amount,
+            frequency: 'one-time',
+            receivedDate: draft.date,
+            paymentMethod: draft.paymentMethod,
+          });
+          if (r.ok) savedCount++;
+        } else {
+          const r = await addExpense({
+            description: draft.description,
+            amount: draft.amount,
+            category: draft.category,
+            memberLabel,
+            date: draft.date,
+            visibility: 'private',
+            isRecurring: false,
+            paymentMethod: draft.paymentMethod,
+            transactionType: 'expense',
+          });
+          if (r.ok) savedCount++;
+        }
+      }
+      if (savedCount > 0) {
+        pushToast(
+          lang === 'hi'
+            ? `हो गया! ${savedCount} एंट्री सेव हो गईं।`
+            : lang === 'hg'
+              ? `Ho gaya! ${savedCount} entries save ho gayi.`
+              : `Saved ${savedCount} transaction(s)!`,
+          'success',
+        );
+        setNlText('');
+        setNlDrafts([]);
+        onClose();
+      }
+    } finally {
+      submittingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t(lang, 'quickAddTitle')}
+      className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[var(--pb-surface)] text-[var(--pb-text-primary)] shadow-2xl border border-[var(--pb-border)] pb-safe-bottom"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Top Sheet Header */}
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-5 py-4">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setTab('form')}
+              className={`min-h-[44px] rounded-xl px-3.5 text-sm font-bold transition-colors ${
+                tab === 'form'
+                  ? 'bg-[#087F5B] text-white'
+                  : 'bg-[var(--pb-surface-muted)] text-[var(--pb-text-secondary)]'
+              }`}
+            >
+              {entryMode === 'income'
+                ? t(lang, 'addIncomeAction')
+                : t(lang, 'addExpenseAction')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('nl')}
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-bold transition-colors ${
+                tab === 'nl'
+                  ? 'bg-[#087F5B] text-white'
+                  : 'bg-[var(--pb-surface-muted)] text-[var(--pb-text-secondary)]'
+              }`}
+            >
+              <MessageSquareText className="h-4 w-4" />
+              {lang === 'hi' ? 'बोलकर / लिखकर' : lang === 'hg' ? 'Type / Bolkar' : 'Smart Type'}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="flex h-12 w-12 items-center justify-center rounded-xl text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {tab === 'form' ? (
+          <form onSubmit={handleSaveForm} className="p-5 space-y-5">
+            {/* Entry Type Pill Bar */}
+            <div className="grid grid-cols-3 gap-2 rounded-2xl bg-[var(--pb-surface-muted)] p-1">
+              {(
+                [
+                  ['expense', lang === 'hi' ? 'खर्च' : lang === 'hg' ? 'Kharcha' : 'Expense'],
+                  ['income', lang === 'hi' ? 'आय' : lang === 'hg' ? 'Income' : 'Income'],
+                  ['transfer', lang === 'hi' ? 'ट्रांसफर' : lang === 'hg' ? 'Transfer' : 'Transfer'],
+                ] as const
+              ).map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    setEntryMode(m);
+                    setTxType(m === 'transfer' ? 'transfer' : 'expense');
+                  }}
+                  className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold transition-colors ${
+                    entryMode === m
+                      ? 'bg-[var(--pb-surface)] text-[#087F5B] shadow-sm'
+                      : 'text-[var(--pb-text-secondary)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {errorMsg ? (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-[#C2413B] dark:border-red-900 dark:bg-red-950/50 dark:text-red-300"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+            ) : null}
+
+            {/* Giant ₹ Amount Field */}
+            <div>
+              <label
+                htmlFor="sheet-expense-amount"
+                className="mb-1.5 block text-sm font-semibold text-[var(--pb-text-secondary)]"
+              >
+                {t(lang, 'amountLabel')}
+              </label>
+              <div className="flex items-center gap-2 rounded-2xl border-2 border-[var(--pb-border)] bg-[var(--pb-surface)] px-4 py-2 focus-within:border-[#087F5B]">
+                <span className="text-3xl font-extrabold text-[#087F5B]">₹</span>
+                <input
+                  ref={amountRef}
+                  id="sheet-expense-amount"
+                  type="number"
+                  inputMode="decimal"
+                  required
+                  min="0.01"
+                  step="0.01"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  placeholder="0"
+                  className="w-full bg-transparent text-3xl sm:text-4xl font-extrabold tabular-nums focus:outline-none"
+                />
+              </div>
+
+              {/* Quick Amount Chips */}
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {QUICK_AMOUNTS.map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setAmount(String(val))}
+                    className="min-h-[44px] rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-3.5 text-sm font-bold text-[var(--pb-text-primary)] hover:border-[#087F5B]"
+                  >
+                    ₹{val}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {entryMode === 'income' ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-sm font-semibold text-[var(--pb-text-secondary)]">
+                    {lang === 'hi' ? 'आय का स्रोत' : lang === 'hg' ? 'Income kahan se aayi?' : 'Income Source'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={incomeSource}
+                    onChange={(e) => setIncomeSource(e.target.value)}
+                    placeholder="Salary, Business, Freelance"
+                    className="pb-input"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-sm font-semibold text-[var(--pb-text-secondary)]">
+                    Frequency
+                  </label>
+                  <select
+                    value={incomeFreq}
+                    onChange={(e) => setIncomeFreq(e.target.value as 'monthly' | 'weekly' | 'one-time')}
+                    className="pb-input"
+                  >
+                    <option value="monthly">Monthly</option>
+                    <option value="weekly">Weekly</option>
+                    <option value="one-time">One-time</option>
+                  </select>
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Recognizable Category Grid */}
+                <div>
+                  <div className="mb-2 flex items-center justify-between text-sm font-semibold text-[var(--pb-text-secondary)]">
+                    <span>{t(lang, 'categoryLabel')}</span>
+                    {entryMode === 'expense' ? (
+                      <button
+                        type="button"
+                        onClick={() => setTxType((prev) => (prev === 'refund' ? 'expense' : 'refund'))}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                          txType === 'refund'
+                            ? 'bg-emerald-100 text-[#087F5B]'
+                            : 'bg-[var(--pb-surface-muted)] text-[var(--pb-text-secondary)]'
+                        }`}
+                      >
+                        {txType === 'refund' ? '✓ Refund / Return' : 'Mark as Refund?'}
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                    {data.categories.slice(0, 12).map((c) => {
+                      const active = category === c.name;
+                      const Icon = getCategoryIcon(c.name);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setCategory(c.name)}
+                          className={`flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-2 text-xs font-bold transition-colors ${
+                            active
+                              ? 'border-[#087F5B] bg-[#E8F8F0] text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-200'
+                              : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
+                          }`}
+                        >
+                          <span className={`flex h-7 w-7 items-center justify-center rounded-lg ${getCategoryAccentClass(c.name)}`}>
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          <span className="truncate max-w-full">{getCategoryLabel(c.name, lang)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Payment Method (remembers last choice) */}
+                <div>
+                  <span className="mb-1.5 block text-sm font-semibold text-[var(--pb-text-secondary)]">
+                    {t(lang, 'paymentMethodLabel')}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {PAYMENT_METHODS.slice(0, 5).map((pm) => {
+                      const active = paymentMethod === pm.id;
+                      return (
+                        <button
+                          key={pm.id}
+                          type="button"
+                          onClick={() => setPaymentMethod(pm.id)}
+                          className={`min-h-[44px] rounded-xl border px-3.5 text-sm font-semibold transition-colors ${
+                            active
+                              ? 'border-[#087F5B] bg-[#087F5B] text-white'
+                              : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)]'
+                          }`}
+                        >
+                          {getPaymentMethodLabel(pm.id, lang)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Short Note */}
+                <div>
+                  <label
+                    htmlFor="sheet-expense-note"
+                    className="mb-1 block text-sm font-semibold text-[var(--pb-text-secondary)]"
+                  >
+                    {t(lang, 'itemNoteLabel')}
+                  </label>
+                  <input
+                    id="sheet-expense-note"
+                    type="text"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder={
+                      lang === 'hi'
+                        ? 'जैसे: दूध, पेट्रोल, ऑटो'
+                        : lang === 'hg'
+                          ? 'e.g. Doodh, Petrol, Auto'
+                          : 'e.g. Milk, Fuel, Auto'
+                    }
+                    className="pb-input"
+                  />
+                </div>
+              </>
+            )}
+
+            {/* Progressive Disclosure: Optional Details */}
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowOptional((v) => !v)}
+                className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-semibold text-[var(--pb-text-secondary)] hover:text-[#087F5B]"
+              >
+                {showOptional ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                {showOptional ? t(lang, 'hideDetails') : t(lang, 'moreDetails')}
+              </button>
+
+              {showOptional ? (
+                <div className="mt-2 grid gap-3 rounded-2xl bg-[var(--pb-surface-muted)] p-3.5 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">{t(lang, 'dateLabel')}</label>
+                    <input
+                      type="date"
+                      value={date}
+                      onChange={(e) => setDate(e.target.value)}
+                      className="pb-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Family Member</label>
+                    <select
+                      value={memberLabel}
+                      onChange={(e) => setMemberLabel(e.target.value)}
+                      className="pb-input"
+                    >
+                      {data.localFamilyLabels.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {entryMode !== 'income' ? (
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold">Visibility</label>
+                      <select
+                        value={visibility}
+                        onChange={(e) => setVisibility(e.target.value as 'private' | 'family')}
+                        className="pb-input"
+                      >
+                        <option value="private">Private (Only me)</option>
+                        <option value="family">Shared with Family</option>
+                      </select>
+                    </div>
+                  ) : null}
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Notes</label>
+                    <input
+                      type="text"
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      placeholder="Optional note"
+                      className="pb-input"
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button type="submit" disabled={saving} className="pb-btn-primary flex-1">
+                <Plus className="h-5 w-5" />
+                {saving
+                  ? '...'
+                  : entryMode === 'income'
+                    ? t(lang, 'addIncomeAction')
+                    : t(lang, 'saveExpenseBtn')}
+              </button>
+              <Link
+                to="/app/scanner"
+                onClick={onClose}
+                className="pb-btn-secondary px-3.5"
+                title={t(lang, 'scanBillShortcut')}
+              >
+                <Camera className="h-5 w-5 text-[#087F5B]" />
+                <span className="hidden sm:inline">{t(lang, 'scanBillShortcut')}</span>
+              </Link>
+            </div>
+          </form>
+        ) : (
+          /* Natural Language Conversational Quick Entry */
+          <div className="p-5 space-y-4">
+            <div className="rounded-2xl bg-[#E8F8F0] p-3.5 text-sm text-[#065F46] dark:bg-emerald-950/50 dark:text-emerald-200">
+              <div className="flex items-center gap-2 font-bold">
+                <Sparkles className="h-4 w-4" />
+                {lang === 'hi'
+                  ? 'आसान हिंदी, हिंग्लिश या अंग्रेज़ी में लिखें'
+                  : lang === 'hg'
+                    ? 'Aasan Hindi, Hinglish ya English mein likhein'
+                    : 'Type naturally in English, Hindi, or Hinglish'}
+              </div>
+              <p className="mt-1 text-xs opacity-90">
+                Examples: &ldquo;Aaj petrol mein 500 kharch kiye&rdquo;, &ldquo;Kal doodh 60 aur sabji 120&rdquo;, &ldquo;12 December ko medicine 450 UPI&rdquo;, &ldquo;Salary 35000 receive hui&rdquo;
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <textarea
+                rows={3}
+                value={nlText}
+                onChange={(e) => setNlText(e.target.value)}
+                placeholder="e.g. Aaj petrol mein 500 kharch kiye..."
+                className="pb-input resize-none"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleAnalyzeNl}
+                  className="pb-btn-primary flex-1"
+                >
+                  {lang === 'hi' ? 'एंट्री निकालें' : lang === 'hg' ? 'Preview Dekhein' : 'Preview Transactions'}
+                </button>
+                {speechSupported ? (
+                  <button
+                    type="button"
+                    onClick={handleToggleVoice}
+                    className={`pb-btn-secondary px-4 ${
+                      listening ? 'border-[#C2413B] text-[#C2413B]' : ''
+                    }`}
+                    aria-label="Voice input"
+                  >
+                    {listening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5 text-[#087F5B]" />}
+                    <span>{listening ? 'Stop' : 'Speak'}</span>
+                  </button>
+                ) : null}
+              </div>
+
+              {voiceDisclosed ? (
+                <p className="text-xs text-[var(--pb-text-secondary)]">
+                  Voice recognition uses your browser&apos;s built-in speech service only when you tap Speak. You can edit or cancel before saving.
+                </p>
+              ) : null}
+            </div>
+
+            {nlClarify ? (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-100"
+              >
+                {nlClarify}
+              </div>
+            ) : null}
+
+            {nlDrafts.length > 0 ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-sm font-bold">
+                  <span className="flex items-center gap-1.5 text-[#087F5B]">
+                    <CheckCircle2 className="h-4 w-4" /> Confirm Extracted Entries ({nlDrafts.length})
+                  </span>
+                </div>
+
+                {nlDrafts.map((d, idx) => (
+                  <div
+                    key={d.id}
+                    className="rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="rounded-lg bg-[#087F5B] px-2.5 py-0.5 text-xs font-bold uppercase text-white">
+                        {d.kind}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setNlDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                        className="p-1 text-[#C2413B]"
+                        aria-label="Remove item"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        value={d.description}
+                        onChange={(e) =>
+                          setNlDrafts((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x)),
+                          )
+                        }
+                        className="pb-input"
+                        aria-label="Description"
+                      />
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        value={d.amount}
+                        onChange={(e) =>
+                          setNlDrafts((prev) =>
+                            prev.map((x, i) =>
+                              i === idx ? { ...x, amount: Number(e.target.value) || 0 } : x,
+                            ),
+                          )
+                        }
+                        className="pb-input font-bold"
+                        aria-label="Amount"
+                      />
+                      {d.kind === 'expense' ? (
+                        <select
+                          value={d.category}
+                          onChange={(e) =>
+                            setNlDrafts((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, category: e.target.value } : x)),
+                            )
+                          }
+                          className="pb-input"
+                        >
+                          {data.categories.map((c) => (
+                            <option key={c.id} value={c.name}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : null}
+                      <input
+                        type="date"
+                        value={d.date}
+                        onChange={(e) =>
+                          setNlDrafts((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, date: e.target.value } : x)),
+                          )
+                        }
+                        className="pb-input"
+                      />
+                    </div>
+                  </div>
+                ))}
+
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveNlDrafts()}
+                  className="pb-btn-primary w-full"
+                >
+                  {saving ? '...' : `Save ${nlDrafts.length} Verified Entry(s)`}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -13,6 +13,7 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { resolveAuthCallback } from '@/lib/authCallback';
+import { t } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import type { LanguageCode } from '@/types/domain';
 
@@ -30,15 +31,15 @@ const AuthCardShell: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const lang = data.profile.preferredLanguage;
 
   return (
-    <div className="min-h-screen flex flex-col justify-center bg-[#f5f7f6] px-4 py-6 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="min-h-screen flex flex-col justify-center bg-[var(--pb-bg)] px-4 py-6 text-[var(--pb-text-primary)]">
       <div className="mx-auto w-full max-w-md space-y-3">
         <div className="flex items-center justify-between">
           <Link
             to="/"
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-2 text-xs font-semibold text-slate-600 hover:text-brand-700 dark:text-slate-300"
+            className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl px-2 text-xs font-bold text-[var(--pb-text-secondary)] hover:text-[#087F5B]"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span>Home</span>
+            <span>{t(lang, 'homeTab')}</span>
           </Link>
           <button
             type="button"
@@ -48,24 +49,21 @@ const AuthCardShell: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               void updateProfile({ preferredLanguage: nextLang });
             }}
             aria-label="Switch language"
-            className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+            className="min-h-[48px] rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-3.5 text-xs font-bold"
           >
             {lang === 'hi' ? 'हिंदी' : lang === 'hg' ? 'Hinglish' : 'EN'}
           </button>
         </div>
 
         <div className="pb-card p-6 sm:p-8 space-y-5">
-          {/* PaisaBachao Logo */}
           <div className="flex items-center gap-3">
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-brand-600 text-xl font-extrabold text-white shadow-sm">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#087F5B] text-xl font-extrabold text-white shadow-sm">
               ₹
             </span>
             <div className="min-w-0 leading-tight">
-              <div className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                PaisaBachao
-              </div>
-              <div className="text-xs font-medium text-brand-700 dark:text-brand-300">
-                Har Kharch Mein Bachat
+              <div className="text-xl font-extrabold tracking-tight">PaisaBachao</div>
+              <div className="text-xs font-semibold text-[#087F5B] dark:text-emerald-300">
+                {t(lang, 'tagline')}
               </div>
             </div>
           </div>
@@ -86,8 +84,8 @@ const GoogleUnavailableMessage: React.FC<{ visible: boolean; lang: LanguageCode 
     lang === 'hi'
       ? 'गूगल साइन-इन अभी उपलब्ध नहीं है। आप नीचे गेस्ट के रूप में जारी रख सकते हैं।'
       : lang === 'hg'
-        ? 'Google sign-in abhi available nahi hai. Neeche Continue as Guest par tap karein.'
-        : 'Google sign-in is currently unavailable. Continue as Guest below.';
+        ? 'Google sign-in abhi available nahi hai. Neeche Guest Mode try karein.'
+        : 'Google sign-in is currently unavailable. Try Guest Mode below.';
 
   return (
     <div
@@ -156,7 +154,7 @@ export const LoginPage: React.FC = () => {
         {error ? (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs sm:text-sm text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100"
+            className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs sm:text-sm text-[#C2413B] dark:border-red-800 dark:bg-red-950"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
@@ -176,40 +174,34 @@ export const LoginPage: React.FC = () => {
           </div>
         ) : null}
 
-        {/* Primary Action: Continue with Google */}
         <button
           type="button"
           disabled={!isSupabaseReady || busy}
           onClick={() => void handleGoogleClick()}
-          className="pb-btn-primary min-h-[48px] w-full text-base"
+          className="pb-btn-primary w-full text-base"
         >
           <GoogleMark />
-          <span>Continue with Google</span>
+          <span>{t(lang, 'continueGoogle')}</span>
         </button>
 
-        {/* Secondary Expandable: Continue with Email */}
         <div className="space-y-3">
           <button
             type="button"
             aria-expanded={emailOpen}
             onClick={() => setEmailOpen((v) => !v)}
-            className="pb-btn-secondary min-h-[48px] w-full justify-between px-4"
+            className="pb-btn-secondary w-full justify-between px-4"
           >
             <span className="inline-flex items-center gap-2">
-              <Mail className="h-4 w-4 text-brand-600" />
-              <span>Continue with Email</span>
+              <Mail className="h-4 w-4 text-[#087F5B]" />
+              <span>{t(lang, 'continueEmail')}</span>
             </span>
-            {emailOpen ? (
-              <ChevronUp className="h-4 w-4 text-slate-500" />
-            ) : (
-              <ChevronDown className="h-4 w-4 text-slate-500" />
-            )}
+            {emailOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
           </button>
 
           {emailOpen ? (
             <form
               onSubmit={handleSubmit}
-              className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950"
+              className="space-y-3 rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] p-4"
             >
               <div>
                 <label htmlFor="login-email" className="mb-1 block text-xs font-semibold">
@@ -232,7 +224,7 @@ export const LoginPage: React.FC = () => {
                   </label>
                   <Link
                     to="/forgot-password"
-                    className="text-xs font-semibold text-brand-700 hover:underline dark:text-brand-300"
+                    className="text-xs font-bold text-[#087F5B] hover:underline"
                   >
                     Forgot password?
                   </Link>
@@ -252,14 +244,11 @@ export const LoginPage: React.FC = () => {
                 disabled={!isSupabaseReady || busy}
                 className="pb-btn-primary w-full"
               >
-                {busy ? 'Signing in...' : 'Sign In'}
+                {busy ? 'Signing in...' : t(lang, 'login')}
               </button>
-              <p className="text-center text-xs text-slate-600 dark:text-slate-400">
+              <p className="text-center text-xs text-[var(--pb-text-secondary)]">
                 New to PaisaBachao?{' '}
-                <Link
-                  to="/register"
-                  className="font-semibold text-brand-700 hover:underline dark:text-brand-300"
-                >
+                <Link to="/register" className="font-bold text-[#087F5B] hover:underline">
                   Create account
                 </Link>
               </p>
@@ -267,13 +256,12 @@ export const LoginPage: React.FC = () => {
           ) : null}
         </div>
 
-        <div className="flex items-center gap-3 text-xs text-slate-400">
-          <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+        <div className="flex items-center gap-3 text-xs text-[var(--pb-text-secondary)]">
+          <div className="h-px flex-1 bg-[var(--pb-border)]" />
           <span>or</span>
-          <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+          <div className="h-px flex-1 bg-[var(--pb-border)]" />
         </div>
 
-        {/* Single Guest Action */}
         <div className="text-center">
           <button
             type="button"
@@ -281,12 +269,12 @@ export const LoginPage: React.FC = () => {
               enterGuestMode();
               navigate('/app');
             }}
-            className="pb-btn-secondary min-h-[48px] w-full"
+            className="pb-btn-secondary w-full"
           >
-            Continue as Guest
+            {t(lang, 'continueGuest')}
           </button>
-          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            Data isi device par save hoga.
+          <p className="mt-2 text-xs text-[var(--pb-text-secondary)]">
+            {t(lang, 'guestLocalNote')}
           </p>
         </div>
       </div>
@@ -332,13 +320,12 @@ export const RegisterPage: React.FC = () => {
         <GoogleUnavailableMessage visible={!isSupabaseReady} lang={lang} />
 
         {verificationSent ? (
-          <div className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-sm text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
+          <div className="space-y-4 rounded-2xl border border-emerald-200 bg-[#E8F8F0] p-5 text-sm text-[#065F46]">
             <div className="flex items-center gap-2 font-bold">
               <Mail className="h-5 w-5" /> Check your inbox
             </div>
             <p>
-              We sent a verification link to <strong>{email}</strong>. Click it to confirm your
-              email and continue.
+              We sent a verification link to <strong>{email}</strong>. Click it to confirm your email and continue.
             </p>
             <Link to="/login" className="pb-btn-primary w-full">
               Go to Sign In
@@ -349,7 +336,7 @@ export const RegisterPage: React.FC = () => {
             {error ? (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs sm:text-sm text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100"
+                className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs sm:text-sm text-[#C2413B]"
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{error}</span>
@@ -360,10 +347,10 @@ export const RegisterPage: React.FC = () => {
               type="button"
               disabled={!isSupabaseReady || busy}
               onClick={() => signInWithGoogle().catch((e) => setError(e.message))}
-              className="pb-btn-primary min-h-[48px] w-full text-base"
+              className="pb-btn-primary w-full text-base"
             >
               <GoogleMark />
-              <span>Continue with Google</span>
+              <span>{t(lang, 'continueGoogle')}</span>
             </button>
 
             <div className="space-y-3">
@@ -371,23 +358,19 @@ export const RegisterPage: React.FC = () => {
                 type="button"
                 aria-expanded={emailOpen}
                 onClick={() => setEmailOpen((v) => !v)}
-                className="pb-btn-secondary min-h-[48px] w-full justify-between px-4"
+                className="pb-btn-secondary w-full justify-between px-4"
               >
                 <span className="inline-flex items-center gap-2">
-                  <Mail className="h-4 w-4 text-brand-600" />
+                  <Mail className="h-4 w-4 text-[#087F5B]" />
                   <span>Sign up with Email</span>
                 </span>
-                {emailOpen ? (
-                  <ChevronUp className="h-4 w-4 text-slate-500" />
-                ) : (
-                  <ChevronDown className="h-4 w-4 text-slate-500" />
-                )}
+                {emailOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
               </button>
 
               {emailOpen ? (
                 <form
                   onSubmit={handleSubmit}
-                  className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950"
+                  className="space-y-3 rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] p-4"
                 >
                   <div>
                     <label className="mb-1 block text-xs font-semibold">Full Name</label>
@@ -437,10 +420,10 @@ export const RegisterPage: React.FC = () => {
               ) : null}
             </div>
 
-            <div className="flex items-center gap-3 text-xs text-slate-400">
-              <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+            <div className="flex items-center gap-3 text-xs text-[var(--pb-text-secondary)]">
+              <div className="h-px flex-1 bg-[var(--pb-border)]" />
               <span>or</span>
-              <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+              <div className="h-px flex-1 bg-[var(--pb-border)]" />
             </div>
 
             <div className="text-center">
@@ -448,24 +431,21 @@ export const RegisterPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   enterGuestMode();
-                  navigate('/app');
+                  navigate('/app/onboarding');
                 }}
-                className="pb-btn-secondary min-h-[48px] w-full"
+                className="pb-btn-secondary w-full"
               >
-                Continue as Guest
+                {t(lang, 'continueGuest')}
               </button>
-              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                Data isi device par save hoga.
+              <p className="mt-2 text-xs text-[var(--pb-text-secondary)]">
+                {t(lang, 'guestLocalNote')}
               </p>
             </div>
 
-            <p className="text-center text-xs text-slate-600 dark:text-slate-400">
+            <p className="text-center text-xs text-[var(--pb-text-secondary)]">
               Already have an account?{' '}
-              <Link
-                to="/login"
-                className="font-semibold text-brand-700 hover:underline dark:text-brand-300"
-              >
-                Log In
+              <Link to="/login" className="font-bold text-[#087F5B] hover:underline">
+                {t(lang, 'login')}
               </Link>
             </p>
           </>
@@ -499,7 +479,7 @@ export const ForgotPasswordPage: React.FC = () => {
         <h1 className="text-lg font-bold">Reset your password</h1>
         <GoogleUnavailableMessage visible={!isSupabaseReady} lang={data.profile.preferredLanguage} />
         {sent ? (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
+          <div className="rounded-xl border border-emerald-200 bg-[#E8F8F0] p-4 text-sm text-[#065F46]">
             <div className="flex items-center gap-2 font-semibold">
               <CheckCircle2 className="h-4 w-4" /> Password reset link sent
             </div>
@@ -507,7 +487,7 @@ export const ForgotPasswordPage: React.FC = () => {
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
-            {error ? <p className="text-sm text-red-600">{error}</p> : null}
+            {error ? <p className="text-sm text-[#C2413B]">{error}</p> : null}
             <div>
               <label className="mb-1 block text-xs font-semibold">Account Email</label>
               <input
@@ -526,7 +506,7 @@ export const ForgotPasswordPage: React.FC = () => {
         )}
         <Link
           to="/login"
-          className="inline-flex min-h-[44px] w-full items-center justify-center text-sm font-semibold text-brand-700 hover:underline dark:text-brand-300"
+          className="inline-flex min-h-[48px] w-full items-center justify-center text-sm font-bold text-[#087F5B] hover:underline"
         >
           Back to Sign In
         </Link>
@@ -559,12 +539,12 @@ export const ResetPasswordPage: React.FC = () => {
       <div className="space-y-4">
         <h1 className="text-lg font-bold">Choose a new password</h1>
         {done ? (
-          <div className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-900 dark:bg-emerald-950 dark:text-emerald-100">
+          <div className="rounded-xl bg-[#E8F8F0] p-4 text-sm text-[#065F46]">
             Password updated! Redirecting to app...
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
-            {error ? <p className="text-sm text-red-600">{error}</p> : null}
+            {error ? <p className="text-sm text-[#C2413B]">{error}</p> : null}
             <div>
               <label className="mb-1 block text-xs font-semibold">
                 New Password (min 8 chars)
@@ -624,19 +604,17 @@ export const AuthCallbackPage: React.FC = () => {
     <AuthCardShell>
       {checking ? (
         <div className="flex flex-col items-center justify-center gap-3 py-6 text-center">
-          <Loader2 className="h-7 w-7 animate-spin text-brand-600" />
-          <div className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-            Completing secure sign-in...
-          </div>
-          <p className="text-xs text-slate-500">Please wait a moment.</p>
+          <Loader2 className="h-7 w-7 animate-spin text-[#087F5B]" />
+          <div className="text-sm font-semibold">Completing secure sign-in...</div>
+          <p className="text-xs text-[var(--pb-text-secondary)]">Please wait a moment.</p>
         </div>
       ) : (
         <div className="space-y-4">
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100"
+            className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-[#C2413B]"
           >
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-red-400" />
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
             <div className="space-y-1">
               <div className="font-bold">Sign-in could not be completed</div>
               <p className="text-xs leading-relaxed">{errorMessage}</p>
@@ -647,13 +625,13 @@ export const AuthCallbackPage: React.FC = () => {
             <button
               type="button"
               onClick={() => void verifyCallback()}
-              className="pb-btn-primary min-h-[48px] w-full"
+              className="pb-btn-primary w-full"
             >
               <RotateCw className="h-4 w-4" />
               Retry
             </button>
 
-            <Link to="/login" className="pb-btn-secondary min-h-[48px] w-full">
+            <Link to="/login" className="pb-btn-secondary w-full">
               Back to Login
             </Link>
 
@@ -664,13 +642,10 @@ export const AuthCallbackPage: React.FC = () => {
                   enterGuestMode();
                   navigate('/app', { replace: true });
                 }}
-                className="pb-btn-secondary min-h-[48px] w-full"
+                className="pb-btn-secondary w-full"
               >
                 Continue as Guest
               </button>
-              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                Data isi device par save hoga.
-              </p>
             </div>
           </div>
         </div>

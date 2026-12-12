@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  BarChart3,
   Download,
   Edit3,
   Printer,
@@ -10,22 +12,27 @@ import {
 import { AppShell } from '@/components/layout/AppShell';
 import { EmptyState } from '@/components/common/EmptyState';
 import { QuickExpenseForm } from '@/components/expenses/QuickExpenseForm';
-import { CategoryBreakdownChart, MonthlyComparisonChart } from '@/components/charts/SpendingCharts';
 import { useData } from '@/context/DataContext';
+import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
+import { fromPaise, toPaise } from '@/lib/finance';
 import {
   csvEscape,
   currentMonthPrefix,
   downloadTextFile,
+  formatIndianDate,
   formatMoney,
   todayIso,
 } from '@/lib/format';
-import { t } from '@/lib/i18n';
+import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import type { ExpenseEntry } from '@/types/domain';
 
 type ReportPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'all';
-type ExpensesSectionTab = 'expenses' | 'budget' | 'charts';
+type ExpensesSectionTab = 'expenses' | 'budget';
+
+const PAGE_SIZE = 25;
 
 export const ExpensesPage: React.FC = () => {
+  const [searchParams] = useSearchParams();
   const {
     data,
     updateProfile,
@@ -35,20 +42,21 @@ export const ExpensesPage: React.FC = () => {
     addIncome,
     deleteIncome,
     deleteExpense,
-    addGoal,
-    updateGoalSaved,
-    deleteGoal,
     pushToast,
   } = useData();
 
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
-  const today = todayIso();
-  const monthPrefix = currentMonthPrefix();
+  const tz = data.profile.timezone;
+  const today = todayIso(tz);
+  const monthPrefix = currentMonthPrefix(tz);
 
-  const [sectionTab, setSectionTab] = useState<ExpensesSectionTab>('expenses');
+  const [sectionTab, setSectionTab] = useState<ExpensesSectionTab>(
+    searchParams.get('tab') === 'budget' ? 'budget' : 'expenses',
+  );
   const [editingExpense, setEditingExpense] = useState<ExpenseEntry | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
 
   // Filters
   const [period, setPeriod] = useState<ReportPeriod>('monthly');
@@ -56,8 +64,12 @@ export const ExpensesPage: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [memberFilter, setMemberFilter] = useState('ALL');
 
-  // Budget & Category Form
+  // Budget & Category Form (synced properly with async data hydration!)
   const [budgetInput, setBudgetInput] = useState(String(data.profile.monthlyBudget));
+  useEffect(() => {
+    setBudgetInput(String(data.profile.monthlyBudget));
+  }, [data.profile.monthlyBudget]);
+
   const [newCategoryName, setNewCategoryName] = useState('');
   const [newCategoryLimit, setNewCategoryLimit] = useState('');
 
@@ -67,10 +79,6 @@ export const ExpensesPage: React.FC = () => {
   const [incomeFrequency, setIncomeFrequency] = useState<'monthly' | 'weekly' | 'one-time'>(
     'monthly',
   );
-
-  // Savings Goal Form
-  const [goalTitle, setGoalTitle] = useState('');
-  const [goalTarget, setGoalTarget] = useState('');
 
   const startEdit = (exp: ExpenseEntry) => {
     setSectionTab('expenses');
@@ -93,78 +101,66 @@ export const ExpensesPage: React.FC = () => {
   const filteredExpenses = useMemo(() => {
     const now = new Date();
     const weekAgo = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000).toLocaleDateString('en-CA');
-    const yearPrefix = String(now.getFullYear());
+    const yearPrefix = today.slice(0, 4);
 
-    return data.expenses.filter((e) => {
-      if (period === 'daily' && e.date !== today) return false;
-      if (period === 'weekly' && (e.date < weekAgo || e.date > today)) return false;
-      if (period === 'monthly' && !e.date.startsWith(monthPrefix)) return false;
-      if (period === 'yearly' && !e.date.startsWith(yearPrefix)) return false;
-      if (categoryFilter !== 'ALL' && e.category !== categoryFilter) return false;
-      if (memberFilter !== 'ALL' && e.memberLabel !== memberFilter) return false;
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
-        if (
-          !e.description.toLowerCase().includes(q) &&
-          !e.category.toLowerCase().includes(q) &&
-          !e.memberLabel.toLowerCase().includes(q)
-        ) {
-          return false;
+    return data.expenses
+      .filter((e) => {
+        if (period === 'daily' && e.date !== today) return false;
+        if (period === 'weekly' && (e.date < weekAgo || e.date > today)) return false;
+        if (period === 'monthly' && !e.date.startsWith(monthPrefix)) return false;
+        if (period === 'yearly' && !e.date.startsWith(yearPrefix)) return false;
+        if (categoryFilter !== 'ALL' && e.category !== categoryFilter) return false;
+        if (memberFilter !== 'ALL' && e.memberLabel !== memberFilter) return false;
+        if (searchTerm.trim()) {
+          const q = searchTerm.toLowerCase();
+          if (
+            !e.description.toLowerCase().includes(q) &&
+            !e.category.toLowerCase().includes(q) &&
+            !e.memberLabel.toLowerCase().includes(q)
+          ) {
+            return false;
+          }
         }
-      }
-      return true;
-    });
+        return true;
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
   }, [data.expenses, period, today, monthPrefix, categoryFilter, memberFilter, searchTerm]);
 
-  const periodTotal = filteredExpenses.reduce((s, e) => s + e.amount, 0);
-  const currentMonthExpenses = data.expenses.filter((e) => e.date.startsWith(monthPrefix));
+  const visibleExpenses = filteredExpenses.slice(0, visibleLimit);
+
+  // Integer-paise net spending (refunds subtract, transfers/goal_contributions excluded)
+  const periodTotal = useMemo(() => {
+    let netPaise = 0;
+    for (const e of filteredExpenses) {
+      const tx = e.transactionType ?? 'expense';
+      if (tx === 'transfer' || tx === 'goal_contribution') continue;
+      if (tx === 'refund') netPaise -= toPaise(e.amount);
+      else netPaise += toPaise(e.amount);
+    }
+    return fromPaise(Math.max(0, netPaise));
+  }, [filteredExpenses]);
+
+  const currentMonthExpenses = data.expenses.filter(
+    (e) => e.date.startsWith(monthPrefix) && (e.transactionType ?? 'expense') === 'expense',
+  );
 
   const categorySpendMap = useMemo(() => {
     const map = new Map<string, number>();
     for (const e of currentMonthExpenses) {
-      map.set(e.category, (map.get(e.category) ?? 0) + e.amount);
+      map.set(e.category, (map.get(e.category) ?? 0) + toPaise(e.amount));
     }
-    return map;
+    const rupeeMap = new Map<string, number>();
+    for (const [k, v] of map.entries()) rupeeMap.set(k, fromPaise(v));
+    return rupeeMap;
   }, [currentMonthExpenses]);
-
-  const memberSpendSummary = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const e of filteredExpenses) {
-      map.set(e.memberLabel, (map.get(e.memberLabel) ?? 0) + e.amount);
-    }
-    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
-  }, [filteredExpenses]);
-
-  const chartCategoryData = data.categories.map((cat) => ({
-    name: cat.name,
-    value: filteredExpenses
-      .filter((e) => e.category === cat.name)
-      .reduce((s, e) => s + e.amount, 0),
-  }));
-
-  const chartMonthData = useMemo(() => {
-    const out: Array<{ month: string; spent: number; budget: number }> = [];
-    const now = new Date();
-    for (let offset = 5; offset >= 0; offset--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
-      const prefix = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const spent = data.expenses
-        .filter((e) => e.date.startsWith(prefix))
-        .reduce((s, e) => s + e.amount, 0);
-      out.push({
-        month: d.toLocaleDateString('en-IN', { month: 'short' }),
-        spent,
-        budget: data.profile.monthlyBudget,
-      });
-    }
-    return out;
-  }, [data.expenses, data.profile.monthlyBudget]);
 
   const handleExportCsv = () => {
     const headers = [
       'Date',
       'Description',
       'Category',
+      'Type',
+      'PaymentMethod',
       'Member',
       'Amount',
       'Visibility',
@@ -175,6 +171,8 @@ export const ExpensesPage: React.FC = () => {
         csvEscape(e.date),
         csvEscape(e.description),
         csvEscape(e.category),
+        csvEscape(e.transactionType || 'expense'),
+        csvEscape(e.paymentMethod || 'other'),
         csvEscape(e.memberLabel),
         csvEscape(e.amount.toFixed(2)),
         csvEscape(e.visibility),
@@ -194,10 +192,8 @@ export const ExpensesPage: React.FC = () => {
       <div className="space-y-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-              {t(lang, 'expenses')}
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+            <h1 className="pb-heading-screen">{t(lang, 'expenses')}</h1>
+            <p className="text-sm text-[var(--pb-text-secondary)]">
               {lang === 'hi'
                 ? 'खर्च जोड़ें, बजट सेट करें और खर्च इतिहास देखें।'
                 : lang === 'hg'
@@ -206,20 +202,19 @@ export const ExpensesPage: React.FC = () => {
             </p>
           </div>
           <div className="no-print flex flex-wrap gap-2">
+            <Link to="/app/reports" className="pb-btn-secondary text-xs">
+              <BarChart3 className="h-4 w-4 text-[#087F5B]" /> {t(lang, 'reports')}
+            </Link>
             <button type="button" onClick={handleExportCsv} className="pb-btn-secondary text-xs">
               <Download className="h-4 w-4" /> Export CSV
             </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="pb-btn-secondary text-xs"
-            >
+            <button type="button" onClick={() => window.print()} className="pb-btn-secondary text-xs">
               <Printer className="h-4 w-4" /> Print
             </button>
           </div>
         </div>
 
-        {/* Clean Section Switcher */}
+        {/* Section Switcher */}
         <div className="no-print flex flex-wrap gap-2">
           {(
             [
@@ -232,17 +227,16 @@ export const ExpensesPage: React.FC = () => {
                     ? 'Budget & Limits'
                     : 'Budgets & Income',
               ],
-              ['charts', lang === 'hi' ? 'चार्ट' : lang === 'hg' ? 'Charts' : 'Charts & Summary'],
             ] as const
           ).map(([key, label]) => (
             <button
               key={key}
               type="button"
               onClick={() => setSectionTab(key)}
-              className={`min-h-[44px] rounded-xl px-4 py-2 text-sm font-semibold transition-colors ${
+              className={`min-h-[48px] rounded-xl px-5 py-2 text-sm font-bold transition-colors ${
                 sectionTab === key
-                  ? 'bg-brand-600 text-white'
-                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'
+                  ? 'bg-[#087F5B] text-white'
+                  : 'border border-[var(--pb-border)] bg-[var(--pb-surface)] hover:bg-[var(--pb-surface-muted)]'
               }`}
             >
               {label}
@@ -252,7 +246,6 @@ export const ExpensesPage: React.FC = () => {
 
         {sectionTab === 'expenses' ? (
           <>
-            {/* Quick Add / Edit Expense */}
             <div className="no-print">
               <QuickExpenseForm
                 editingExpense={editingExpense}
@@ -264,11 +257,11 @@ export const ExpensesPage: React.FC = () => {
             <div className="pb-card p-4 sm:p-6 space-y-4">
               <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                 <div>
-                  <h2 className="text-lg font-bold tabular-nums">
+                  <h2 className="pb-heading-section tabular-nums">
                     {t(lang, 'totalExpenses')}: {formatMoney(periodTotal, currency)}
                   </h2>
-                  <p className="text-xs text-slate-500">
-                    Showing {filteredExpenses.length} entries
+                  <p className="text-xs text-[var(--pb-text-secondary)]">
+                    Showing {visibleExpenses.length} of {filteredExpenses.length} entries
                   </p>
                 </div>
 
@@ -277,11 +270,14 @@ export const ExpensesPage: React.FC = () => {
                     <button
                       key={p}
                       type="button"
-                      onClick={() => setPeriod(p)}
-                      className={`min-h-[44px] rounded-xl px-3.5 py-2 text-xs font-semibold capitalize ${
+                      onClick={() => {
+                        setPeriod(p);
+                        setVisibleLimit(PAGE_SIZE);
+                      }}
+                      className={`min-h-[44px] rounded-xl px-3.5 text-xs font-bold capitalize ${
                         period === p
-                          ? 'bg-brand-600 text-white'
-                          : 'border border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-300'
+                          ? 'bg-[#087F5B] text-white'
+                          : 'border border-[var(--pb-border)]'
                       }`}
                     >
                       {p}
@@ -292,7 +288,7 @@ export const ExpensesPage: React.FC = () => {
 
               <div className="no-print grid gap-3 sm:grid-cols-3">
                 <div className="relative">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--pb-text-secondary)]" />
                   <input
                     type="search"
                     value={searchTerm}
@@ -302,6 +298,7 @@ export const ExpensesPage: React.FC = () => {
                   />
                 </div>
                 <select
+                  aria-label="Filter by category"
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
                   className="pb-input"
@@ -309,11 +306,12 @@ export const ExpensesPage: React.FC = () => {
                   <option value="ALL">All categories</option>
                   {data.categories.map((c) => (
                     <option key={c.id} value={c.name}>
-                      {c.name}
+                      {getCategoryLabel(c.name, lang)}
                     </option>
                   ))}
                 </select>
                 <select
+                  aria-label="Filter by family member"
                   value={memberFilter}
                   onChange={(e) => setMemberFilter(e.target.value)}
                   className="pb-input"
@@ -330,93 +328,117 @@ export const ExpensesPage: React.FC = () => {
               {filteredExpenses.length === 0 ? (
                 <EmptyState
                   icon={Search}
-                  title="No expenses match this filter"
-                  description="Try changing the period or add a new expense above."
+                  title={t(lang, 'noExpensesTitle')}
+                  description={t(lang, 'noExpensesDesc')}
                 />
               ) : (
                 <>
-                  {/* Mobile Card List (zero horizontal scroll at 360px!) */}
+                  {/* Mobile Card List */}
                   <ul className="space-y-2.5 md:hidden">
-                    {filteredExpenses.map((exp) => (
-                      <li
-                        key={exp.id}
-                        className="rounded-2xl border border-slate-200 p-3.5 dark:border-slate-800"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-semibold text-slate-900 dark:text-white break-words">
-                              {exp.description}
-                            </div>
-                            <div className="mt-0.5 text-xs text-slate-500">
-                              {exp.category} • {exp.date}
-                              {exp.memberLabel ? ` • ${exp.memberLabel}` : ''}
-                            </div>
-                            {exp.isRecurring ? (
-                              <span className="mt-1 inline-block rounded-md bg-brand-100 px-2 py-0.5 text-[11px] font-semibold text-brand-800 dark:bg-brand-900/50 dark:text-brand-200">
-                                Recurring: {exp.recurrenceInterval}
+                    {visibleExpenses.map((exp) => {
+                      const Icon = getCategoryIcon(exp.category);
+                      const isRefund = exp.transactionType === 'refund';
+                      return (
+                        <li
+                          key={exp.id}
+                          className="rounded-2xl border border-[var(--pb-border)] p-3.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <span
+                                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${getCategoryAccentClass(exp.category)}`}
+                              >
+                                <Icon className="h-5 w-5" />
                               </span>
-                            ) : null}
+                              <div className="min-w-0">
+                                <div className="font-bold break-words">{exp.description}</div>
+                                <div className="mt-0.5 text-xs text-[var(--pb-text-secondary)]">
+                                  {getCategoryLabel(exp.category, lang)} • {formatIndianDate(exp.date, tz)}
+                                  {exp.paymentMethod && exp.paymentMethod !== 'other'
+                                    ? ` • ${getPaymentMethodLabel(exp.paymentMethod, lang)}`
+                                    : ''}
+                                  {exp.memberLabel ? ` • ${exp.memberLabel}` : ''}
+                                </div>
+                                {exp.syncStatus === 'pending' ? (
+                                  <span className="mt-1 inline-block rounded bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-[#B45309]">
+                                    {t(lang, 'waitingInternet')}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div
+                              className={`shrink-0 text-right font-extrabold tabular-nums text-base ${
+                                isRefund ? 'text-[#087F5B]' : ''
+                              }`}
+                            >
+                              {isRefund ? '+' : ''}
+                              {formatMoney(exp.amount, currency)}
+                            </div>
                           </div>
-                          <div className="shrink-0 text-right font-bold tabular-nums text-base">
-                            {formatMoney(exp.amount, currency)}
-                          </div>
-                        </div>
 
-                        <div className="no-print mt-2.5 flex items-center justify-end gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">
-                          <button
-                            type="button"
-                            onClick={() => startEdit(exp)}
-                            aria-label={`Edit ${exp.description}`}
-                            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
-                          >
-                            <Edit3 className="h-4 w-4" /> Edit
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingId === exp.id}
-                            onClick={() => void handleDeleteExpense(exp)}
-                            aria-label={`Delete ${exp.description}`}
-                            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-red-200 px-3 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:hover:bg-red-950/40"
-                          >
-                            <Trash2 className="h-4 w-4" /> Delete
-                          </button>
-                        </div>
-                      </li>
-                    ))}
+                          <div className="no-print mt-2.5 flex items-center justify-end gap-2 border-t border-[var(--pb-border)] pt-2">
+                            <button
+                              type="button"
+                              onClick={() => startEdit(exp)}
+                              aria-label={`Edit ${exp.description}`}
+                              className="pb-btn-secondary min-h-[44px] px-3 text-xs"
+                            >
+                              <Edit3 className="h-4 w-4" /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === exp.id}
+                              onClick={() => void handleDeleteExpense(exp)}
+                              aria-label={`Delete ${exp.description}`}
+                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-red-200 px-3 text-xs font-bold text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:border-red-900"
+                            >
+                              <Trash2 className="h-4 w-4" /> Delete
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
 
                   {/* Desktop Table */}
                   <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-left text-sm">
                       <thead>
-                        <tr className="border-b border-slate-200 text-xs uppercase text-slate-500 dark:border-slate-800">
+                        <tr className="border-b border-[var(--pb-border)] text-xs uppercase text-[var(--pb-text-secondary)]">
                           <th className="py-3 pr-3">Date</th>
                           <th className="py-3 pr-3">Description</th>
                           <th className="py-3 pr-3">Category</th>
+                          <th className="py-3 pr-3">Method</th>
                           <th className="py-3 pr-3">Member</th>
-                          <th className="py-3 pr-3">Visibility</th>
                           <th className="py-3 pr-3 text-right">Amount</th>
                           <th className="no-print py-3 pl-3 text-right">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {filteredExpenses.map((exp) => (
+                      <tbody className="divide-y divide-[var(--pb-border)]">
+                        {visibleExpenses.map((exp) => (
                           <tr key={exp.id}>
-                            <td className="py-3 pr-3 whitespace-nowrap">{exp.date}</td>
-                            <td className="py-3 pr-3 font-medium">
+                            <td className="py-3 pr-3 whitespace-nowrap">
+                              {formatIndianDate(exp.date, tz)}
+                            </td>
+                            <td className="py-3 pr-3 font-semibold">
                               {exp.description}
-                              {exp.isRecurring ? (
-                                <span className="ml-2 rounded-md bg-brand-100 px-1.5 py-0.5 text-[10px] font-semibold text-brand-800 dark:bg-brand-900/50 dark:text-brand-200">
-                                  {exp.recurrenceInterval}
+                              {exp.transactionType === 'refund' ? (
+                                <span className="ml-2 rounded bg-[#E8F8F0] px-1.5 py-0.5 text-[10px] font-bold text-[#087F5B]">
+                                  Refund
+                                </span>
+                              ) : exp.transactionType === 'transfer' ? (
+                                <span className="ml-2 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-[#2563EB]">
+                                  Transfer
                                 </span>
                               ) : null}
                             </td>
-                            <td className="py-3 pr-3">{exp.category}</td>
-                            <td className="py-3 pr-3">{exp.memberLabel}</td>
-                            <td className="py-3 pr-3 capitalize text-xs text-slate-500">
-                              {exp.visibility}
+                            <td className="py-3 pr-3">{getCategoryLabel(exp.category, lang)}</td>
+                            <td className="py-3 pr-3">
+                              {getPaymentMethodLabel(exp.paymentMethod || 'other', lang)}
                             </td>
-                            <td className="py-3 pr-3 text-right font-semibold tabular-nums">
+                            <td className="py-3 pr-3">{exp.memberLabel}</td>
+                            <td className="py-3 pr-3 text-right font-bold tabular-nums">
+                              {exp.transactionType === 'refund' ? '+' : ''}
                               {formatMoney(exp.amount, currency)}
                             </td>
                             <td className="no-print py-3 pl-3 text-right whitespace-nowrap">
@@ -424,7 +446,7 @@ export const ExpensesPage: React.FC = () => {
                                 type="button"
                                 onClick={() => startEdit(exp)}
                                 aria-label={`Edit ${exp.description}`}
-                                className="mr-1 inline-flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800"
+                                className="mr-1 inline-flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--pb-surface-muted)]"
                               >
                                 <Edit3 className="h-4 w-4" />
                               </button>
@@ -433,7 +455,7 @@ export const ExpensesPage: React.FC = () => {
                                 disabled={deletingId === exp.id}
                                 onClick={() => void handleDeleteExpense(exp)}
                                 aria-label={`Delete ${exp.description}`}
-                                className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-red-500 hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
+                                className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-[#C2413B] hover:bg-red-50 disabled:opacity-50"
                               >
                                 <Trash2 className="h-4 w-4" />
                               </button>
@@ -443,15 +465,24 @@ export const ExpensesPage: React.FC = () => {
                       </tbody>
                     </table>
                   </div>
+
+                  {filteredExpenses.length > visibleLimit ? (
+                    <div className="pt-2 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit((v) => v + PAGE_SIZE)}
+                        className="pb-btn-secondary text-sm"
+                      >
+                        Load more ({filteredExpenses.length - visibleLimit} remaining)
+                      </button>
+                    </div>
+                  ) : null}
                 </>
               )}
             </div>
           </>
-        ) : null}
-
-        {sectionTab === 'budget' ? (
+        ) : (
           <div className="space-y-5">
-            {/* Monthly Budget + Income + Goals */}
             <div className="grid gap-5 lg:grid-cols-2">
               <form
                 onSubmit={async (e) => {
@@ -463,7 +494,7 @@ export const ExpensesPage: React.FC = () => {
                 }}
                 className="pb-card p-5 space-y-3"
               >
-                <h2 className="text-base font-bold">Monthly Household Budget</h2>
+                <h2 className="pb-heading-section">Monthly Household Budget</h2>
                 <input
                   type="number"
                   min={0}
@@ -478,7 +509,7 @@ export const ExpensesPage: React.FC = () => {
               </form>
 
               <div className="pb-card p-5 space-y-3">
-                <h2 className="text-base font-bold">Income Management</h2>
+                <h2 className="pb-heading-section">Income Management</h2>
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -537,18 +568,18 @@ export const ExpensesPage: React.FC = () => {
                     {data.incomes.map((inc) => (
                       <li
                         key={inc.id}
-                        className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-950"
+                        className="flex items-center justify-between rounded-xl bg-[var(--pb-surface-muted)] px-3 py-2"
                       >
                         <span className="truncate pr-2">
                           {inc.source} ({inc.frequency})
                         </span>
-                        <span className="flex items-center gap-1 font-semibold shrink-0">
+                        <span className="flex items-center gap-1 font-bold shrink-0">
                           {formatMoney(inc.amount, currency)}
                           <button
                             type="button"
                             onClick={() => void deleteIncome(inc.id)}
                             aria-label="Delete income"
-                            className="flex h-11 w-11 items-center justify-center text-red-500 hover:text-red-700"
+                            className="flex h-10 w-10 items-center justify-center text-[#C2413B]"
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>
@@ -564,9 +595,9 @@ export const ExpensesPage: React.FC = () => {
             <div className="pb-card p-5 space-y-4">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <h2 className="text-base font-bold">Category Budgets & Custom Categories</h2>
-                  <p className="text-xs text-slate-500">
-                    Optional monthly limits trigger early warnings at 85% and over-limit alerts.
+                  <h2 className="pb-heading-section">Category Budgets & Custom Categories</h2>
+                  <p className="text-xs text-[var(--pb-text-secondary)]">
+                    Optional monthly limits trigger warnings at 85% and over-limit alerts.
                   </p>
                 </div>
                 <form
@@ -618,32 +649,32 @@ export const ExpensesPage: React.FC = () => {
                   return (
                     <div
                       key={cat.id}
-                      className={`rounded-xl border p-3.5 ${
+                      className={`rounded-2xl border p-3.5 ${
                         over
                           ? 'border-red-300 bg-red-50/60 dark:border-red-800 dark:bg-red-950/30'
                           : near
                             ? 'border-amber-300 bg-amber-50/60 dark:border-amber-800 dark:bg-amber-950/30'
-                            : 'border-slate-200 dark:border-slate-800'
+                            : 'border-[var(--pb-border)]'
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold text-sm">{cat.name}</span>
+                        <span className="font-bold text-sm">{getCategoryLabel(cat.name, lang)}</span>
                         {!cat.isDefault ? (
                           <button
                             type="button"
                             onClick={() => void deleteCategory(cat.id)}
                             aria-label={`Delete ${cat.name}`}
-                            className="flex h-11 w-11 items-center justify-center text-slate-400 hover:text-red-600"
+                            className="flex h-10 w-10 items-center justify-center text-[#C2413B]"
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>
                         ) : null}
                       </div>
-                      <div className="mt-1 text-base font-bold tabular-nums">
+                      <div className="mt-1 text-base font-extrabold tabular-nums">
                         {formatMoney(spent, currency)}
                       </div>
                       <div className="mt-2 flex items-center gap-2 text-xs">
-                        <span className="text-slate-500">Limit:</span>
+                        <span className="text-[var(--pb-text-secondary)]">Limit:</span>
                         <input
                           type="number"
                           min={0}
@@ -653,21 +684,21 @@ export const ExpensesPage: React.FC = () => {
                             const v = e.target.value.trim();
                             void updateCategoryLimit(cat.id, v ? Math.max(0, Number(v)) : null);
                           }}
-                          className="min-h-[44px] w-28 rounded-xl border border-slate-300 bg-white px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className="pb-input min-h-[40px] w-28 px-2.5 py-1 text-xs"
                         />
                       </div>
                       {limit !== null ? (
                         <>
-                          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--pb-surface-muted)]">
                             <div
                               className={`h-full ${
-                                over ? 'bg-red-600' : near ? 'bg-amber-500' : 'bg-brand-600'
+                                over ? 'bg-[#C2413B]' : near ? 'bg-[#B45309]' : 'bg-[#087F5B]'
                               }`}
                               style={{ width: `${pct}%` }}
                             />
                           </div>
                           {over || near ? (
-                            <div className="mt-1.5 flex items-center gap-1 text-[11px] font-semibold text-red-700 dark:text-red-300">
+                            <div className="mt-1.5 flex items-center gap-1 text-[11px] font-bold text-[#C2413B]">
                               <AlertTriangle className="h-3 w-3" />
                               {over ? 'Limit exceeded' : 'Near monthly limit'}
                             </div>
@@ -679,119 +710,8 @@ export const ExpensesPage: React.FC = () => {
                 })}
               </div>
             </div>
-
-            {/* Savings Goals */}
-            <div className="pb-card p-5 space-y-4">
-              <h2 className="text-base font-bold">Savings Goals</h2>
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const tVal = Number(goalTarget);
-                  if (!goalTitle.trim() || !Number.isFinite(tVal) || tVal <= 0) return;
-                  const res = await addGoal({
-                    title: goalTitle.trim(),
-                    targetAmount: tVal,
-                    savedAmount: 0,
-                    targetDate: null,
-                    status: 'active',
-                  });
-                  if (res.ok) {
-                    setGoalTitle('');
-                    setGoalTarget('');
-                    pushToast('Savings goal added.', 'success');
-                  }
-                }}
-                className="flex flex-wrap gap-2"
-              >
-                <input
-                  type="text"
-                  value={goalTitle}
-                  onChange={(e) => setGoalTitle(e.target.value)}
-                  placeholder="Goal name"
-                  className="pb-input flex-1 min-w-[160px]"
-                />
-                <input
-                  type="number"
-                  min={1}
-                  value={goalTarget}
-                  onChange={(e) => setGoalTarget(e.target.value)}
-                  placeholder="Target ₹"
-                  className="pb-input w-full sm:w-36"
-                />
-                <button type="submit" className="pb-btn-primary w-full sm:w-auto text-xs">
-                  Add Goal
-                </button>
-              </form>
-              <div className="grid gap-3 sm:grid-cols-2">
-                {data.goals.map((g) => (
-                  <div
-                    key={g.id}
-                    className="rounded-xl border border-slate-200 p-3.5 text-xs dark:border-slate-800"
-                  >
-                    <div className="flex items-center justify-between font-semibold">
-                      <span>{g.title}</span>
-                      <button
-                        type="button"
-                        onClick={() => void deleteGoal(g.id)}
-                        aria-label={`Delete goal ${g.title}`}
-                        className="flex h-11 w-11 items-center justify-center text-red-500"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                    <div className="mt-1.5 flex items-center gap-2">
-                      <span>Saved ₹:</span>
-                      <input
-                        type="number"
-                        min={0}
-                        defaultValue={g.savedAmount}
-                        onBlur={(e) =>
-                          void updateGoalSaved(g.id, Math.max(0, Number(e.target.value) || 0))
-                        }
-                        className="min-h-[44px] w-28 rounded-xl border border-slate-300 px-2.5 py-1 dark:border-slate-700 dark:bg-slate-950"
-                      />
-                      <span className="text-slate-500">/ {formatMoney(g.targetAmount, currency)}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
           </div>
-        ) : null}
-
-        {sectionTab === 'charts' ? (
-          <div className="space-y-5">
-            <div className="pb-card p-5 space-y-3">
-              <h2 className="text-base font-bold">Family Member-wise Spending</h2>
-              <ul className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-sm">
-                {memberSpendSummary.length === 0 ? (
-                  <li className="text-xs text-slate-500">No entries in selected period.</li>
-                ) : (
-                  memberSpendSummary.map(([member, total]) => (
-                    <li
-                      key={member}
-                      className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-slate-950"
-                    >
-                      <span>{member}</span>
-                      <span className="font-bold tabular-nums">{formatMoney(total, currency)}</span>
-                    </li>
-                  ))
-                )}
-              </ul>
-            </div>
-
-            <div className="grid gap-5 md:grid-cols-2">
-              <div className="pb-card p-5">
-                <h3 className="mb-2 text-sm font-bold">Category Share</h3>
-                <CategoryBreakdownChart data={chartCategoryData} currency={currency} />
-              </div>
-              <div className="pb-card p-5">
-                <h3 className="mb-2 text-sm font-bold">6-Month Spend vs Budget</h3>
-                <MonthlyComparisonChart data={chartMonthData} currency={currency} />
-              </div>
-            </div>
-          </div>
-        ) : null}
+        )}
       </div>
     </AppShell>
   );
