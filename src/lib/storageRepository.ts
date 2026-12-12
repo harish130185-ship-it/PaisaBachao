@@ -7,6 +7,8 @@ import {
   DEFAULT_CATEGORIES,
   DEFAULT_STORES,
   type AppDataState,
+  type BillHistoryEntry,
+  type BillReminder,
   type ExpenseCategory,
   type ExpenseEntry,
   type FamilyGroup,
@@ -14,6 +16,7 @@ import {
   type OfferEntry,
   type PriceQuoteItem,
   type RechargePlan,
+  type SavedBasketComparison,
   type SavingsGoal,
   type ShoppingItem,
   type ShoppingList,
@@ -22,6 +25,7 @@ import {
   type WishlistItem,
 } from '@/types/domain';
 import { todayIso } from './format';
+import { loadScopedUiPrefs, loadUserScopedCache, saveUserScopedCache } from './offlineSync';
 
 export function loadGuestState(): AppDataState {
   try {
@@ -29,20 +33,50 @@ export function loadGuestState(): AppDataState {
     if (!raw) return createDefaultAppState();
     const parsed = JSON.parse(raw) as Partial<AppDataState>;
     const defaults = createDefaultAppState();
+    const scopedPrefs = loadScopedUiPrefs('guest');
+
+    // Merge any new default categories seamlessly without duplicates
+    const existingCatNames = new Set((parsed.categories ?? []).map((c) => c.name));
+    const mergedCategories = parsed.categories?.length
+      ? [
+          ...parsed.categories,
+          ...defaults.categories.filter((dc) => !existingCatNames.has(dc.name)),
+        ]
+      : defaults.categories;
+
+    // Merge new default stores (Swiggy Instamart, DMart) cleanly
+    const existingStoreNames = new Set((parsed.storeConfigs ?? []).map((s) => s.store));
+    const mergedStores = parsed.storeConfigs?.length
+      ? [
+          ...parsed.storeConfigs,
+          ...defaults.storeConfigs.filter((ds) => !existingStoreNames.has(ds.store)),
+        ]
+      : defaults.storeConfigs;
+
     return {
       ...defaults,
       ...parsed,
       profile: {
         ...defaults.profile,
         ...(parsed.profile ?? {}),
+        ...scopedPrefs,
         notifications: {
           ...defaults.profile.notifications,
           ...(parsed.profile?.notifications ?? {}),
         },
+        monthlyBudgets: {
+          ...defaults.profile.monthlyBudgets,
+          ...(parsed.profile?.monthlyBudgets ?? {}),
+          ...(scopedPrefs.monthlyBudgets ?? {}),
+        },
       },
-      categories: parsed.categories?.length ? parsed.categories : defaults.categories,
+      categories: mergedCategories,
+      billReminders: parsed.billReminders ?? scopedPrefs.billReminders ?? [],
+      billHistory: parsed.billHistory ?? scopedPrefs.billHistory ?? [],
+      savedComparisons: parsed.savedComparisons ?? scopedPrefs.savedComparisons ?? [],
+      priceHistory: parsed.priceHistory ?? scopedPrefs.priceHistory ?? [],
       shoppingLists: parsed.shoppingLists?.length ? parsed.shoppingLists : defaults.shoppingLists,
-      storeConfigs: parsed.storeConfigs?.length ? parsed.storeConfigs : defaults.storeConfigs,
+      storeConfigs: mergedStores,
       localFamilyLabels: parsed.localFamilyLabels?.length ? parsed.localFamilyLabels : defaults.localFamilyLabels,
     };
   } catch {
@@ -61,8 +95,14 @@ export function saveGuestState(state: AppDataState): void {
 export async function loadSupabaseState(userId: string, email: string): Promise<AppDataState> {
   if (!supabase) return createDefaultAppState();
   const defaults = createDefaultAppState();
+  const scopedPrefs = loadScopedUiPrefs(userId);
 
-  // Ensure profile exists
+  // If offline right now, return user-scoped cached snapshot if available
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const cached = loadUserScopedCache(userId);
+    if (cached) return cached;
+  }
+
   const { data: existingProfile, error: profileReadError } = await supabase
     .from('profiles')
     .select('*')
@@ -70,7 +110,13 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     .maybeSingle();
 
   if (profileReadError) {
-    throw new Error(`Profile read failed (${profileReadError.message}). Check Supabase SQL migrations 0001-0003.`);
+    const cached = loadUserScopedCache(userId);
+    if (cached && /failed to fetch|network/i.test(profileReadError.message)) {
+      return cached;
+    }
+    throw new Error(
+      `Profile read failed (${profileReadError.message}). Check Supabase SQL migrations 0001-0005.`,
+    );
   }
 
   let profileRow = existingProfile;
@@ -103,6 +149,9 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     planRes,
     offerRes,
     famMemRes,
+    billRemRes,
+    billHistRes,
+    savedCompRes,
   ] = await Promise.all([
     supabase.from('expense_categories').select('*').eq('user_id', userId),
     supabase.from('incomes').select('*').eq('user_id', userId).order('received_date', { ascending: false }),
@@ -116,6 +165,10 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     supabase.from('recharge_plans').select('*').eq('user_id', userId),
     supabase.from('offers').select('*').eq('user_id', userId),
     supabase.from('family_members').select('*'),
+    // Optional V3 tables: soft-fallback if migration 0005 hasn't been applied yet
+    supabase.from('bill_reminders').select('*').eq('user_id', userId).order('due_date', { ascending: true }),
+    supabase.from('bill_records').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+    supabase.from('saved_basket_comparisons').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
   ]);
 
   const queryErrors = [
@@ -137,7 +190,6 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     throw new Error(queryErrors[0]?.message || 'Failed to load cloud data from Supabase.');
   }
 
-  // Seed default categories if empty
   let categories: ExpenseCategory[] = (catRes.data ?? []).map((c) => ({
     id: c.id,
     name: c.name,
@@ -161,7 +213,6 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     }));
   }
 
-  // Ensure at least one shopping list exists
   let shoppingLists: ShoppingList[] = (listRes.data ?? []).map((l) => ({
     id: l.id,
     name: l.name,
@@ -192,7 +243,6 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     }
   }
 
-  // Merge store configs with defaults
   const storeMap = new Map<string, StoreConfigItem>(
     DEFAULT_STORES.map((store) => [
       store,
@@ -200,9 +250,16 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
         store,
         deliveryFee: 0,
         platformFee: 0,
+        handlingFee: 0,
         minOrderAmount: 0,
         freeDeliveryAbove: null,
         discountAmount: 0,
+        couponCode: null,
+        couponMinOrder: null,
+        couponPercent: null,
+        couponMaxDiscount: null,
+        membershipFreeDelivery: false,
+        membershipNote: '',
       },
     ]),
   );
@@ -211,13 +268,19 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
       store: s.store_name,
       deliveryFee: Number(s.delivery_fee || 0),
       platformFee: Number(s.platform_fee || 0),
+      handlingFee: Number(s.handling_fee || 0),
       minOrderAmount: Number(s.min_order_amount || 0),
       freeDeliveryAbove: s.free_delivery_above !== null ? Number(s.free_delivery_above) : null,
       discountAmount: Number(s.discount_amount || 0),
+      couponCode: s.coupon_code ?? null,
+      couponMinOrder: s.coupon_min_order !== null && s.coupon_min_order !== undefined ? Number(s.coupon_min_order) : null,
+      couponPercent: s.coupon_percent !== null && s.coupon_percent !== undefined ? Number(s.coupon_percent) : null,
+      couponMaxDiscount: s.coupon_max_discount !== null && s.coupon_max_discount !== undefined ? Number(s.coupon_max_discount) : null,
+      membershipFreeDelivery: Boolean(s.membership_free_delivery),
+      membershipNote: s.membership_note ?? '',
     });
   }
 
-  // Resolve family group if user belongs to one
   let familyGroup: FamilyGroup | null = null;
   const membersList = famMemRes.data ?? [];
   if (membersList.length > 0) {
@@ -241,6 +304,7 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
             userId: m.user_id,
             displayName: m.display_name,
             role: m.role,
+            allowanceLimit: m.allowance_limit !== null && m.allowance_limit !== undefined ? Number(m.allowance_limit) : null,
             joinedAt: m.joined_at,
           })),
         invites: (invitesRows ?? []).map((inv) => ({
@@ -248,13 +312,18 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
           familyId: inv.family_id,
           invitedEmail: inv.invited_email,
           inviteCode: inv.invite_code,
-          role: 'member',
+          role: inv.role || 'member',
           status: inv.status,
           expiresAt: inv.expires_at,
         })),
       };
     }
   }
+
+  const dbMonthlyBudgets =
+    profileRow?.monthly_budgets && typeof profileRow.monthly_budgets === 'object'
+      ? (profileRow.monthly_budgets as Record<string, number>)
+      : {};
 
   const profile: UserProfile = {
     id: userId,
@@ -265,7 +334,10 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     city: profileRow?.city || '',
     pinCode: profileRow?.pin_code || '',
     monthlyBudget: Number(profileRow?.monthly_budget ?? 25000),
-    monthlyIncome: profileRow?.monthly_income !== null && profileRow?.monthly_income !== undefined ? Number(profileRow.monthly_income) : null,
+    monthlyIncome:
+      profileRow?.monthly_income !== null && profileRow?.monthly_income !== undefined
+        ? Number(profileRow.monthly_income)
+        : null,
     approxGroceryExpense:
       profileRow?.approx_grocery_expense !== null && profileRow?.approx_grocery_expense !== undefined
         ? Number(profileRow.approx_grocery_expense)
@@ -278,7 +350,24 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     notifications: profileRow?.notifications ?? defaults.profile.notifications,
     onboardingCompleted: Boolean(profileRow?.onboarding_completed),
     onboardingSkipped: Boolean(profileRow?.onboarding_skipped),
-    largeTextMode: false,
+    largeTextMode: Boolean(profileRow?.large_text_mode ?? scopedPrefs.largeTextMode ?? false),
+    easyMode: Boolean(profileRow?.easy_mode ?? scopedPrefs.easyMode ?? false),
+    highContrastMode: Boolean(profileRow?.high_contrast_mode ?? scopedPrefs.highContrastMode ?? false),
+    hideAmounts: Boolean(profileRow?.hide_amounts ?? scopedPrefs.hideAmounts ?? false),
+    voiceGuidance: Boolean(scopedPrefs.voiceGuidance ?? false),
+    timezone: profileRow?.timezone || defaults.profile.timezone,
+    lastPaymentMethod: profileRow?.last_payment_method || scopedPrefs.lastPaymentMethod || 'upi',
+    monthlyBudgets: {
+      ...defaults.profile.monthlyBudgets,
+      ...(scopedPrefs.monthlyBudgets ?? {}),
+      ...dbMonthlyBudgets,
+    },
+    primaryGoals: Array.isArray(profileRow?.primary_goals)
+      ? profileRow.primary_goals
+      : (scopedPrefs.primaryGoals ?? []),
+    dismissedInsights: Array.isArray(profileRow?.dismissed_insights)
+      ? profileRow.dismissed_insights
+      : (scopedPrefs.dismissedInsights ?? []),
   };
 
   const incomes: IncomeEntry[] = (incRes.data ?? []).map((i) => ({
@@ -304,6 +393,12 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     nextDueDate: e.next_due_date,
     billStoragePath: e.bill_storage_path,
     notes: e.notes ?? undefined,
+    paymentMethod: e.payment_method ?? 'other',
+    transactionType: e.transaction_type ?? 'expense',
+    dealSavedAmount: Number(e.deal_saved_amount ?? 0),
+    billHash: e.bill_hash ?? null,
+    clientMutationId: e.client_mutation_id ?? undefined,
+    syncStatus: 'synced',
   }));
 
   const goals: SavingsGoal[] = (goalRes.data ?? []).map((g) => ({
@@ -313,7 +408,56 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     savedAmount: Number(g.saved_amount),
     targetDate: g.target_date,
     status: g.status,
+    icon: g.icon ?? undefined,
+    transactions: Array.isArray(g.transactions) ? g.transactions : [],
   }));
+
+  const billReminders: BillReminder[] = !billRemRes.error && billRemRes.data
+    ? billRemRes.data.map((b) => ({
+        id: b.id,
+        title: b.title,
+        category: b.category,
+        amount: Number(b.amount),
+        dueDate: b.due_date,
+        frequency: b.frequency,
+        reminderDaysBefore: b.reminder_days_before,
+        isPaid: Boolean(b.is_paid),
+        lastPaidDate: b.last_paid_date,
+        linkedExpenseId: b.linked_expense_id,
+        notes: b.notes ?? undefined,
+        paymentHistory: Array.isArray(b.payment_history) ? b.payment_history : [],
+      }))
+    : (scopedPrefs.billReminders ?? []);
+
+  const billHistory: BillHistoryEntry[] = !billHistRes.error && billHistRes.data
+    ? billHistRes.data.map((bh) => ({
+        id: bh.id,
+        storeName: bh.store_name || 'Store',
+        billDate: bh.bill_date || todayIso(),
+        totalAmount: Number(bh.total_amount || 0),
+        gstAmount: Number(bh.gst_amount || 0),
+        discountAmount: Number(bh.discount_amount || 0),
+        billHash: bh.bill_hash || '',
+        expenseId: bh.expense_id,
+        items: Array.isArray(bh.extracted_items) ? bh.extracted_items : [],
+        createdAt: bh.created_at,
+      }))
+    : (scopedPrefs.billHistory ?? []);
+
+  const savedComparisons: SavedBasketComparison[] = !savedCompRes.error && savedCompRes.data
+    ? savedCompRes.data.map((sc) => ({
+        id: sc.id,
+        name: sc.name,
+        createdAt: sc.created_at,
+        recommendedLabel: sc.recommended_label,
+        totalPayable: Number(sc.total_payable),
+        bestSingleStoreLabel: sc.best_single_store_label,
+        bestSingleStoreTotal: sc.best_single_store_total !== null ? Number(sc.best_single_store_total) : null,
+        estimatedSavingsVsBestSingle: Number(sc.estimated_savings_vs_best_single || 0),
+        itemCount: Number(sc.item_count || 0),
+        storesSummary: Array.isArray(sc.stores_summary) ? sc.stores_summary : [],
+      }))
+    : (scopedPrefs.savedComparisons ?? []);
 
   const shoppingItems: ShoppingItem[] = (itemRes.data ?? []).map((it) => ({
     id: it.id,
@@ -334,6 +478,7 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     price: Number(q.price),
     packQuantity: Number(q.pack_quantity || 1),
     packUnit: q.pack_unit || 'pack',
+    pricingMode: q.pricing_mode === 'loose' ? 'loose' : 'pack',
     discountAmount: Number(q.discount_amount || 0),
     inStock: Boolean(q.in_stock),
     pinCode: q.pin_code ?? undefined,
@@ -389,20 +534,27 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
     ? Array.from(new Set([profile.name, ...familyGroup.members.map((m) => m.displayName)]))
     : [profile.name || 'Me'];
 
-  return {
+  const fullState: AppDataState = {
     profile,
     categories,
     incomes,
     expenses,
     goals,
+    billReminders,
+    billHistory,
     shoppingLists,
     shoppingItems,
     storeConfigs: Array.from(storeMap.values()),
     priceQuotes,
+    savedComparisons,
+    priceHistory: scopedPrefs.priceHistory ?? [],
     wishlist,
     rechargePlans,
     offers,
     familyGroup,
     localFamilyLabels: familyLabels,
   };
+
+  saveUserScopedCache(userId, fullState);
+  return fullState;
 }

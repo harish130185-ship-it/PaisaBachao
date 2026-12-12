@@ -1,7 +1,14 @@
-import type { ExpenseEntry } from '@/types/domain';
+import type { ExpenseEntry, PaymentMethod, TransactionType } from '@/types/domain';
+import {
+  enqueueOutboxMutation,
+  isNetworkLikelyError,
+  type OutboxMutation,
+} from './offlineSync';
 
 export interface MutationResult {
   ok: boolean;
+  createdId?: string;
+  savedOffline?: boolean;
   error?: string;
 }
 
@@ -21,6 +28,11 @@ export interface ExpenseCloudAdapter {
       next_due_date: string | null;
       bill_storage_path: string | null;
       notes: string | null;
+      payment_method?: PaymentMethod;
+      transaction_type?: TransactionType;
+      deal_saved_amount?: number;
+      bill_hash?: string | null;
+      client_mutation_id?: string | null;
     },
   ) => Promise<{ id: string | null; error: string | null }>;
   updateExpense: (
@@ -36,6 +48,10 @@ export interface ExpenseCloudAdapter {
       is_recurring?: boolean;
       recurrence_interval?: 'daily' | 'weekly' | 'monthly' | 'yearly' | null;
       next_due_date?: string | null;
+      payment_method?: PaymentMethod;
+      transaction_type?: TransactionType;
+      deal_saved_amount?: number;
+      notes?: string | null;
       updated_at: string;
     },
   ) => Promise<{ updated: boolean; error: string | null }>;
@@ -49,18 +65,50 @@ export async function syncAddExpense(params: {
   cloud: ExpenseCloudAdapter | null;
   applyState: (updater: (prev: ExpenseEntry[]) => ExpenseEntry[]) => void;
   persistGuest: (expenses: ExpenseEntry[]) => void;
+  onOfflineQueued?: (queue: OutboxMutation[]) => void;
 }): Promise<MutationResult> {
-  const { entry, userId, familyGroupId, cloud, applyState, persistGuest } = params;
+  const { entry, userId, familyGroupId, cloud, applyState, persistGuest, onOfflineQueued } = params;
+  const clientMutationId = entry.clientMutationId || entry.id;
+  const localEntry: ExpenseEntry = {
+    ...entry,
+    clientMutationId,
+    syncStatus: !userId || !cloud ? 'synced' : 'pending',
+  };
 
   let nextSnapshot: ExpenseEntry[] = [];
   applyState((prev) => {
-    nextSnapshot = [entry, ...prev];
+    nextSnapshot = [localEntry, ...prev];
     return nextSnapshot;
   });
 
   if (!userId || !cloud) {
     persistGuest(nextSnapshot);
-    return { ok: true };
+    return { ok: true, createdId: localEntry.id };
+  }
+
+  const queueOffline = (reason?: string | null) => {
+    const queuedEntry: ExpenseEntry = {
+      ...localEntry,
+      syncStatus: 'pending',
+    };
+    applyState((prev) => prev.map((e) => (e.id === entry.id ? queuedEntry : e)));
+    const q = enqueueOutboxMutation(userId, {
+      id: `mut-${Date.now()}`,
+      clientMutationId,
+      kind: 'add_expense',
+      targetId: entry.id,
+      expense: queuedEntry,
+      familyGroupId,
+      createdAt: new Date().toISOString(),
+      attempts: 1,
+      lastError: reason ?? 'Offline',
+    });
+    onOfflineQueued?.(q);
+    return { ok: true, createdId: entry.id, savedOffline: true };
+  };
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return queueOffline('Waiting for internet');
   }
 
   try {
@@ -78,22 +126,33 @@ export async function syncAddExpense(params: {
       next_due_date: entry.nextDueDate ?? null,
       bill_storage_path: entry.billStoragePath ?? null,
       notes: entry.notes ?? null,
+      payment_method: entry.paymentMethod ?? 'upi',
+      transaction_type: entry.transactionType ?? 'expense',
+      deal_saved_amount: entry.dealSavedAmount ?? 0,
+      bill_hash: entry.billHash ?? null,
+      client_mutation_id: clientMutationId,
     });
 
     if (res.error || !res.id) {
+      if (isNetworkLikelyError(res.error)) {
+        return queueOffline(res.error);
+      }
       applyState((prev) => prev.filter((e) => e.id !== entry.id));
       return { ok: false, error: res.error || 'Could not save expense to cloud.' };
     }
 
     const realId = res.id;
-    applyState((prev) => prev.map((e) => (e.id === entry.id ? { ...e, id: realId } : e)));
-    return { ok: true };
+    applyState((prev) =>
+      prev.map((e) => (e.id === entry.id ? { ...e, id: realId, syncStatus: 'synced' } : e)),
+    );
+    return { ok: true, createdId: realId };
   } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Cloud save failed.';
+    if (isNetworkLikelyError(msg)) {
+      return queueOffline(msg);
+    }
     applyState((prev) => prev.filter((e) => e.id !== entry.id));
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Cloud save failed.',
-    };
+    return { ok: false, error: msg };
   }
 }
 
@@ -106,25 +165,59 @@ export async function syncUpdateExpense(params: {
   cloud: ExpenseCloudAdapter | null;
   applyState: (updater: (prev: ExpenseEntry[]) => ExpenseEntry[]) => void;
   persistGuest: (expenses: ExpenseEntry[]) => void;
+  onOfflineQueued?: (queue: OutboxMutation[]) => void;
 }): Promise<MutationResult> {
-  const { id, patch, previousExpenses, userId, familyGroupId, cloud, applyState, persistGuest } =
-    params;
+  const {
+    id,
+    patch,
+    previousExpenses,
+    userId,
+    familyGroupId,
+    cloud,
+    applyState,
+    persistGuest,
+    onOfflineQueued,
+  } = params;
 
   const previousItem = previousExpenses.find((e) => e.id === id);
   if (!previousItem) {
     return { ok: false, error: 'Expense not found.' };
   }
 
-  const merged: ExpenseEntry = { ...previousItem, ...patch };
+  const merged: ExpenseEntry = {
+    ...previousItem,
+    ...patch,
+    syncStatus: !userId || !cloud ? 'synced' : 'pending',
+  };
   let nextSnapshot: ExpenseEntry[] = [];
   applyState((prev) => {
-    nextSnapshot = prev.map((e) => (e.id === id ? { ...e, ...patch } : e));
+    nextSnapshot = prev.map((e) => (e.id === id ? merged : e));
     return nextSnapshot;
   });
 
   if (!userId || !cloud) {
     persistGuest(nextSnapshot);
     return { ok: true };
+  }
+
+  const queueOffline = (reason?: string | null) => {
+    const q = enqueueOutboxMutation(userId, {
+      id: `mut-${Date.now()}`,
+      clientMutationId: `upd-${id}-${Date.now()}`,
+      kind: 'update_expense',
+      targetId: id,
+      patch,
+      familyGroupId,
+      createdAt: new Date().toISOString(),
+      attempts: 1,
+      lastError: reason ?? 'Offline',
+    });
+    onOfflineQueued?.(q);
+    return { ok: true, savedOffline: true };
+  };
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return queueOffline('Waiting for internet');
   }
 
   try {
@@ -139,24 +232,36 @@ export async function syncUpdateExpense(params: {
       is_recurring: merged.isRecurring,
       recurrence_interval: merged.recurrenceInterval ?? null,
       next_due_date: merged.nextDueDate ?? null,
+      payment_method: merged.paymentMethod ?? 'other',
+      transaction_type: merged.transactionType ?? 'expense',
+      deal_saved_amount: merged.dealSavedAmount ?? 0,
+      notes: merged.notes ?? null,
       updated_at: new Date().toISOString(),
     });
 
     if (res.error || !res.updated) {
+      if (isNetworkLikelyError(res.error)) {
+        return queueOffline(res.error);
+      }
       applyState((prev) => prev.map((e) => (e.id === id ? previousItem : e)));
       return {
         ok: false,
-        error: res.error || 'Could not update expense in cloud (no matching record or permission denied).',
+        error:
+          res.error || 'Could not update expense in cloud (no matching record or permission denied).',
       };
     }
 
+    applyState((prev) =>
+      prev.map((e) => (e.id === id ? { ...merged, syncStatus: 'synced' } : e)),
+    );
     return { ok: true };
   } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Cloud update failed.';
+    if (isNetworkLikelyError(msg)) {
+      return queueOffline(msg);
+    }
     applyState((prev) => prev.map((e) => (e.id === id ? previousItem : e)));
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Cloud update failed.',
-    };
+    return { ok: false, error: msg };
   }
 }
 
@@ -167,8 +272,9 @@ export async function syncDeleteExpense(params: {
   cloud: ExpenseCloudAdapter | null;
   applyState: (updater: (prev: ExpenseEntry[]) => ExpenseEntry[]) => void;
   persistGuest: (expenses: ExpenseEntry[]) => void;
+  onOfflineQueued?: (queue: OutboxMutation[]) => void;
 }): Promise<MutationResult> {
-  const { id, previousExpenses, userId, cloud, applyState, persistGuest } = params;
+  const { id, previousExpenses, userId, cloud, applyState, persistGuest, onOfflineQueued } = params;
 
   const previousIndex = previousExpenses.findIndex((e) => e.id === id);
   if (previousIndex === -1) {
@@ -187,6 +293,24 @@ export async function syncDeleteExpense(params: {
     return { ok: true };
   }
 
+  const queueOffline = (reason?: string | null) => {
+    const q = enqueueOutboxMutation(userId, {
+      id: `mut-${Date.now()}`,
+      clientMutationId: `del-${id}-${Date.now()}`,
+      kind: 'delete_expense',
+      targetId: id,
+      createdAt: new Date().toISOString(),
+      attempts: 1,
+      lastError: reason ?? 'Offline',
+    });
+    onOfflineQueued?.(q);
+    return { ok: true, savedOffline: true };
+  };
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return queueOffline('Waiting for internet');
+  }
+
   const restore = () => {
     applyState((prev) => {
       if (prev.some((e) => e.id === previousItem.id)) return prev;
@@ -200,18 +324,23 @@ export async function syncDeleteExpense(params: {
   try {
     const res = await cloud.deleteExpense(id);
     if (res.error || !res.deleted) {
+      if (isNetworkLikelyError(res.error)) {
+        return queueOffline(res.error);
+      }
       restore();
       return {
         ok: false,
-        error: res.error || 'Could not delete expense from cloud (no matching record or permission denied).',
+        error:
+          res.error || 'Could not delete expense from cloud (no matching record or permission denied).',
       };
     }
     return { ok: true };
   } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Cloud delete failed.';
+    if (isNetworkLikelyError(msg)) {
+      return queueOffline(msg);
+    }
     restore();
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Cloud delete failed.',
-    };
+    return { ok: false, error: msg };
   }
 }

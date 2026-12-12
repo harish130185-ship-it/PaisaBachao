@@ -265,4 +265,69 @@ describe('optimizeSmartBasket', () => {
       { store: 'X', subtotal: 100, minOrderAmount: 200, shortfall: 100 },
     ]);
   });
+
+  it('handles handling charges, conditional coupon min-order/max-cap, loose kirana mode, and incomplete stores', () => {
+    const result = optimizeSmartBasket({
+      items: [
+        { id: 'rice', name: 'Basmati Rice', quantity: 1.5, unit: 'kg' },
+        { id: 'tea', name: 'Tea', quantity: 1, unit: 'pack' },
+      ],
+      quotes: [
+        // Local shop loose mode: 1.5 kg @ ₹80/kg = ₹120 exact (not 2 kg = ₹160)
+        {
+          id: 'q1',
+          itemId: 'rice',
+          store: 'Local Kirana Store',
+          price: 80,
+          packQuantity: 1,
+          packUnit: 'kg',
+          pricingMode: 'loose',
+          inStock: true,
+        },
+        {
+          id: 'q2',
+          itemId: 'rice',
+          store: 'Blinkit',
+          price: 100,
+          packQuantity: 1,
+          packUnit: 'kg',
+          inStock: true,
+        },
+        // Only Blinkit has Tea (Local shop incomplete — must NOT be picked as complete single store!)
+        {
+          id: 'q3',
+          itemId: 'tea',
+          store: 'Blinkit',
+          price: 200,
+          packQuantity: 1,
+          packUnit: 'pack',
+          inStock: true,
+        },
+      ],
+      storeConfigs: [
+        {
+          store: 'Blinkit',
+          deliveryFee: 25,
+          platformFee: 5,
+          handlingFee: 10,
+          minOrderAmount: 199,
+          couponCode: 'SAVE10',
+          couponMinOrder: 300,
+          couponPercent: 10,
+          couponMaxDiscount: 50,
+        },
+      ],
+    });
+
+    expect(result.status).toBe('ok');
+    expect(result.incompleteSingleStores).toHaveLength(1);
+    expect(result.incompleteSingleStores[0]?.store).toBe('Local shop');
+    expect(result.incompleteSingleStores[0]?.missingItemNames).toEqual(['Tea']);
+
+    // Single store Blinkit: Rice 2 packs (200) + Tea (200) = 400 >= 300 -> 10% coupon = 40 off + fees (25+5+10=40) = 400
+    expect(result.cheapestSingleStore?.totalPayable).toBe(400);
+    // Multi-store: Rice @ Local shop (120) + Tea @ Blinkit (200 + fees 40, no coupon because 200 < 300) = 360
+    expect(result.bestStrictMultiStore?.totalPayable).toBe(360);
+    expect(result.recommendedBasket?.totalPayable).toBe(360);
+  });
 });

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'paisabachao-v2-shell';
+const CACHE_NAME = 'paisabachao-v3-shell';
 const SHELL_URLS = ['/', '/index.html', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -25,8 +25,26 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  // Never cache API endpoints or auth callbacks so private data is never leaked across accounts
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) return;
-  if (url.pathname.startsWith('/assets/')) return;
+
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request)
+        .then((response) => {
+          if (response.ok && response.type === 'basic') {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone)).catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(async () => {
+          const appShell = await caches.match('/index.html');
+          return appShell || Response.error();
+        }),
+    );
+    return;
+  }
 
   event.respondWith(
     fetch(event.request)
@@ -39,12 +57,7 @@ self.addEventListener('fetch', (event) => {
       })
       .catch(async () => {
         const cached = await caches.match(event.request);
-        if (cached) return cached;
-        if (event.request.mode === 'navigate') {
-          const appShell = await caches.match('/index.html');
-          if (appShell) return appShell;
-        }
-        return Response.error();
+        return cached || Response.error();
       }),
   );
 });

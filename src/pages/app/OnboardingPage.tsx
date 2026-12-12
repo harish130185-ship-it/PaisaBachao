@@ -1,218 +1,263 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Check, Sparkles } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Sparkles } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
+import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
-import { DEFAULT_STORES, type LanguageCode } from '@/types/domain';
+import type { LanguageCode } from '@/types/domain';
+
+const GOAL_OPTIONS = [
+  { id: 'expenses', en: 'Manage daily expenses', hi: 'दैनिक खर्च लिखना', hg: 'Daily kharche track karna' },
+  { id: 'save', en: 'Save money', hi: 'पैसे बचाना', hg: 'Paise bachana' },
+  { id: 'grocery', en: 'Compare grocery prices', hi: 'राशन के दाम तुलना करना', hg: 'Grocery ke daam compare karna' },
+  { id: 'family', en: 'Manage family budget', hi: 'परिवार का बजट संभालना', hg: 'Family budget manage karna' },
+];
 
 export const OnboardingPage: React.FC = () => {
-  const { data, updateProfile, addGoal, pushToast } = useData();
+  const { user } = useAuth();
+  const { data, updateProfile, pushToast } = useData();
   const navigate = useNavigate();
 
-  const [monthlyBudget, setMonthlyBudget] = useState<string>(String(data.profile.monthlyBudget || 25000));
-  const [monthlyIncome, setMonthlyIncome] = useState<string>(
-    data.profile.monthlyIncome !== null ? String(data.profile.monthlyIncome) : '',
-  );
-  const [approxGrocery, setApproxGrocery] = useState<string>(
-    data.profile.approxGroceryExpense !== null ? String(data.profile.approxGroceryExpense) : '',
-  );
-  const [familySize, setFamilySize] = useState<string>(String(data.profile.familySize || 1));
+  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [language, setLanguage] = useState<LanguageCode>(data.profile.preferredLanguage);
-  const [platforms, setPlatforms] = useState<string[]>(data.profile.preferredPlatforms);
-  const [goalTitle, setGoalTitle] = useState('');
-  const [goalTarget, setGoalTarget] = useState('');
+  const [selectedGoals, setSelectedGoals] = useState<string[]>(
+    data.profile.primaryGoals?.length ? data.profile.primaryGoals : ['expenses', 'save'],
+  );
+  const [monthlyBudget, setMonthlyBudget] = useState<string>(
+    String(data.profile.monthlyBudget || 25000),
+  );
 
-  const togglePlatform = (store: string) => {
-    setPlatforms((prev) =>
-      prev.includes(store) ? prev.filter((s) => s !== store) : [...prev, store],
+  useEffect(() => {
+    setLanguage(data.profile.preferredLanguage);
+    setMonthlyBudget(String(data.profile.monthlyBudget || 25000));
+    if (data.profile.primaryGoals?.length) {
+      setSelectedGoals(data.profile.primaryGoals);
+    }
+  }, [data.profile.preferredLanguage, data.profile.monthlyBudget, data.profile.primaryGoals]);
+
+  const toggleGoal = (id: string) => {
+    setSelectedGoals((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleFinish = async (skipped = false) => {
+    const budgetVal = Math.max(0, Number(monthlyBudget) || 25000);
     const res = await updateProfile({
-      monthlyBudget: Math.max(0, Number(monthlyBudget) || 25000),
-      monthlyIncome: monthlyIncome.trim() ? Math.max(0, Number(monthlyIncome) || 0) : null,
-      approxGroceryExpense: approxGrocery.trim() ? Math.max(0, Number(approxGrocery) || 0) : null,
-      familySize: Math.max(1, Math.min(50, Number(familySize) || 1)),
-      preferredPlatforms: platforms.length ? platforms : ['Local shop'],
       preferredLanguage: language,
-      onboardingCompleted: true,
-      onboardingSkipped: false,
+      primaryGoals: selectedGoals,
+      monthlyBudget: budgetVal,
+      onboardingCompleted: !skipped,
+      onboardingSkipped: skipped,
     });
-
-    if (!res.ok) return;
-
-    if (goalTitle.trim() && Number(goalTarget) > 0) {
-      await addGoal({
-        title: goalTitle.trim(),
-        targetAmount: Number(goalTarget),
-        savedAmount: 0,
-        targetDate: null,
-        status: 'active',
-      });
+    if (res.ok) {
+      pushToast(
+        language === 'hi'
+          ? 'स्वागत है! आपका डैशबोर्ड तैयार है।'
+          : language === 'hg'
+            ? 'Swagat hai! Aapka PaisaBachao taiyaar hai.'
+            : 'Welcome to PaisaBachao! You are all set.',
+        'success',
+      );
+      navigate('/app');
     }
-
-    pushToast('Preferences saved! Welcome to PaisaBachao.', 'success');
-    navigate('/app');
-  };
-
-  const handleSkip = async () => {
-    await updateProfile({ onboardingSkipped: true });
-    navigate('/app');
   };
 
   return (
     <AppShell>
-      <div className="mx-auto max-w-3xl space-y-6">
-        <div className="pb-card p-6 sm:p-8">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-brand-100 px-3 py-1 text-xs font-semibold text-brand-800 dark:bg-brand-900/50 dark:text-brand-200">
-                <Sparkles className="h-3.5 w-3.5" /> Optional Setup (1 minute)
-              </div>
-              <h1 className="mt-3 text-2xl font-bold">Personalize your household dashboard</h1>
-              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                Share a few optional details so PaisaBachao can tailor budget alerts and grocery savings suggestions. You can skip or edit these anytime.
-              </p>
-            </div>
-            <button type="button" onClick={handleSkip} className="pb-btn-secondary shrink-0 text-xs">
-              Skip for now
+      <div className="mx-auto max-w-xl space-y-5">
+        <div className="pb-card p-6 sm:p-8 space-y-6">
+          {/* Progress Dots */}
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E8F8F0] px-3 py-1 text-xs font-extrabold text-[#065F46] dark:bg-emerald-950 dark:text-emerald-200">
+              <Sparkles className="h-3.5 w-3.5" /> Step {step} of 3
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleFinish(true)}
+              className="min-h-[44px] px-2 text-sm font-bold text-[var(--pb-text-secondary)] hover:underline"
+            >
+              Skip
             </button>
           </div>
 
-          <form onSubmit={handleSave} className="mt-6 space-y-5">
-            <div className="grid gap-4 sm:grid-cols-2">
+          {/* STEP 1: Welcome + Language */}
+          {step === 1 ? (
+            <div className="space-y-5">
               <div>
-                <label className="mb-1 block text-sm font-semibold">Monthly Household Budget (₹)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step={100}
-                  required
-                  value={monthlyBudget}
-                  onChange={(e) => setMonthlyBudget(e.target.value)}
-                  className="pb-input"
-                />
+                <h1 className="pb-heading-screen">Welcome to PaisaBachao 👋</h1>
+                <p className="mt-1 text-sm text-[var(--pb-text-secondary)]">
+                  Har Kharch Mein Bachat — Choose your preferred language.
+                </p>
               </div>
-              <div>
-                <label className="mb-1 block text-sm font-semibold">Monthly Income (₹, optional)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step={500}
-                  value={monthlyIncome}
-                  onChange={(e) => setMonthlyIncome(e.target.value)}
-                  className="pb-input"
-                  placeholder="Optional for actual savings tracking"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-semibold">Approx. Monthly Grocery Spend (₹)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step={100}
-                  value={approxGrocery}
-                  onChange={(e) => setApproxGrocery(e.target.value)}
-                  className="pb-input"
-                  placeholder="e.g. 8000"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-semibold">Family Size (members)</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={familySize}
-                  onChange={(e) => setFamilySize(e.target.value)}
-                  className="pb-input"
-                />
-              </div>
-            </div>
 
-            <div>
-              <label className="mb-1.5 block text-sm font-semibold">Preferred Language</label>
-              <div className="flex flex-wrap gap-2">
+              <div className="grid gap-3">
                 {(
                   [
-                    ['en', 'English'],
-                    ['hi', 'हिंदी'],
-                    ['hg', 'Hinglish'],
+                    ['en', 'English', 'Simple everyday English'],
+                    ['hi', 'हिंदी (Hindi)', 'सरल और साफ हिंदी'],
+                    ['hg', 'Hinglish', 'Hindi in English script (Aasaan)'],
                   ] as const
-                ).map(([code, label]) => (
-                  <button
-                    key={code}
-                    type="button"
-                    onClick={() => setLanguage(code)}
-                    className={`min-h-[44px] rounded-xl border px-4 py-2 text-sm font-semibold ${
-                      language === code
-                        ? 'border-brand-600 bg-brand-600 text-white'
-                        : 'border-slate-300 dark:border-slate-700'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-sm font-semibold">Preferred Shopping Platforms</label>
-              <div className="flex flex-wrap gap-2">
-                {DEFAULT_STORES.map((store) => {
-                  const active = platforms.includes(store);
+                ).map(([code, title, desc]) => {
+                  const active = language === code;
                   return (
                     <button
-                      key={store}
+                      key={code}
                       type="button"
-                      onClick={() => togglePlatform(store)}
-                      className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm font-medium ${
+                      onClick={() => {
+                        setLanguage(code);
+                        void updateProfile({ preferredLanguage: code });
+                      }}
+                      className={`flex min-h-[68px] items-center justify-between rounded-2xl border-2 px-5 py-3 text-left transition-colors ${
                         active
-                          ? 'border-brand-600 bg-brand-50 text-brand-800 dark:bg-brand-950 dark:text-brand-200'
-                          : 'border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                          ? 'border-[#087F5B] bg-[#E8F8F0] text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-200'
+                          : 'border-[var(--pb-border)] bg-[var(--pb-surface)]'
                       }`}
                     >
-                      {active ? <Check className="h-3.5 w-3.5" /> : null}
-                      {store}
+                      <div>
+                        <div className="text-base font-extrabold">{title}</div>
+                        <div className="text-xs opacity-80">{desc}</div>
+                      </div>
+                      {active ? <Check className="h-5 w-5 text-[#087F5B]" /> : null}
                     </button>
                   );
                 })}
               </div>
-            </div>
 
-            <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
-              <div className="text-sm font-semibold">First Savings Goal (optional)</div>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <input
-                  type="text"
-                  value={goalTitle}
-                  onChange={(e) => setGoalTitle(e.target.value)}
-                  className="pb-input"
-                  placeholder="e.g. Emergency Fund or Festival Savings"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  step={100}
-                  value={goalTarget}
-                  onChange={(e) => setGoalTarget(e.target.value)}
-                  className="pb-input"
-                  placeholder="Target amount ₹"
-                />
+              <button
+                type="button"
+                onClick={() => setStep(2)}
+                className="pb-btn-primary w-full"
+              >
+                Continue <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          ) : null}
+
+          {/* STEP 2: What would you like to do? */}
+          {step === 2 ? (
+            <div className="space-y-5">
+              <div>
+                <h1 className="pb-heading-screen">
+                  {language === 'hi'
+                    ? 'आप क्या करना चाहते हैं?'
+                    : language === 'hg'
+                      ? 'Aap kya karna chahte hain?'
+                      : 'What would you like to do?'}
+                </h1>
+                <p className="mt-1 text-sm text-[var(--pb-text-secondary)]">
+                  Select one or more. You can use all features anytime.
+                </p>
+              </div>
+
+              <div className="grid gap-3">
+                {GOAL_OPTIONS.map((opt) => {
+                  const active = selectedGoals.includes(opt.id);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => toggleGoal(opt.id)}
+                      className={`flex min-h-[60px] items-center justify-between rounded-2xl border-2 px-4 py-3 text-left font-bold ${
+                        active
+                          ? 'border-[#087F5B] bg-[#E8F8F0] text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-200'
+                          : 'border-[var(--pb-border)]'
+                      }`}
+                    >
+                      <span>{opt[language]}</span>
+                      {active ? <Check className="h-5 w-5 text-[#087F5B]" /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setStep(1)}
+                  className="pb-btn-secondary flex-1"
+                >
+                  <ArrowLeft className="h-4 w-4" /> Back
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStep(3)}
+                  className="pb-btn-primary flex-1"
+                >
+                  Next <ArrowRight className="h-4 w-4" />
+                </button>
               </div>
             </div>
+          ) : null}
 
-            <div className="flex flex-wrap justify-end gap-3 pt-2">
-              <button type="button" onClick={handleSkip} className="pb-btn-secondary">
-                Skip
-              </button>
-              <button type="submit" className="pb-btn-primary">
-                Save & Continue to Dashboard
-              </button>
+          {/* STEP 3: Monthly Budget + Account / Guest Choice */}
+          {step === 3 ? (
+            <div className="space-y-5">
+              <div>
+                <h1 className="pb-heading-screen">
+                  {language === 'hi'
+                    ? 'अपना मासिक बजट तय करें'
+                    : language === 'hg'
+                      ? 'Apna monthly budget set karein'
+                      : 'Set your monthly budget'}
+                </h1>
+                <p className="mt-1 text-sm text-[var(--pb-text-secondary)]">
+                  No bank details or income required. You can change this anytime.
+                </p>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-sm font-bold">Monthly Budget (₹)</label>
+                <div className="flex items-center gap-2 rounded-2xl border-2 border-[var(--pb-border)] px-4 py-2 focus-within:border-[#087F5B]">
+                  <span className="text-2xl font-extrabold text-[#087F5B]">₹</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={500}
+                    value={monthlyBudget}
+                    onChange={(e) => setMonthlyBudget(e.target.value)}
+                    className="w-full bg-transparent text-2xl font-extrabold tabular-nums focus:outline-none"
+                  />
+                </div>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {[10000, 15000, 25000, 40000, 60000].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setMonthlyBudget(String(preset))}
+                      className="min-h-[44px] rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-3 text-xs font-bold"
+                    >
+                      ₹{preset.toLocaleString('en-IN')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {!user ? (
+                <div className="rounded-2xl bg-[var(--pb-surface-muted)] p-3.5 text-xs text-[var(--pb-text-secondary)]">
+                  You are currently in <strong>Guest Mode</strong> (saved privately on this device). You can link Google or Email anytime from Settings without losing data.
+                </div>
+              ) : null}
+
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setStep(2)}
+                  className="pb-btn-secondary flex-1"
+                >
+                  <ArrowLeft className="h-4 w-4" /> Back
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleFinish(false)}
+                  className="pb-btn-primary flex-1"
+                >
+                  Start Saving <ArrowRight className="h-4 w-4" />
+                </button>
+              </div>
             </div>
-          </form>
+          ) : null}
         </div>
       </div>
     </AppShell>

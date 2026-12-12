@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Download, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Download, RotateCcw, Smartphone, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { useTheme } from '@/context/ThemeContext';
+import { usePwaInstall } from '@/lib/pwaInstall';
 import type { CurrencyCode, LanguageCode, ThemeMode } from '@/types/domain';
 
 export const SettingsPage: React.FC = () => {
@@ -18,6 +19,7 @@ export const SettingsPage: React.FC = () => {
     pushToast,
   } = useData();
   const { theme, setTheme } = useTheme();
+  const { canInstall, isInstalled, promptInstall } = usePwaInstall();
   const navigate = useNavigate();
 
   const [name, setName] = useState(data.profile.name);
@@ -26,9 +28,29 @@ export const SettingsPage: React.FC = () => {
   const [monthlyBudget, setMonthlyBudget] = useState(String(data.profile.monthlyBudget));
   const [language, setLanguage] = useState<LanguageCode>(data.profile.preferredLanguage);
   const [currency, setCurrency] = useState<CurrencyCode>(data.profile.currency);
+  const [timezone, setTimezone] = useState(data.profile.timezone || 'Asia/Kolkata');
   const [largeTextMode, setLargeTextMode] = useState(data.profile.largeTextMode);
+  const [easyMode, setEasyMode] = useState(data.profile.easyMode);
+  const [highContrastMode, setHighContrastMode] = useState(data.profile.highContrastMode);
+  const [hideAmounts, setHideAmounts] = useState(data.profile.hideAmounts);
   const [notifications, setNotifications] = useState(data.profile.notifications);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
+  // Sync local inputs whenever profile hydrates asynchronously
+  useEffect(() => {
+    setName(data.profile.name);
+    setCity(data.profile.city);
+    setPinCode(data.profile.pinCode);
+    setMonthlyBudget(String(data.profile.monthlyBudget));
+    setLanguage(data.profile.preferredLanguage);
+    setCurrency(data.profile.currency);
+    setTimezone(data.profile.timezone || 'Asia/Kolkata');
+    setLargeTextMode(data.profile.largeTextMode);
+    setEasyMode(data.profile.easyMode);
+    setHighContrastMode(data.profile.highContrastMode);
+    setHideAmounts(data.profile.hideAmounts);
+    setNotifications(data.profile.notifications);
+  }, [data.profile]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,11 +65,15 @@ export const SettingsPage: React.FC = () => {
       monthlyBudget: Math.max(0, Number(monthlyBudget) || 0),
       preferredLanguage: language,
       currency,
+      timezone,
       largeTextMode,
+      easyMode,
+      highContrastMode,
+      hideAmounts,
       notifications,
     });
     if (res.ok) {
-      pushToast('Profile and preferences saved.', 'success');
+      pushToast('Profile, accessibility, and theme preferences saved.', 'success');
     }
   };
 
@@ -65,14 +91,14 @@ export const SettingsPage: React.FC = () => {
     <AppShell>
       <div className="space-y-6 max-w-4xl">
         <div>
-          <h1 className="text-2xl font-bold">Account, Profile & Data Settings</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            Manage personal preferences, accessibility, data export, backup restore, and account deletion.
+          <h1 className="pb-heading-screen">Settings, Accessibility & Backup</h1>
+          <p className="text-sm text-[var(--pb-text-secondary)]">
+            Customize language, Easy Mode, High Contrast, Large Text, backup export/restore, and app installation.
           </p>
         </div>
 
         <form onSubmit={handleSaveProfile} className="pb-card p-6 space-y-5">
-          <h2 className="text-lg font-bold">User Profile</h2>
+          <h2 className="pb-heading-section">Profile & Preferences</h2>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold">Full Name</label>
@@ -126,7 +152,18 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Currency Preference (INR default)</label>
+              <label className="mb-1 block text-xs font-semibold">Timezone</label>
+              <select
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                className="pb-input"
+              >
+                <option value="Asia/Kolkata">India Standard Time (Asia/Kolkata)</option>
+                <option value="UTC">UTC</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Currency (INR default)</label>
               <select
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
@@ -137,8 +174,9 @@ export const SettingsPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Preferred Language</label>
+              <label htmlFor="settings-language" className="mb-1 block text-xs font-semibold">Language</label>
               <select
+                id="settings-language"
                 value={language}
                 onChange={(e) => setLanguage(e.target.value as LanguageCode)}
                 className="pb-input"
@@ -148,69 +186,121 @@ export const SettingsPage: React.FC = () => {
                 <option value="hg">Hinglish</option>
               </select>
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold">Color Theme</label>
+            <div className="sm:col-span-2">
+              <label htmlFor="settings-theme" className="mb-1 block text-xs font-semibold">Appearance Theme</label>
               <select
+                id="settings-theme"
                 value={theme}
                 onChange={(e) => setTheme(e.target.value as ThemeMode)}
                 className="pb-input"
               >
-                <option value="light">Light Mode (Default)</option>
+                <option value="light">Light Mode</option>
                 <option value="dark">Dark Mode</option>
-                <option value="system">System Preference</option>
+                <option value="system">System Default</option>
               </select>
             </div>
           </div>
 
-          <div className="space-y-2 border-t border-slate-100 pt-4 text-sm dark:border-slate-800">
-            <div className="font-semibold">Accessibility & Notifications</div>
-            <label className="flex items-center gap-2">
+          <div className="space-y-3 border-t border-[var(--pb-border)] pt-4 text-sm">
+            <div className="font-bold">Accessibility, Easy Mode & Privacy</div>
+            <label className="flex min-h-[44px] items-center gap-3 font-medium">
+              <input
+                type="checkbox"
+                checked={easyMode}
+                onChange={(e) => setEasyMode(e.target.checked)}
+                className="h-5 w-5 accent-[#087F5B]"
+              />
+              Easy Mode / Aasaan Mode (larger buttons, simple home screen, reduced motion)
+            </label>
+            <label className="flex min-h-[44px] items-center gap-3 font-medium">
               <input
                 type="checkbox"
                 checked={largeTextMode}
                 onChange={(e) => setLargeTextMode(e.target.checked)}
-                className="h-4 w-4 accent-brand-600"
+                className="h-5 w-5 accent-[#087F5B]"
               />
-              Large readable text mode (recommended for senior citizens)
+              Large Text Mode (18–20px readable body text for senior citizens)
             </label>
-            <label className="flex items-center gap-2">
+            <label className="flex min-h-[44px] items-center gap-3 font-medium">
+              <input
+                type="checkbox"
+                checked={highContrastMode}
+                onChange={(e) => setHighContrastMode(e.target.checked)}
+                className="h-5 w-5 accent-[#087F5B]"
+              />
+              High Contrast Mode (stronger borders & maximum contrast)
+            </label>
+            <label className="flex min-h-[44px] items-center gap-3 font-medium">
+              <input
+                type="checkbox"
+                checked={hideAmounts}
+                onChange={(e) => setHideAmounts(e.target.checked)}
+                className="h-5 w-5 accent-[#087F5B]"
+              />
+              Hide financial amounts on Home by default (Privacy)
+            </label>
+            <label className="flex min-h-[44px] items-center gap-3 font-medium">
               <input
                 type="checkbox"
                 checked={notifications.budgetAlerts}
                 onChange={(e) =>
                   setNotifications((prev) => ({ ...prev, budgetAlerts: e.target.checked }))
                 }
-                className="h-4 w-4 accent-brand-600"
+                className="h-5 w-5 accent-[#087F5B]"
               />
               Budget limit alerts
             </label>
-            <label className="flex items-center gap-2">
+            <label className="flex min-h-[44px] items-center gap-3 font-medium">
               <input
                 type="checkbox"
                 checked={notifications.billReminders}
                 onChange={(e) =>
                   setNotifications((prev) => ({ ...prev, billReminders: e.target.checked }))
                 }
-                className="h-4 w-4 accent-brand-600"
+                className="h-5 w-5 accent-[#087F5B]"
               />
-              Recurring bill reminders
+              Bill & EMI reminders
             </label>
           </div>
 
           <button type="submit" className="pb-btn-primary">
-            Save Profile Settings
+            Save All Settings
           </button>
         </form>
 
+        {/* User-controlled PWA Install */}
+        <div className="pb-card p-6 space-y-3">
+          <h2 className="pb-heading-section flex items-center gap-2">
+            <Smartphone className="h-5 w-5 text-[#087F5B]" />
+            Install PaisaBachao App
+          </h2>
+          <p className="text-xs text-[var(--pb-text-secondary)]">
+            Install PaisaBachao on your home screen for quick offline expense entry and standalone mobile view.
+          </p>
+          {isInstalled ? (
+            <div className="inline-block rounded-xl bg-[#E8F8F0] px-3 py-2 text-xs font-bold text-[#065F46]">
+              App is already installed on this device.
+            </div>
+          ) : canInstall ? (
+            <button type="button" onClick={() => void promptInstall()} className="pb-btn-primary">
+              Install App Now
+            </button>
+          ) : (
+            <p className="text-xs text-[var(--pb-text-secondary)]">
+              Tip: In Chrome or Edge on mobile/desktop, tap the browser menu and select &ldquo;Add to Home Screen&rdquo; / &ldquo;Install App&rdquo;.
+            </p>
+          )}
+        </div>
+
         {/* Export & Backup Restore */}
         <div className="pb-card p-6 space-y-4">
-          <h2 className="text-lg font-bold">Personal Data Export & Backup Restore</h2>
-          <p className="text-xs text-slate-600 dark:text-slate-400">
-            Export all your data as portable JSON or restore from a PaisaBachao V1/V2 backup file.
+          <h2 className="pb-heading-section">Personal Data Export & Backup Restore</h2>
+          <p className="text-xs text-[var(--pb-text-secondary)]">
+            Export all your personal data as JSON or restore from a PaisaBachao V1/V2/V3 backup file.
           </p>
           <div className="flex flex-wrap gap-3">
             <button type="button" onClick={exportAllPersonalData} className="pb-btn-secondary">
-              <Download className="h-4 w-4" /> Export Personal Data (JSON)
+              <Download className="h-4 w-4" /> Export Data (JSON)
             </button>
             <label className="pb-btn-secondary cursor-pointer">
               <Upload className="h-4 w-4" /> Restore Backup JSON
@@ -218,7 +308,7 @@ export const SettingsPage: React.FC = () => {
                 type="file"
                 accept="application/json"
                 className="hidden"
-                onChange={(e) => handleImportFile(e.target.files?.[0])}
+                onChange={(e) => void handleImportFile(e.target.files?.[0])}
               />
             </label>
             <button
@@ -226,25 +316,25 @@ export const SettingsPage: React.FC = () => {
               onClick={() => navigate('/app/onboarding')}
               className="pb-btn-secondary"
             >
-              <RotateCcw className="h-4 w-4" /> Re-open Onboarding Wizard
+              <RotateCcw className="h-4 w-4" /> Setup Wizard
             </button>
           </div>
         </div>
 
         {/* Account Deletion */}
         <div className="pb-card border-red-200 p-6 space-y-3 dark:border-red-900">
-          <h2 className="text-lg font-bold text-red-700 dark:text-red-400">
+          <h2 className="pb-heading-section text-[#C2413B]">
             {user ? 'Delete Account Permanently' : 'Clear Local Guest Data'}
           </h2>
-          <p className="text-xs text-slate-600 dark:text-slate-400">
+          <p className="text-xs text-[var(--pb-text-secondary)]">
             {user
               ? 'Permanently deletes your Supabase account, profile, expenses, shopping lists, and privately saved bill images.'
-              : 'Clears your PaisaBachao V2 Guest session data from this browser.'}
+              : 'Clears your PaisaBachao Guest session data from this browser.'}
           </p>
           <button
             type="button"
             onClick={() => setConfirmDeleteOpen(true)}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700"
+            className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-[#C2413B] px-4 py-2 text-sm font-bold text-white hover:bg-red-700"
           >
             <Trash2 className="h-4 w-4" />
             {user ? 'Delete My Account' : 'Reset Guest Data'}

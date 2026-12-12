@@ -12,6 +12,7 @@ export interface BasketQuote {
   price: number;
   packQuantity?: number;
   packUnit?: string;
+  pricingMode?: 'pack' | 'loose';
   discountAmount?: number;
   inStock?: boolean;
   pinCode?: string;
@@ -24,9 +25,16 @@ export interface StoreFeeConfig {
   store: string;
   deliveryFee: number;
   platformFee: number;
+  handlingFee?: number;
   minOrderAmount: number;
   freeDeliveryAbove?: number | null;
   discountAmount?: number;
+  couponCode?: string | null;
+  couponMinOrder?: number | null;
+  couponPercent?: number | null;
+  couponMaxDiscount?: number | null;
+  membershipFreeDelivery?: boolean;
+  membershipNote?: string;
 }
 
 export type BasketPreference = 'max_savings' | 'fewer_deliveries';
@@ -57,6 +65,7 @@ export interface AssignedItemQuote {
   store: string;
   packQuantity: number;
   packUnit: string;
+  pricingMode: 'pack' | 'loose';
   packsRequired: number;
   packPrice: number;
   packDiscount: number;
@@ -76,7 +85,11 @@ export interface StoreBasketBreakdown {
   itemsSubtotal: number;
   deliveryFee: number;
   platformFee: number;
+  handlingFee: number;
   storeDiscount: number;
+  couponDiscount: number;
+  couponAppliedCode?: string | null;
+  membershipFreeDeliveryApplied: boolean;
   totalPayable: number;
   minOrderAmount: number;
   meetsMinOrder: boolean;
@@ -111,6 +124,14 @@ export interface StoreShortfallInfo {
   shortfall: number;
 }
 
+export interface IncompleteStoreNotice {
+  store: string;
+  coveredCount: number;
+  totalCount: number;
+  missingItemNames: string[];
+  partialSubtotal: number;
+}
+
 export type SmartBasketStatus =
   | 'ok'
   | 'empty_items'
@@ -125,8 +146,10 @@ export interface SmartBasketResult {
   unitIssues: UnitIssue[];
   outOfStockWarnings: string[];
   singleStoreBaskets: BasketSolution[];
+  incompleteSingleStores: IncompleteStoreNotice[];
   cheapestSingleStore: BasketSolution | null;
   cheapestMultiStore: BasketSolution | null;
+  bestStrictMultiStore: BasketSolution | null;
   fewerDeliveriesBasket: BasketSolution | null;
   recommendedBasket: BasketSolution | null;
   shortfallSummary: StoreShortfallInfo[];
@@ -137,6 +160,32 @@ export interface SmartBasketResult {
 }
 
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+
+export function canonicalizeStoreName(raw: string): string {
+  const cleaned = raw.trim();
+  const lower = cleaned.toLowerCase();
+  if (!lower) return 'Local shop';
+  if (lower === 'local' || lower === 'local shop' || lower === 'local kirana' || lower === 'local kirana store' || lower === 'kirana') {
+    return 'Local shop';
+  }
+  if (lower === 'swiggy' || lower === 'instamart' || lower === 'swiggy instamart') {
+    return 'Swiggy Instamart';
+  }
+  if (lower === 'dmart' || lower === 'd-mart' || lower === 'dmart ready') {
+    return 'DMart';
+  }
+  if (lower === 'bigbasket' || lower === 'big basket' || lower === 'bb now') {
+    return 'BigBasket';
+  }
+  if (lower === 'jiomart' || lower === 'jio mart') {
+    return 'JioMart';
+  }
+  if (lower === 'blinkit') return 'Blinkit';
+  if (lower === 'zepto') return 'Zepto';
+  if (lower === 'amazon' || lower === 'amazon fresh' || lower === 'amazon india') return 'Amazon';
+  if (lower === 'flipkart' || lower === 'flipkart grocery' || lower === 'flipkart minutes') return 'Flipkart';
+  return cleaned;
+}
 
 type UnitFamily = 'mass' | 'volume' | 'count' | 'container';
 
@@ -214,38 +263,83 @@ const defaultStoreConfig = (store: string): StoreFeeConfig => ({
   store,
   deliveryFee: 0,
   platformFee: 0,
+  handlingFee: 0,
   minOrderAmount: 0,
   freeDeliveryAbove: null,
   discountAmount: 0,
+  couponCode: null,
+  couponMinOrder: null,
+  couponPercent: null,
+  couponMaxDiscount: null,
+  membershipFreeDelivery: false,
 });
+
+function computeMaxPossibleStoreDiscount(maxSub: number, cfg: StoreFeeConfig): number {
+  const flat = Math.max(0, cfg.discountAmount ?? 0);
+  const couponPct = Math.max(0, cfg.couponPercent ?? 0);
+  const couponMin = cfg.couponMinOrder ?? 0;
+  let couponDisc = 0;
+  if (couponPct > 0 && maxSub >= couponMin - 1e-6) {
+    const rawCoupon = (maxSub * couponPct) / 100;
+    const cap = cfg.couponMaxDiscount ?? null;
+    couponDisc = cap !== null && cap >= 0 ? Math.min(rawCoupon, cap) : rawCoupon;
+  }
+  return round2(Math.min(maxSub, flat + couponDisc));
+}
 
 function computeStoreCost(subtotal: number, cfg: StoreFeeConfig): {
   deliveryFee: number;
   platformFee: number;
+  handlingFee: number;
   storeDiscount: number;
+  couponDiscount: number;
+  couponAppliedCode: string | null;
+  membershipFreeDeliveryApplied: boolean;
   totalPayable: number;
   minOrderAmount: number;
   meetsMinOrder: boolean;
   minOrderShortfall: number;
 } {
   const sub = round2(subtotal);
-  const storeDiscount = round2(Math.min(sub, Math.max(0, cfg.discountAmount ?? 0)));
-  const afterDiscount = round2(sub - storeDiscount);
+  const flatDiscount = round2(Math.min(sub, Math.max(0, cfg.discountAmount ?? 0)));
+
+  let couponDiscount = 0;
+  let couponAppliedCode: string | null = null;
+  const couponPct = Math.max(0, cfg.couponPercent ?? 0);
+  const couponMin = Math.max(0, cfg.couponMinOrder ?? 0);
+  if (couponPct > 0 && sub >= couponMin) {
+    const rawPctDisc = round2((sub * couponPct) / 100);
+    const cap = cfg.couponMaxDiscount ?? null;
+    const capped = cap !== null && cap >= 0 ? Math.min(rawPctDisc, cap) : rawPctDisc;
+    couponDiscount = round2(Math.min(Math.max(0, sub - flatDiscount), capped));
+    if (couponDiscount > 0) {
+      couponAppliedCode = cfg.couponCode ?? 'COUPON';
+    }
+  }
+
+  const totalStoreDiscount = round2(flatDiscount + couponDiscount);
+  const afterDiscount = round2(sub - totalStoreDiscount);
+
   const freeThreshold = cfg.freeDeliveryAbove ?? null;
+  const membershipWaiver = Boolean(cfg.membershipFreeDelivery);
+  const thresholdWaiver = freeThreshold !== null && freeThreshold >= 0 && sub >= freeThreshold;
   const deliveryFee =
-    freeThreshold !== null && freeThreshold >= 0 && sub >= freeThreshold
-      ? 0
-      : round2(Math.max(0, cfg.deliveryFee));
+    membershipWaiver || thresholdWaiver ? 0 : round2(Math.max(0, cfg.deliveryFee));
   const platformFee = round2(Math.max(0, cfg.platformFee));
+  const handlingFee = round2(Math.max(0, cfg.handlingFee ?? 0));
   const minOrderAmount = round2(Math.max(0, cfg.minOrderAmount));
   const meetsMinOrder = sub >= minOrderAmount;
   const minOrderShortfall = meetsMinOrder ? 0 : round2(minOrderAmount - sub);
-  const totalPayable = round2(afterDiscount + deliveryFee + platformFee);
+  const totalPayable = round2(afterDiscount + deliveryFee + platformFee + handlingFee);
 
   return {
     deliveryFee,
     platformFee,
-    storeDiscount,
+    handlingFee,
+    storeDiscount: flatDiscount,
+    couponDiscount,
+    couponAppliedCode,
+    membershipFreeDeliveryApplied: membershipWaiver && (cfg.deliveryFee ?? 0) > 0,
     totalPayable,
     minOrderAmount,
     meetsMinOrder,
@@ -291,8 +385,8 @@ function buildSolution(
     }
 
     itemsSubtotal = round2(itemsSubtotal + sub);
-    totalFees = round2(totalFees + cost.deliveryFee + cost.platformFee);
-    totalDiscounts = round2(totalDiscounts + cost.storeDiscount);
+    totalFees = round2(totalFees + cost.deliveryFee + cost.platformFee + cost.handlingFee);
+    totalDiscounts = round2(totalDiscounts + cost.storeDiscount + cost.couponDiscount);
     totalPayable = round2(totalPayable + cost.totalPayable);
 
     stores.push({
@@ -301,7 +395,11 @@ function buildSolution(
       itemsSubtotal: sub,
       deliveryFee: cost.deliveryFee,
       platformFee: cost.platformFee,
+      handlingFee: cost.handlingFee,
       storeDiscount: cost.storeDiscount,
+      couponDiscount: cost.couponDiscount,
+      couponAppliedCode: cost.couponAppliedCode,
+      membershipFreeDeliveryApplied: cost.membershipFreeDeliveryApplied,
       totalPayable: cost.totalPayable,
       minOrderAmount: cost.minOrderAmount,
       meetsMinOrder: cost.meetsMinOrder,
@@ -331,6 +429,7 @@ function normalizeQuoteForItem(
   qty: number,
   q: BasketQuote,
 ): { assigned?: AssignedItemQuote; issue?: UnitIssue } {
+  const canonicalStore = canonicalizeStoreName(q.store);
   const itemUnitProvided = item.unit !== undefined;
   const rawItemUnit = (item.unit ?? '').trim();
   const quoteUnitProvided = q.packUnit !== undefined;
@@ -344,7 +443,7 @@ function normalizeQuoteForItem(
         itemName: item.name,
         itemUnit: '',
         quoteId: q.id,
-        store: q.store,
+        store: canonicalStore,
         packQuantity: q.packQuantity,
         packUnit: q.packUnit,
         reason: 'missing_item_unit',
@@ -360,11 +459,11 @@ function normalizeQuoteForItem(
         itemName: item.name,
         itemUnit: rawItemUnit || 'pack',
         quoteId: q.id,
-        store: q.store,
+        store: canonicalStore,
         packQuantity: q.packQuantity,
         packUnit: q.packUnit,
         reason: 'missing_pack_unit',
-        message: `${item.name} quote at ${q.store} is missing a pack unit. Select the store pack unit (e.g. g, kg, ml, L, pack).`,
+        message: `${item.name} quote at ${canonicalStore} is missing a pack unit. Select the store pack unit (e.g. g, kg, ml, L, pack).`,
       },
     };
   }
@@ -378,45 +477,52 @@ function normalizeQuoteForItem(
           itemName: item.name,
           itemUnit: rawItemUnit || 'pack',
           quoteId: q.id,
-          store: q.store,
+          store: canonicalStore,
           packQuantity: q.packQuantity,
           packUnit: q.packUnit,
           reason: 'invalid_pack_quantity',
-          message: `${item.name} quote at ${q.store} has an invalid pack quantity.`,
+          message: `${item.name} quote at ${canonicalStore} has an invalid pack quantity.`,
         },
       };
     }
   }
 
-  // If item omitted unit completely while quote specifies a non-'pack' unit or packQuantity != 1, do not guess item's unit
-  if (!itemUnitProvided && ((quoteUnitProvided && rawQuoteUnit.toLowerCase() !== 'pack') || (packQtyProvided && Number(q.packQuantity) !== 1))) {
+  if (
+    !itemUnitProvided &&
+    ((quoteUnitProvided && rawQuoteUnit.toLowerCase() !== 'pack') ||
+      (packQtyProvided && Number(q.packQuantity) !== 1))
+  ) {
     return {
       issue: {
         itemId: item.id,
         itemName: item.name,
         itemUnit: '',
         quoteId: q.id,
-        store: q.store,
+        store: canonicalStore,
         packQuantity: q.packQuantity,
         packUnit: q.packUnit,
         reason: 'missing_item_unit',
-        message: `${item.name} is missing a unit while ${q.store} specifies ${q.packQuantity ?? 1} ${rawQuoteUnit}. Add the item unit first.`,
+        message: `${item.name} is missing a unit while ${canonicalStore} specifies ${q.packQuantity ?? 1} ${rawQuoteUnit}. Add the item unit first.`,
       },
     };
   }
 
-  // If quote gave packQuantity (e.g. 500) without packUnit, do not guess whether 500 is g/ml/pcs
-  if (packQtyProvided && !quoteUnitProvided && Number(q.packQuantity) !== 1 && rawItemUnit.toLowerCase() !== 'pack') {
+  if (
+    packQtyProvided &&
+    !quoteUnitProvided &&
+    Number(q.packQuantity) !== 1 &&
+    rawItemUnit.toLowerCase() !== 'pack'
+  ) {
     return {
       issue: {
         itemId: item.id,
         itemName: item.name,
         itemUnit: rawItemUnit,
         quoteId: q.id,
-        store: q.store,
+        store: canonicalStore,
         packQuantity: q.packQuantity,
         reason: 'missing_pack_unit',
-        message: `${item.name} quote at ${q.store} specifies pack size ${q.packQuantity} without a pack unit.`,
+        message: `${item.name} quote at ${canonicalStore} specifies pack size ${q.packQuantity} without a pack unit.`,
       },
     };
   }
@@ -430,7 +536,7 @@ function normalizeQuoteForItem(
         itemName: item.name,
         itemUnit: effectiveItemUnitStr,
         quoteId: q.id,
-        store: q.store,
+        store: canonicalStore,
         packQuantity: q.packQuantity,
         packUnit: q.packUnit,
         reason: 'incompatible_units',
@@ -448,11 +554,11 @@ function normalizeQuoteForItem(
         itemName: item.name,
         itemUnit: itemDescriptor.canonical,
         quoteId: q.id,
-        store: q.store,
+        store: canonicalStore,
         packQuantity: q.packQuantity,
         packUnit: effectiveQuoteUnitStr,
         reason: 'incompatible_units',
-        message: `${item.name} quote at ${q.store} uses unrecognized unit "${effectiveQuoteUnitStr}".`,
+        message: `${item.name} quote at ${canonicalStore} uses unrecognized unit "${effectiveQuoteUnitStr}".`,
       },
     };
   }
@@ -468,25 +574,30 @@ function normalizeQuoteForItem(
         itemName: item.name,
         itemUnit: itemDescriptor.canonical,
         quoteId: q.id,
-        store: q.store,
+        store: canonicalStore,
         packQuantity: q.packQuantity ?? 1,
         packUnit: quoteDescriptor.canonical,
         reason: 'incompatible_units',
-        message: `Unit mismatch for ${item.name} at ${q.store}: item needs "${itemDescriptor.canonical}" but store quote uses "${quoteDescriptor.canonical}".`,
+        message: `Unit mismatch for ${item.name} at ${canonicalStore}: item needs "${itemDescriptor.canonical}" but store quote uses "${quoteDescriptor.canonical}".`,
       },
     };
   }
 
+  const pricingMode: 'pack' | 'loose' = q.pricingMode === 'loose' ? 'loose' : 'pack';
   const packQty = packQtyProvided ? Number(q.packQuantity) : 1;
   const neededBase = qty * itemDescriptor.toBaseFactor;
   const packBase = packQty * quoteDescriptor.toBaseFactor;
-  const packsRequired = Math.max(1, Math.ceil((neededBase - 1e-9) / packBase));
 
   const packPrice = round2(Math.max(0, Number(q.price) || 0));
   const packDiscount = round2(Math.max(0, Number(q.discountAmount) || 0));
   const netPackPrice = round2(Math.max(0, packPrice - packDiscount));
-  const lineTotal = round2(packsRequired * netPackPrice);
 
+  const packsRequired =
+    pricingMode === 'loose'
+      ? round2(neededBase / packBase)
+      : Math.max(1, Math.ceil((neededBase - 1e-9) / packBase));
+
+  const lineTotal = round2(packsRequired * netPackPrice);
   const unitPrice = round2((packPrice * packsRequired) / qty);
   const unitDiscount = round2((packDiscount * packsRequired) / qty);
   const netUnitPrice = round2(lineTotal / qty);
@@ -497,9 +608,10 @@ function normalizeQuoteForItem(
       itemName: item.name,
       quantity: qty,
       unit: itemDescriptor.canonical,
-      store: q.store,
+      store: canonicalStore,
       packQuantity: packQty,
       packUnit: quoteDescriptor.canonical,
+      pricingMode,
       packsRequired,
       packPrice,
       packDiscount,
@@ -547,8 +659,10 @@ export function optimizeSmartBasket(params: {
       unitIssues: [],
       outOfStockWarnings: [],
       singleStoreBaskets: [],
+      incompleteSingleStores: [],
       cheapestSingleStore: null,
       cheapestMultiStore: null,
+      bestStrictMultiStore: null,
       fewerDeliveriesBasket: null,
       recommendedBasket: null,
       shortfallSummary: [],
@@ -561,7 +675,8 @@ export function optimizeSmartBasket(params: {
 
   const configMap = new Map<string, StoreFeeConfig>();
   for (const cfg of storeConfigs) {
-    configMap.set(cfg.store, cfg);
+    const canon = canonicalizeStoreName(cfg.store);
+    configMap.set(canon, { ...cfg, store: canon });
   }
 
   const outOfStockWarnings: string[] = [];
@@ -572,7 +687,9 @@ export function optimizeSmartBasket(params: {
   for (const item of items) {
     const qty = Math.max(0.01, Number(item.quantity) || 1);
     const matching = quotes.filter((q) => q.itemId === item.id);
-    const outStores = matching.filter((q) => q.inStock === false).map((q) => q.store);
+    const outStores = matching
+      .filter((q) => q.inStock === false)
+      .map((q) => canonicalizeStoreName(q.store));
 
     for (const oosStore of outStores) {
       outOfStockWarnings.push(`${item.name} is marked out of stock at ${oosStore}.`);
@@ -589,7 +706,6 @@ export function optimizeSmartBasket(params: {
       continue;
     }
 
-    // Normalize pack sizes & units, keeping cheapest valid pack option per store
     const bestPerStore = new Map<string, AssignedItemQuote>();
     let itemUnitErrors = 0;
 
@@ -601,9 +717,9 @@ export function optimizeSmartBasket(params: {
         continue;
       }
       if (normalized.assigned) {
-        const existing = bestPerStore.get(q.store);
+        const existing = bestPerStore.get(normalized.assigned.store);
         if (!existing || normalized.assigned.lineTotal < existing.lineTotal) {
-          bestPerStore.set(q.store, normalized.assigned);
+          bestPerStore.set(normalized.assigned.store, normalized.assigned);
         }
       }
     }
@@ -631,8 +747,10 @@ export function optimizeSmartBasket(params: {
       unitIssues,
       outOfStockWarnings,
       singleStoreBaskets: [],
+      incompleteSingleStores: [],
       cheapestSingleStore: null,
       cheapestMultiStore: null,
+      bestStrictMultiStore: null,
       fewerDeliveriesBasket: null,
       recommendedBasket: null,
       shortfallSummary: [],
@@ -651,12 +769,11 @@ export function optimizeSmartBasket(params: {
   }
   let candidateStores = Array.from(candidateStoreSet);
 
-  // Guard if > 12 stores appear in quotes by prioritizing stores with best coverage + lowest base cost
   if (candidateStores.length > 12) {
     const storeScore = new Map<string, number>();
     for (const s of candidateStores) {
       const cfg = configMap.get(s) ?? defaultStoreConfig(s);
-      let sumMin = cfg.deliveryFee + cfg.platformFee;
+      let sumMin = cfg.deliveryFee + cfg.platformFee + (cfg.handlingFee ?? 0);
       for (const item of items) {
         const opt = itemOptions.get(item.id)?.find((o) => o.store === s);
         sumMin += opt ? opt.lineTotal : 1e6;
@@ -672,21 +789,31 @@ export function optimizeSmartBasket(params: {
 
   const storeCfgs = candidateStores.map((s) => configMap.get(s) ?? defaultStoreConfig(s));
 
-  // 1. Single-store solutions
+  // 1. Complete Single-Store Solutions + Transparent Incomplete Store Notices
   const singleStoreBaskets: BasketSolution[] = [];
+  const incompleteSingleStores: IncompleteStoreNotice[] = [];
+
   for (const store of candidateStores) {
     const assignments: AssignedItemQuote[] = [];
-    let coversAll = true;
+    const missingNames: string[] = [];
     for (const item of items) {
       const match = itemOptions.get(item.id)?.find((o) => o.store === store);
       if (!match) {
-        coversAll = false;
-        break;
+        missingNames.push(item.name);
+      } else {
+        assignments.push(match);
       }
-      assignments.push(match);
     }
-    if (coversAll) {
+    if (missingNames.length === 0) {
       singleStoreBaskets.push(buildSolution(store, assignments, configMap));
+    } else if (assignments.length > 0) {
+      incompleteSingleStores.push({
+        store,
+        coveredCount: assignments.length,
+        totalCount: items.length,
+        missingItemNames: missingNames,
+        partialSubtotal: round2(assignments.reduce((s, a) => s + a.lineTotal, 0)),
+      });
     }
   }
 
@@ -702,7 +829,7 @@ export function optimizeSmartBasket(params: {
     ? (feasibleSingleStores[0] ?? null)
     : (singleStoreBaskets[0] ?? null);
 
-  // 2. Naive item-by-item cheapest baseline (for savings comparison)
+  // 2. Naive item-by-item cheapest baseline
   const naiveAssignments: AssignedItemQuote[] = [];
   for (const item of items) {
     const opts = itemOptions.get(item.id) ?? [];
@@ -714,12 +841,16 @@ export function optimizeSmartBasket(params: {
   // 3. Exact assignment optimization (Branch-and-Bound seeded with subset-repair solutions)
   const tracker: {
     bestFeasible: BasketSolution | null;
+    bestStrictMultiFeasible: BasketSolution | null;
+    bestStrictMultiAny: BasketSolution | null;
     bestFewerDeliveries: BasketSolution | null;
     bestOverallAny: BasketSolution | null;
     closestShortfallSol: BasketSolution | null;
     closestShortfallAmount: number;
   } = {
     bestFeasible: null,
+    bestStrictMultiFeasible: null,
+    bestStrictMultiAny: null,
     bestFewerDeliveries: null,
     bestOverallAny: null,
     closestShortfallSol: null,
@@ -736,6 +867,17 @@ export function optimizeSmartBasket(params: {
         sol.storeCount < tracker.bestOverallAny.storeCount)
     ) {
       tracker.bestOverallAny = sol;
+    }
+
+    if (sol.storeCount >= 2) {
+      if (
+        !tracker.bestStrictMultiAny ||
+        sol.totalPayable < tracker.bestStrictMultiAny.totalPayable ||
+        (sol.totalPayable === tracker.bestStrictMultiAny.totalPayable &&
+          sol.storeCount < tracker.bestStrictMultiAny.storeCount)
+      ) {
+        tracker.bestStrictMultiAny = sol;
+      }
     }
 
     const sf = totalShortfall(sol);
@@ -758,6 +900,17 @@ export function optimizeSmartBasket(params: {
       ) {
         tracker.bestFeasible = sol;
       }
+
+      if (sol.storeCount >= 2) {
+        if (
+          !tracker.bestStrictMultiFeasible ||
+          sol.totalPayable < tracker.bestStrictMultiFeasible.totalPayable ||
+          (sol.totalPayable === tracker.bestStrictMultiFeasible.totalPayable &&
+            sol.storeCount < tracker.bestStrictMultiFeasible.storeCount)
+        ) {
+          tracker.bestStrictMultiFeasible = sol;
+        }
+      }
     }
 
     if (!enforceMinOrder || sol.meetsAllMinOrders) {
@@ -772,7 +925,7 @@ export function optimizeSmartBasket(params: {
     }
   };
 
-  // Seed with subset-based min-order repair & local shift improvement
+  // Seed with subset-based min-order repair
   const numStores = candidateStores.length;
   const totalMasks = 1 << numStores;
 
@@ -796,13 +949,12 @@ export function optimizeSmartBasket(params: {
 
     recordCandidate([...chosen]);
 
-    // Repair minimum order violations by shifting items inside `allowed`
     if (enforceMinOrder) {
       const repaired = [...chosen];
       for (let iter = 0; iter < items.length * 2; iter++) {
         const subMap = new Map<string, number>();
         for (const a of repaired) {
-          subMap.set(a.store, (subMap.get(a.store) ?? 0) + a.lineTotal);
+          subMap.set(a.store, round2((subMap.get(a.store) ?? 0) + a.lineTotal));
         }
 
         const underMinStores = Array.from(subMap.entries())
@@ -822,13 +974,12 @@ export function optimizeSmartBasket(params: {
           const cur = repaired[idx];
           if (cur.store === targetStore) continue;
 
-          // Do not break another store's min order if that store currently meets min order unless unavoidable
           const curStoreSub = subMap.get(cur.store) ?? 0;
           const curStoreMin = configMap.get(cur.store)?.minOrderAmount ?? 0;
           const alt = (itemOptions.get(items[idx].id) ?? []).find((o) => o.store === targetStore);
           if (!alt) continue;
 
-          const remainingAtCur = curStoreSub - cur.lineTotal;
+          const remainingAtCur = round2(curStoreSub - cur.lineTotal);
           const breaksCurMin =
             remainingAtCur > 0 && curStoreSub >= curStoreMin && remainingAtCur < curStoreMin;
           const extraCost = alt.lineTotal - cur.lineTotal;
@@ -848,7 +999,7 @@ export function optimizeSmartBasket(params: {
     }
   }
 
-  // Exact Branch-and-Bound over flexible items to guarantee global optimality
+  // Exact Branch-and-Bound over flexible items
   const fixedAssignments: AssignedItemQuote[] = [];
   const flexList: Array<{ item: BasketInputItem; options: AssignedItemQuote[] }> = [];
 
@@ -861,7 +1012,6 @@ export function optimizeSmartBasket(params: {
     }
   }
 
-  // Branch on smallest branching factor first, tie-break by largest cost spread
   flexList.sort((a, b) => {
     if (a.options.length !== b.options.length) return a.options.length - b.options.length;
     const spreadA = a.options[a.options.length - 1].lineTotal - a.options[0].lineTotal;
@@ -912,7 +1062,6 @@ export function optimizeSmartBasket(params: {
     if (nodesVisited >= MAX_NODES) return;
     nodesVisited++;
 
-    // Sound feasibility check: any already-used store MUST still be able to reach minOrderAmount
     if (enforceMinOrder) {
       for (let s = 0; s < numStores; s++) {
         if (usedCountArr[s] > 0) {
@@ -924,25 +1073,29 @@ export function optimizeSmartBasket(params: {
       }
     }
 
-    // Sound cost lower-bound pruning (only prune if branch cannot beat BOTH bestFeasible and bestFewerDeliveries)
     const primaryBest = enforceMinOrder ? tracker.bestFeasible : tracker.bestOverallAny;
+    const multiBest = enforceMinOrder ? tracker.bestStrictMultiFeasible : tracker.bestStrictMultiAny;
+
     if (primaryBest !== null && tracker.bestFewerDeliveries !== null) {
       let lb = currentItemSum + remMinItemCost[idx];
+      let reachableStoresCount = 0;
+
       for (let s = 0; s < numStores; s++) {
         const maxPossibleSub = subArr[s] + remMaxStoreAdd[idx][s];
+        if (usedCountArr[s] > 0 || remMaxStoreAdd[idx][s] > 0) {
+          reachableStoresCount++;
+        }
         if (usedCountArr[s] > 0) {
           const cfg = storeCfgs[s];
           lb += Math.max(0, cfg.platformFee);
+          lb += Math.max(0, cfg.handlingFee ?? 0);
           const freeAt = cfg.freeDeliveryAbove ?? null;
-          if (freeAt === null || maxPossibleSub < freeAt - 1e-6) {
+          if (!cfg.membershipFreeDelivery && (freeAt === null || maxPossibleSub < freeAt - 1e-6)) {
             lb += Math.max(0, cfg.deliveryFee);
           }
-          lb -= Math.min(maxPossibleSub, Math.max(0, cfg.discountAmount ?? 0));
+          lb -= computeMaxPossibleStoreDiscount(maxPossibleSub, cfg);
         } else if (remMaxStoreAdd[idx][s] > 0) {
-          const disc = Math.max(0, storeCfgs[s].discountAmount ?? 0);
-          if (disc > 0) {
-            lb -= Math.min(maxPossibleSub, disc);
-          }
+          lb -= computeMaxPossibleStoreDiscount(maxPossibleSub, storeCfgs[s]);
         }
       }
 
@@ -951,8 +1104,11 @@ export function optimizeSmartBasket(params: {
         activeStores > tracker.bestFewerDeliveries.storeCount ||
         (activeStores === tracker.bestFewerDeliveries.storeCount &&
           lb > tracker.bestFewerDeliveries.totalPayable + 1e-6);
+      const canStillBeMulti = reachableStoresCount >= 2;
+      const cannotBeatMulti =
+        !canStillBeMulti || (multiBest !== null && lb > multiBest.totalPayable + 1e-6);
 
-      if (cannotBeatCheapest && cannotBeatFewer) {
+      if (cannotBeatCheapest && cannotBeatFewer && cannotBeatMulti) {
         return;
       }
     }
@@ -971,9 +1127,9 @@ export function optimizeSmartBasket(params: {
 
       chosenFlex[idx] = opt;
       usedCountArr[sIdx]++;
-      subArr[sIdx] = prevSub + opt.lineTotal;
+      subArr[sIdx] = round2(prevSub + opt.lineTotal);
 
-      dfs(idx + 1, currentItemSum + opt.lineTotal, activeStores + (wasUnused ? 1 : 0));
+      dfs(idx + 1, round2(currentItemSum + opt.lineTotal), activeStores + (wasUnused ? 1 : 0));
 
       subArr[sIdx] = prevSub;
       usedCountArr[sIdx]--;
@@ -982,7 +1138,6 @@ export function optimizeSmartBasket(params: {
 
   dfs(0, fixedItemSum, initialActiveStores);
 
-  // If minimum order enforcement is enabled and NO valid basket exists, NEVER recommend an invalid one
   if (enforceMinOrder && !tracker.bestFeasible) {
     const shortfallSummary: StoreShortfallInfo[] = (tracker.closestShortfallSol?.stores ?? [])
       .filter((s) => !s.meetsMinOrder)
@@ -1000,8 +1155,10 @@ export function optimizeSmartBasket(params: {
       unitIssues,
       outOfStockWarnings,
       singleStoreBaskets,
+      incompleteSingleStores,
       cheapestSingleStore: null,
       cheapestMultiStore: null,
+      bestStrictMultiStore: null,
       fewerDeliveriesBasket: null,
       recommendedBasket: null,
       shortfallSummary,
@@ -1013,15 +1170,14 @@ export function optimizeSmartBasket(params: {
   }
 
   const cheapestMultiStore = enforceMinOrder ? tracker.bestFeasible : tracker.bestOverallAny;
+  const bestStrictMultiStore = enforceMinOrder
+    ? tracker.bestStrictMultiFeasible
+    : tracker.bestStrictMultiAny;
   const fewerDeliveriesBasket =
     tracker.bestFewerDeliveries ?? cheapestSingleStore ?? cheapestMultiStore;
 
-  let recommendedBasket: BasketSolution | null = null;
-  if (preference === 'fewer_deliveries') {
-    recommendedBasket = fewerDeliveriesBasket;
-  } else {
-    recommendedBasket = cheapestMultiStore;
-  }
+  const recommendedBasket =
+    preference === 'fewer_deliveries' ? fewerDeliveriesBasket : cheapestMultiStore;
 
   const validSingleStores = enforceMinOrder ? feasibleSingleStores : singleStoreBaskets;
   const bestSinglePayable = cheapestSingleStore?.totalPayable ?? null;
@@ -1051,8 +1207,10 @@ export function optimizeSmartBasket(params: {
     unitIssues,
     outOfStockWarnings,
     singleStoreBaskets,
+    incompleteSingleStores,
     cheapestSingleStore,
     cheapestMultiStore,
+    bestStrictMultiStore,
     fewerDeliveriesBasket,
     recommendedBasket,
     shortfallSummary: [],

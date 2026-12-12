@@ -30,9 +30,9 @@ export const CategoryBreakdownChart: React.FC<{
   }
 
   return (
-    <div className="h-64 w-full">
+    <div className="h-64 w-full" role="img" aria-label="Category spending breakdown chart">
       <ResponsiveContainer width="100%" height="100%">
-        <PieChart>
+        <PieChart accessibilityLayer={false}>
           <Pie
             data={nonZero}
             dataKey="value"
@@ -43,8 +43,12 @@ export const CategoryBreakdownChart: React.FC<{
             outerRadius={88}
             paddingAngle={3}
           >
-            {nonZero.map((_, idx) => (
-              <Cell key={idx} fill={COLORS[idx % COLORS.length]} />
+            {nonZero.map((entry, idx) => (
+              <Cell
+                key={idx}
+                fill={COLORS[idx % COLORS.length]}
+                aria-label={`${entry.name}: ${formatMoney(entry.value, currency)}`}
+              />
             ))}
           </Pie>
           <Tooltip formatter={(val: number) => formatMoney(val, currency)} />
@@ -67,9 +71,9 @@ export const MonthlyComparisonChart: React.FC<{
   }
 
   return (
-    <div className="h-64 w-full">
+    <div className="h-64 w-full" role="img" aria-label="Monthly spending vs budget chart">
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+        <BarChart accessibilityLayer={false} data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
           <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.25} />
           <XAxis dataKey="month" tick={{ fontSize: 12 }} />
           <YAxis tick={{ fontSize: 12 }} />

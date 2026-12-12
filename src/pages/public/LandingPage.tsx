@@ -93,7 +93,7 @@ export const LandingPage: React.FC = () => {
   return (
     <PublicLayout>
       {/* Hero */}
-      <section className="relative overflow-hidden bg-gradient-to-b from-brand-50 via-white to-[#f4f7f5] py-16 sm:py-24 dark:from-brand-950/40 dark:via-slate-950 dark:to-slate-950">
+      <section className="relative overflow-hidden bg-gradient-to-b from-[#E8F8F0] via-[var(--pb-surface)] to-[var(--pb-bg)] py-14 sm:py-20 dark:from-emerald-950/30 dark:via-slate-950 dark:to-slate-950">
         <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 sm:px-6 lg:grid-cols-2">
           <div className="space-y-6">
             <div className="inline-flex items-center gap-2 rounded-full border border-brand-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-brand-800 shadow-sm dark:border-brand-800 dark:bg-slate-900 dark:text-brand-300">
@@ -263,10 +263,11 @@ export const LandingPage: React.FC = () => {
           <div className="mt-8 grid gap-6 md:grid-cols-2">
             <div className="space-y-4">
               <div>
-                <label className="mb-1.5 block text-sm font-semibold">
-                  Monthly household shopping & grocery spend (₹)
+                <label htmlFor="calc-monthly-spend" className="mb-1.5 block text-sm font-semibold">
+                  Monthly household shopping &amp; grocery spend (₹)
                 </label>
                 <input
+                  id="calc-monthly-spend"
                   type="number"
                   min={0}
                   step={500}
@@ -276,10 +277,11 @@ export const LandingPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-sm font-semibold">
-                  Assumed comparison & planning savings ({savingsPct}%)
+                <label htmlFor="calc-savings-pct" className="mb-1.5 block text-sm font-semibold">
+                  Assumed comparison &amp; planning savings ({savingsPct}%)
                 </label>
                 <input
+                  id="calc-savings-pct"
                   type="range"
                   min={1}
                   max={25}
@@ -290,17 +292,17 @@ export const LandingPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex flex-col justify-center rounded-2xl bg-brand-600 p-6 text-white">
-              <div className="text-xs font-semibold uppercase tracking-wider text-brand-100">
+            <div className="flex flex-col justify-center rounded-2xl bg-[#065F46] p-6 text-white">
+              <div className="text-xs font-semibold uppercase tracking-wider text-emerald-50">
                 Estimated Potential Savings (Not Guaranteed)
               </div>
-              <div className="mt-2 text-3xl font-extrabold">
+              <div className="mt-2 text-3xl font-extrabold text-white">
                 {formatMoney(monthlyEst, data.profile.currency)} / month
               </div>
-              <div className="mt-1 text-lg font-semibold text-brand-100">
+              <div className="mt-1 text-lg font-semibold text-emerald-50">
                 {formatMoney(yearlyEst, data.profile.currency)} / year
               </div>
-              <p className="mt-3 text-xs text-brand-100">
+              <p className="mt-3 text-xs text-emerald-50">
                 Actual recorded savings inside your dashboard are always calculated strictly from your recorded income, budgets, and expenses.
               </p>
             </div>
