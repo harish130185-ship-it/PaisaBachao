@@ -34,3 +34,17 @@ Run:
 npm run verify:supabase
 ```
 Expected checks: `configured: true`, `secretKeyExposedInFrontend: false`, `authReachable: true`, `restReachable: true`.
+
+## 4. Google (Gmail) OAuth & Redirect URL Configuration
+PaisaBachao passes `redirectTo: `${window.location.origin}/auth/callback`` from `src/context/AuthContext.tsx` (there is no hardcoded `localhost` in frontend auth code). If Google login redirects back to `http://localhost:3000` (or another `localhost` URL), Supabase is rejecting `redirectTo` because the active origin is not allowlisted and falling back to its default **Site URL**.
+
+Configure **Supabase Dashboard -> Authentication -> URL Configuration**:
+1. **Site URL**: Set to your live production domain (e.g. `https://<your-app>.vercel.app`, without a trailing slash) instead of `http://localhost:3000`.
+2. **Redirect URLs**: Add all allowed origins with wildcard paths so both production and local dev work:
+   - `https://<your-app>.vercel.app/**` (or specifically `/auth/callback` and `/reset-password`)
+   - `https://<your-project>-*.vercel.app/**` (optional, for Vercel preview URLs)
+   - `http://localhost:5173/**` (Vite dev server)
+   - `http://localhost:4173/**` (`npm run preview`)
+   - `http://localhost:4000/**` (`npm start`)
+3. **Google Cloud Console -> APIs & Services -> Credentials -> OAuth 2.0 Client**:
+   - Ensure **Authorized redirect URIs** contains `https://<project-ref>.supabase.co/auth/v1/callback`.
