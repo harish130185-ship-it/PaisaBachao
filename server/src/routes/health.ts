@@ -9,7 +9,7 @@ healthRouter.get('/', (_req, res) => {
   res.json({
     status: 'ok',
     service: 'paisabachao-api',
-    version: '2.0.0',
+    version: '3.0.0',
     timestamp: new Date().toISOString(),
     supabaseConfigured: isSupabaseServerConfigured(),
     supabaseKeyFormat: getSupabaseKeyFormat(env.supabasePublishableKey),

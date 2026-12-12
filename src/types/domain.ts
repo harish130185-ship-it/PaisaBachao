@@ -2,35 +2,57 @@ export type LanguageCode = 'en' | 'hi' | 'hg';
 export type CurrencyCode = 'INR' | 'USD';
 export type ThemeMode = 'light' | 'dark' | 'system';
 
+export type PaymentMethod = 'upi' | 'cash' | 'card' | 'netbanking' | 'wallet' | 'other';
+export type TransactionType = 'expense' | 'refund' | 'transfer' | 'goal_contribution';
+export type FamilyRole = 'owner' | 'admin' | 'member' | 'restricted';
+export type SyncStatus = 'synced' | 'pending' | 'failed';
+
 export type StoreName =
-  | 'Amazon'
-  | 'Flipkart'
   | 'Blinkit'
   | 'Zepto'
-  | 'BigBasket'
+  | 'Swiggy Instamart'
   | 'JioMart'
+  | 'BigBasket'
+  | 'DMart'
   | 'Local shop'
+  | 'Amazon'
+  | 'Flipkart'
   | string;
 
 export const DEFAULT_STORES: string[] = [
-  'Amazon',
-  'Flipkart',
   'Blinkit',
   'Zepto',
-  'BigBasket',
+  'Swiggy Instamart',
   'JioMart',
+  'BigBasket',
+  'DMart',
   'Local shop',
+  'Amazon',
+  'Flipkart',
 ];
 
 export const DEFAULT_CATEGORIES: string[] = [
   'Grocery',
-  'Rent',
-  'Electricity',
+  'Food',
+  'Petrol',
   'Travel',
-  'EMI',
   'Shopping',
-  'Health',
+  'Electricity',
+  'Mobile',
+  'Medicine',
+  'Education',
+  'Rent',
+  'Entertainment',
   'Other',
+];
+
+export const PAYMENT_METHODS: Array<{ id: PaymentMethod; en: string; hi: string; hg: string }> = [
+  { id: 'upi', en: 'UPI', hi: 'यूपीआई (UPI)', hg: 'UPI' },
+  { id: 'cash', en: 'Cash', hi: 'नकद (Cash)', hg: 'Cash' },
+  { id: 'card', en: 'Card', hi: 'कार्ड (Card)', hg: 'Card' },
+  { id: 'netbanking', en: 'Bank Transfer', hi: 'बैंक ट्रांसफर', hg: 'Bank Transfer' },
+  { id: 'wallet', en: 'Wallet', hi: 'वॉलेट', hg: 'Wallet' },
+  { id: 'other', en: 'Other', hi: 'अन्य', hg: 'Other' },
 ];
 
 export const GROCERY_UNITS = [
@@ -69,6 +91,8 @@ export interface NotificationPrefs {
   billReminders: boolean;
   priceDrops: boolean;
   emailDigest: boolean;
+  pushPermissionAsked?: boolean;
+  pushEnabled?: boolean;
 }
 
 export interface UserProfile {
@@ -89,6 +113,15 @@ export interface UserProfile {
   onboardingCompleted: boolean;
   onboardingSkipped: boolean;
   largeTextMode: boolean;
+  easyMode: boolean;
+  highContrastMode: boolean;
+  hideAmounts: boolean;
+  voiceGuidance: boolean;
+  timezone: string;
+  lastPaymentMethod: PaymentMethod;
+  monthlyBudgets: Record<string, number>;
+  primaryGoals: string[];
+  dismissedInsights: string[];
 }
 
 export interface ExpenseCategory {
@@ -104,6 +137,7 @@ export interface IncomeEntry {
   amount: number;
   frequency: 'monthly' | 'weekly' | 'one-time';
   receivedDate: string;
+  paymentMethod?: PaymentMethod;
   notes?: string;
 }
 
@@ -121,6 +155,20 @@ export interface ExpenseEntry {
   nextDueDate?: string | null;
   billStoragePath?: string | null;
   notes?: string;
+  paymentMethod?: PaymentMethod;
+  transactionType?: TransactionType;
+  dealSavedAmount?: number;
+  billHash?: string | null;
+  clientMutationId?: string;
+  syncStatus?: SyncStatus;
+}
+
+export interface GoalTransaction {
+  id: string;
+  type: 'contribution' | 'withdrawal';
+  amount: number;
+  date: string;
+  note?: string;
 }
 
 export interface SavingsGoal {
@@ -130,6 +178,58 @@ export interface SavingsGoal {
   savedAmount: number;
   targetDate?: string | null;
   status: 'active' | 'completed' | 'paused';
+  icon?: string;
+  transactions?: GoalTransaction[];
+}
+
+export type BillCategory =
+  | 'Electricity'
+  | 'Water'
+  | 'Gas'
+  | 'Internet'
+  | 'Mobile Recharge'
+  | 'School Fees'
+  | 'Rent'
+  | 'Loan EMI'
+  | 'Insurance'
+  | 'Credit Card'
+  | 'OTT Subscription'
+  | 'Custom Reminder';
+
+export interface BillPaymentRecord {
+  id: string;
+  paidDate: string;
+  amount: number;
+  expenseId?: string | null;
+}
+
+export interface BillReminder {
+  id: string;
+  title: string;
+  category: BillCategory;
+  amount: number;
+  dueDate: string;
+  frequency: 'one-time' | 'monthly' | 'quarterly' | 'yearly';
+  reminderDaysBefore: 7 | 3 | 1 | 0;
+  isPaid: boolean;
+  lastPaidDate?: string | null;
+  linkedExpenseId?: string | null;
+  notes?: string;
+  paymentHistory: BillPaymentRecord[];
+}
+
+export interface BillHistoryEntry {
+  id: string;
+  storeName: string;
+  billDate: string;
+  totalAmount: number;
+  gstAmount?: number;
+  discountAmount?: number;
+  billHash: string;
+  expenseId?: string | null;
+  addedToGrocery?: boolean;
+  items: Array<{ name: string; quantity: number; unit?: string; rate?: number; price: number }>;
+  createdAt: string;
 }
 
 export interface ShoppingList {
@@ -156,9 +256,16 @@ export interface StoreConfigItem {
   store: string;
   deliveryFee: number;
   platformFee: number;
+  handlingFee?: number;
   minOrderAmount: number;
   freeDeliveryAbove: number | null;
   discountAmount: number;
+  couponCode?: string | null;
+  couponMinOrder?: number | null;
+  couponPercent?: number | null;
+  couponMaxDiscount?: number | null;
+  membershipFreeDelivery?: boolean;
+  membershipNote?: string;
 }
 
 export interface PriceQuoteItem {
@@ -168,11 +275,36 @@ export interface PriceQuoteItem {
   price: number;
   packQuantity: number;
   packUnit: string;
+  pricingMode?: 'pack' | 'loose';
   discountAmount: number;
   inStock: boolean;
   pinCode?: string;
   dataSource: string;
   isVerifiedLive: boolean;
+  checkedAt: string;
+}
+
+export interface SavedBasketComparison {
+  id: string;
+  name: string;
+  createdAt: string;
+  recommendedLabel: string;
+  totalPayable: number;
+  bestSingleStoreLabel: string | null;
+  bestSingleStoreTotal: number | null;
+  estimatedSavingsVsBestSingle: number;
+  itemCount: number;
+  storesSummary: Array<{ store: string; totalPayable: number; items: string[] }>;
+}
+
+export interface ProductPriceHistoryEntry {
+  id: string;
+  itemName: string;
+  store: string;
+  price: number;
+  packQuantity: number;
+  packUnit: string;
+  dataSource: string;
   checkedAt: string;
 }
 
@@ -240,7 +372,8 @@ export interface FamilyMember {
   familyId: string;
   userId?: string | null;
   displayName: string;
-  role: 'owner' | 'member';
+  role: FamilyRole;
+  allowanceLimit?: number | null;
   joinedAt: string;
 }
 
@@ -249,7 +382,7 @@ export interface FamilyInvite {
   familyId: string;
   invitedEmail?: string | null;
   inviteCode: string;
-  role: 'member';
+  role: 'admin' | 'member' | 'restricted';
   status: 'pending' | 'accepted' | 'revoked' | 'expired';
   expiresAt: string;
 }
@@ -269,10 +402,14 @@ export interface AppDataState {
   incomes: IncomeEntry[];
   expenses: ExpenseEntry[];
   goals: SavingsGoal[];
+  billReminders: BillReminder[];
+  billHistory: BillHistoryEntry[];
   shoppingLists: ShoppingList[];
   shoppingItems: ShoppingItem[];
   storeConfigs: StoreConfigItem[];
   priceQuotes: PriceQuoteItem[];
+  savedComparisons: SavedBasketComparison[];
+  priceHistory: ProductPriceHistoryEntry[];
   wishlist: WishlistItem[];
   rechargePlans: RechargePlan[];
   offers: OfferEntry[];

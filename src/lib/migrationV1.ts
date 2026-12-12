@@ -10,7 +10,7 @@ import {
   type StoreConfigItem,
   type WishlistItem,
 } from '@/types/domain';
-import { todayIso } from './format';
+import { currentMonthPrefix, DEFAULT_TIMEZONE, todayIso } from './format';
 
 export const V1_STORAGE_KEY = 'paisabachao-v1';
 export const V1_BACKUP_KEY = 'paisabachao-v1-migrated-backup';
@@ -38,6 +38,7 @@ const uid = (): string => {
 };
 
 export function createDefaultAppState(): AppDataState {
+  const curMonth = currentMonthPrefix(DEFAULT_TIMEZONE);
   return {
     profile: {
       id: 'guest',
@@ -51,17 +52,28 @@ export function createDefaultAppState(): AppDataState {
       monthlyIncome: null,
       approxGroceryExpense: null,
       familySize: 1,
-      preferredPlatforms: ['Amazon', 'Flipkart', 'Blinkit', 'BigBasket', 'Local shop'],
+      preferredPlatforms: ['Blinkit', 'Zepto', 'JioMart', 'BigBasket', 'DMart', 'Local shop'],
       currency: 'INR',
       notifications: {
         budgetAlerts: true,
         billReminders: true,
         priceDrops: false,
         emailDigest: false,
+        pushPermissionAsked: false,
+        pushEnabled: false,
       },
       onboardingCompleted: false,
       onboardingSkipped: false,
       largeTextMode: false,
+      easyMode: false,
+      highContrastMode: false,
+      hideAmounts: false,
+      voiceGuidance: false,
+      timezone: DEFAULT_TIMEZONE,
+      lastPaymentMethod: 'upi',
+      monthlyBudgets: { [curMonth]: 25000 },
+      primaryGoals: [],
+      dismissedInsights: [],
     },
     categories: DEFAULT_CATEGORIES.map((name, idx) => ({
       id: `cat-default-${idx}`,
@@ -72,6 +84,8 @@ export function createDefaultAppState(): AppDataState {
     incomes: [],
     expenses: [],
     goals: [],
+    billReminders: [],
+    billHistory: [],
     shoppingLists: [
       {
         id: 'list-default',
@@ -86,11 +100,20 @@ export function createDefaultAppState(): AppDataState {
       store,
       deliveryFee: 0,
       platformFee: 0,
+      handlingFee: 0,
       minOrderAmount: 0,
       freeDeliveryAbove: null,
       discountAmount: 0,
+      couponCode: null,
+      couponMinOrder: null,
+      couponPercent: null,
+      couponMaxDiscount: null,
+      membershipFreeDelivery: false,
+      membershipNote: '',
     })),
     priceQuotes: [],
+    savedComparisons: [],
+    priceHistory: [],
     wishlist: [],
     rechargePlans: [],
     offers: [],
@@ -109,6 +132,7 @@ export function migrateV1ObjectToV2(raw: V1RawData): AppDataState {
   const budget = Number(raw.budget);
   if (Number.isFinite(budget) && budget >= 0) {
     base.profile.monthlyBudget = budget;
+    base.profile.monthlyBudgets[currentMonthPrefix(DEFAULT_TIMEZONE)] = budget;
   }
 
   if (Array.isArray(raw.family)) {
@@ -136,6 +160,9 @@ export function migrateV1ObjectToV2(raw: V1RawData): AppDataState {
         isRecurring: false,
         recurrenceInterval: null,
         nextDueDate: null,
+        paymentMethod: 'other',
+        transactionType: 'expense',
+        syncStatus: 'synced',
       }));
   }
 
@@ -177,6 +204,7 @@ export function migrateV1ObjectToV2(raw: V1RawData): AppDataState {
           store,
           deliveryFee: feeVal,
           platformFee: 0,
+          handlingFee: 0,
           minOrderAmount: 0,
           freeDeliveryAbove: null,
           discountAmount: 0,
@@ -201,6 +229,7 @@ export function migrateV1ObjectToV2(raw: V1RawData): AppDataState {
         price: Math.max(0, Number(obj.price) || 0),
         packQuantity: 1,
         packUnit: 'pack',
+        pricingMode: 'pack',
         discountAmount: 0,
         inStock: true,
         dataSource: 'Migrated from V1 (Manual)',
@@ -299,7 +328,6 @@ export function runSafeBrowserV1Migration(storage: Storage): AppDataState | null
   try {
     const rawText = storage.getItem(V1_STORAGE_KEY);
     if (!rawText) return null;
-    // Save immutable backup of raw V1 string before migrating
     if (!storage.getItem(V1_BACKUP_KEY)) {
       storage.setItem(V1_BACKUP_KEY, rawText);
     }

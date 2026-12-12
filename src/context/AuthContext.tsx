@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { apiFetch } from '@/lib/api';
+import { clearAuthenticatedCachesOnSignOut } from '@/lib/offlineSync';
 
 const GUEST_MODE_KEY = 'paisabachao-guest-active';
 
@@ -52,20 +53,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     let mounted = true;
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      setSession(data.session ?? null);
-      setUser(data.session?.user ?? null);
-      if (data.session?.user) {
-        setIsGuest(false);
-        try {
-          localStorage.removeItem(GUEST_MODE_KEY);
-        } catch {
-          // ignore
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!mounted) return;
+        setSession(data.session ?? null);
+        setUser(data.session?.user ?? null);
+        if (data.session?.user) {
+          setIsGuest(false);
+          try {
+            localStorage.removeItem(GUEST_MODE_KEY);
+          } catch {
+            // ignore
+          }
         }
-      }
-      setLoading(false);
-    });
+        setLoading(false);
+      })
+      .catch(() => {
+        if (mounted) setLoading(false);
+      });
 
     const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession ?? null);
@@ -199,6 +205,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOut = async () => {
     exitGuestMode();
+    clearAuthenticatedCachesOnSignOut();
     if (supabase) {
       await supabase.auth.signOut();
     }

@@ -1,5 +1,7 @@
 import type { CurrencyCode } from '@/types/domain';
 
+export const DEFAULT_TIMEZONE = 'Asia/Kolkata';
+
 export function formatMoney(amount: number, currency: CurrencyCode = 'INR'): string {
   const num = Number.isFinite(amount) ? amount : 0;
   const locale = currency === 'INR' ? 'en-IN' : 'en-US';
@@ -23,13 +25,59 @@ export function formatMoneyClean(amount: number, currency: CurrencyCode = 'INR')
   });
 }
 
-export function todayIso(): string {
-  return new Date().toLocaleDateString('en-CA');
+export function formatIndianDate(isoDate: string, timeZone = DEFAULT_TIMEZONE): string {
+  if (!isoDate) return '';
+  try {
+    const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (match) {
+      const y = Number(match[1]);
+      const m = Number(match[2]) - 1;
+      const d = Number(match[3]);
+      const dt = new Date(Date.UTC(y, m, d, 12, 0, 0));
+      return dt.toLocaleDateString('en-IN', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        timeZone,
+      });
+    }
+    const dt = new Date(isoDate);
+    if (Number.isNaN(dt.getTime())) return isoDate;
+    return dt.toLocaleDateString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone,
+    });
+  } catch {
+    return isoDate;
+  }
 }
 
-export function currentMonthPrefix(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+export function formatMonthHeading(monthPrefix: string, locale = 'en-IN'): string {
+  const [yStr, mStr] = monthPrefix.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!y || !m) return monthPrefix;
+  const dt = new Date(Date.UTC(y, m - 1, 15));
+  return dt.toLocaleDateString(locale, { month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+export function todayIso(timeZone = DEFAULT_TIMEZONE): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toLocaleDateString('en-CA');
+  }
+}
+
+export function currentMonthPrefix(timeZone = DEFAULT_TIMEZONE): string {
+  return todayIso(timeZone).slice(0, 7);
 }
 
 export function safeExternalUrl(raw?: string | null): string | null {
@@ -45,8 +93,15 @@ export function safeExternalUrl(raw?: string | null): string | null {
   return null;
 }
 
+/**
+ * Escapes CSV values safely, including neutralizing spreadsheet formula injection
+ * (=, +, -, @, tab, CR) as well as quotes/commas/newlines.
+ */
 export function csvEscape(value: unknown): string {
-  const str = String(value ?? '');
+  let str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

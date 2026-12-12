@@ -25,6 +25,13 @@ export const providerAdapters: PriceProviderAdapter[] = [
     message:
       'No open public consumer pricing API; enter verified PIN-code quotes manually.',
   }),
+  new ManualProviderAdapter('Swiggy Instamart', {
+    supportsPinCode: true,
+    requiresPartnerApproval: true,
+    officialDocsUrl: 'https://www.swiggy.com/instamart',
+    message:
+      'No open public consumer pricing API; enter verified PIN-code quotes manually.',
+  }),
   new ManualProviderAdapter('BigBasket', {
     supportsPinCode: true,
     requiresPartnerApproval: true,
@@ -38,6 +45,13 @@ export const providerAdapters: PriceProviderAdapter[] = [
     officialDocsUrl: 'https://www.jiomart.com/',
     message:
       'No open public consumer pricing API; enter verified PIN-code quotes manually.',
+  }),
+  new ManualProviderAdapter('DMart', {
+    supportsPinCode: true,
+    requiresPartnerApproval: true,
+    officialDocsUrl: 'https://www.dmart.in/',
+    message:
+      'No open public consumer pricing API; enter verified store/DMart Ready quotes manually.',
   }),
   new ManualProviderAdapter('Local shop', {
     supportsPinCode: true,

@@ -22,15 +22,32 @@ import {
   loadSupabaseState,
   saveGuestState,
 } from '@/lib/storageRepository';
+import {
+  flushExpenseOutbox,
+  readOutbox,
+  saveScopedUiPrefs,
+  saveUserScopedCache,
+} from '@/lib/offlineSync';
+import {
+  buildGuestToAccountPreview,
+  isGuestMigrationDismissedForUser,
+  loadPendingGuestDataForPreview,
+  markGuestMigrationHandledForUser,
+  type GuestMigrationPreview,
+} from '@/lib/guestMigration';
 import { t } from '@/lib/i18n';
 import type {
   AppDataState,
+  BillHistoryEntry,
+  BillReminder,
   ExpenseCategory,
   ExpenseEntry,
+  FamilyRole,
   IncomeEntry,
   OfferEntry,
   PriceQuoteItem,
   RechargePlan,
+  SavedBasketComparison,
   SavingsGoal,
   ShoppingItem,
   ShoppingList,
@@ -38,9 +55,12 @@ import type {
   UserProfile,
   WishlistItem,
 } from '@/types/domain';
-import { downloadTextFile, todayIso } from '@/lib/format';
+import { currentMonthPrefix, DEFAULT_TIMEZONE, downloadTextFile, todayIso } from '@/lib/format';
+import { addMoney, fromPaise, subtractMoney, toPaise } from '@/lib/finance';
 
 export type { MutationResult } from '@/lib/expenseSync';
+
+export type OfflineSyncState = 'synced' | 'saved_device' | 'waiting_internet' | 'sync_failed';
 
 export interface ToastAction {
   label: string;
@@ -59,7 +79,14 @@ interface DataContextValue {
   loading: boolean;
   cloudLoadError: string | null;
   retryCloudLoad: () => Promise<void>;
+  isOnline: boolean;
+  pendingSyncCount: number;
+  offlineSyncState: OfflineSyncState;
+  retryOfflineSync: () => Promise<void>;
   hasPendingV1Migration: boolean;
+  guestMigrationPreview: GuestMigrationPreview | null;
+  applyGuestToAccountMigration: () => Promise<void>;
+  dismissGuestToAccountMigration: () => void;
   toasts: ToastMessage[];
   pushToast: (text: string, type?: ToastMessage['type'], action?: ToastAction) => void;
   dismissToast: (id: string) => void;
@@ -76,7 +103,14 @@ interface DataContextValue {
   deleteExpense: (id: string) => Promise<MutationResult>;
   addGoal: (goal: Omit<SavingsGoal, 'id'>) => Promise<MutationResult>;
   updateGoalSaved: (id: string, savedAmount: number) => Promise<MutationResult>;
+  contributeToGoal: (id: string, amount: number, note?: string) => Promise<MutationResult>;
+  withdrawFromGoal: (id: string, amount: number, note?: string) => Promise<MutationResult>;
   deleteGoal: (id: string) => Promise<MutationResult>;
+  addBillReminder: (reminder: Omit<BillReminder, 'id' | 'paymentHistory'>) => Promise<MutationResult>;
+  markBillReminderPaid: (id: string, createExpense: boolean) => Promise<MutationResult>;
+  deleteBillReminder: (id: string) => Promise<MutationResult>;
+  addBillHistoryRecord: (record: Omit<BillHistoryEntry, 'id' | 'createdAt'>) => Promise<MutationResult>;
+  findDuplicateBill: (storeName: string, billDate: string, totalAmount: number) => BillHistoryEntry | null;
   createShoppingList: (
     name: string,
     isShared: boolean,
@@ -89,8 +123,10 @@ interface DataContextValue {
   updateItemLocalPrice: (id: string, localShopPrice: number | null) => Promise<MutationResult>;
   deleteShoppingItem: (id: string) => Promise<MutationResult>;
   upsertStoreConfig: (config: StoreConfigItem) => Promise<MutationResult>;
-  upsertPriceQuote: (quote: Omit<PriceQuoteItem, 'id' | 'checkedAt'>) => Promise<MutationResult>;
+  upsertPriceQuote: (quote: Omit<PriceQuoteItem, 'id' | 'checkedAt'>, itemNameForHistory?: string) => Promise<MutationResult>;
   deletePriceQuote: (id: string) => Promise<MutationResult>;
+  saveBasketComparison: (comp: Omit<SavedBasketComparison, 'id' | 'createdAt'>) => Promise<MutationResult>;
+  deleteSavedComparison: (id: string) => Promise<MutationResult>;
   addWishlistItem: (
     item: Omit<WishlistItem, 'id' | 'priceHistory' | 'lastCheckedAt'>,
   ) => Promise<MutationResult>;
@@ -104,8 +140,9 @@ interface DataContextValue {
   addLocalFamilyMember: (name: string) => void;
   createFamilyGroup: (name: string, sharedMonthlyBudget: number) => Promise<void>;
   updateFamilyBudget: (sharedMonthlyBudget: number) => Promise<void>;
-  createFamilyInvite: (invitedEmail?: string) => Promise<string>;
+  createFamilyInvite: (invitedEmail?: string, role?: 'admin' | 'member' | 'restricted') => Promise<string>;
   acceptFamilyInvite: (inviteCode: string) => Promise<void>;
+  updateFamilyMemberRole: (memberId: string, role: FamilyRole, allowanceLimit?: number | null) => Promise<void>;
   removeFamilyMember: (memberId: string) => Promise<void>;
   uploadBillImagePrivately: (file: File) => Promise<string | null>;
   exportAllPersonalData: () => Promise<void>;
@@ -119,6 +156,12 @@ const uid = (): string =>
     ? crypto.randomUUID()
     : `pb-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
+const isMissingSchemaColumnError = (errMsg: string): boolean =>
+  /column .* does not exist|could not find the .* column|PGRST204|42703/i.test(errMsg);
+
+const isMissingTableError = (errMsg: string): boolean =>
+  /relation .* does not exist|could not find the table|42P01|PGRST205/i.test(errMsg);
+
 export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, isGuest } = useAuth();
   const [data, setData] = useState<AppDataState>(() => createDefaultAppState());
@@ -128,7 +171,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState<boolean>(true);
   const [cloudLoadError, setCloudLoadError] = useState<string | null>(null);
   const [hasPendingV1Migration, setHasPendingV1Migration] = useState<boolean>(false);
+  const [guestMigrationPreview, setGuestMigrationPreview] = useState<GuestMigrationPreview | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [offlineSyncState, setOfflineSyncState] = useState<OfflineSyncState>('synced');
+
+  const scopeId = user?.id ?? 'guest';
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((tItem) => tItem.id !== id));
@@ -146,18 +197,185 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [],
   );
 
+  const persistLocalExtras = useCallback(
+    (next: AppDataState) => {
+      saveScopedUiPrefs(scopeId, {
+        largeTextMode: next.profile.largeTextMode,
+        easyMode: next.profile.easyMode,
+        highContrastMode: next.profile.highContrastMode,
+        hideAmounts: next.profile.hideAmounts,
+        voiceGuidance: next.profile.voiceGuidance,
+        lastPaymentMethod: next.profile.lastPaymentMethod,
+        monthlyBudgets: next.profile.monthlyBudgets,
+        primaryGoals: next.profile.primaryGoals,
+        dismissedInsights: next.profile.dismissedInsights,
+        billReminders: next.billReminders,
+        billHistory: next.billHistory,
+        savedComparisons: next.savedComparisons,
+        priceHistory: next.priceHistory,
+      });
+      if (user) {
+        saveUserScopedCache(user.id, next);
+      } else {
+        saveGuestState(next);
+      }
+    },
+    [scopeId, user],
+  );
+
   const commitState = useCallback(
     (updater: (prev: AppDataState) => AppDataState): AppDataState => {
       const next = updater(dataRef.current);
       dataRef.current = next;
       setData(next);
-      if (!user) {
-        saveGuestState(next);
-      }
+      persistLocalExtras(next);
       return next;
     },
-    [user],
+    [persistLocalExtras],
   );
+
+  const buildExpenseCloudAdapter = useCallback((): ExpenseCloudAdapter | null => {
+    if (!user || !supabase) return null;
+    const sb = supabase;
+    return {
+      insertExpense: async (payload) => {
+        const res = await sb.from('expenses').insert(payload).select('id').single();
+        if (res.error && isMissingSchemaColumnError(res.error.message)) {
+          // Backward-compatible V2 fallback if 0005 migration hasn't run yet
+          const fallbackRes = await sb
+            .from('expenses')
+            .insert({
+              user_id: payload.user_id,
+              family_id: payload.family_id,
+              visibility: payload.visibility,
+              description: payload.description,
+              amount: payload.amount,
+              category: payload.category,
+              member_label: payload.member_label,
+              expense_date: payload.expense_date,
+              is_recurring: payload.is_recurring,
+              recurrence_interval: payload.recurrence_interval,
+              next_due_date: payload.next_due_date,
+              bill_storage_path: payload.bill_storage_path,
+              notes: payload.notes,
+            })
+            .select('id')
+            .single();
+          return { id: fallbackRes.data?.id ?? null, error: fallbackRes.error?.message ?? null };
+        }
+        return { id: res.data?.id ?? null, error: res.error?.message ?? null };
+      },
+      updateExpense: async (id, payload) => {
+        const res = await sb.from('expenses').update(payload).eq('id', id).select('id');
+        if (res.error && isMissingSchemaColumnError(res.error.message)) {
+          const fallbackRes = await sb
+            .from('expenses')
+            .update({
+              description: payload.description,
+              amount: payload.amount,
+              category: payload.category,
+              member_label: payload.member_label,
+              expense_date: payload.expense_date,
+              visibility: payload.visibility,
+              family_id: payload.family_id,
+              is_recurring: payload.is_recurring,
+              recurrence_interval: payload.recurrence_interval,
+              next_due_date: payload.next_due_date,
+              updated_at: payload.updated_at,
+            })
+            .eq('id', id)
+            .select('id');
+          return {
+            updated: Boolean(!fallbackRes.error && fallbackRes.data && fallbackRes.data.length > 0),
+            error: fallbackRes.error?.message ?? null,
+          };
+        }
+        return {
+          updated: Boolean(!res.error && res.data && res.data.length > 0),
+          error: res.error?.message ?? null,
+        };
+      },
+      deleteExpense: async (id) => {
+        const { data: rows, error } = await sb.from('expenses').delete().eq('id', id).select('id');
+        return { deleted: Boolean(!error && rows && rows.length > 0), error: error?.message ?? null };
+      },
+    };
+  }, [user]);
+
+  const retryOfflineSync = useCallback(async () => {
+    if (!user || !supabase) {
+      setPendingSyncCount(0);
+      setOfflineSyncState('synced');
+      return;
+    }
+    const cloud = buildExpenseCloudAdapter();
+    if (!cloud) return;
+    const queue = readOutbox(user.id);
+    if (queue.length === 0) {
+      setPendingSyncCount(0);
+      setOfflineSyncState('synced');
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setPendingSyncCount(queue.length);
+      setOfflineSyncState('waiting_internet');
+      return;
+    }
+
+    const res = await flushExpenseOutbox({
+      userId: user.id,
+      cloud,
+      existingExpenses: dataRef.current.expenses,
+    });
+    setPendingSyncCount(res.remainingQueue.length);
+
+    if (res.syncedCount > 0) {
+      commitState((prev) => ({
+        ...prev,
+        expenses: prev.expenses.map((exp) => {
+          const mapping = res.idMappings.find((m) => m.tempId === exp.id);
+          if (mapping) return { ...exp, id: mapping.realId, syncStatus: 'synced' as const };
+          if (exp.syncStatus === 'pending' && res.remainingQueue.length === 0) {
+            return { ...exp, syncStatus: 'synced' as const };
+          }
+          return exp;
+        }),
+      }));
+    }
+
+    if (res.failedCount > 0) {
+      setOfflineSyncState('sync_failed');
+    } else if (res.remainingQueue.length > 0) {
+      setOfflineSyncState('waiting_internet');
+    } else {
+      setOfflineSyncState('synced');
+      if (res.syncedCount > 0) {
+        pushToast(
+          t(dataRef.current.profile.preferredLanguage, 'syncedSuccess'),
+          'success',
+        );
+      }
+    }
+  }, [buildExpenseCloudAdapter, commitState, pushToast, user]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      void retryOfflineSync();
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      if (user && readOutbox(user.id).length > 0) {
+        setOfflineSyncState('waiting_internet');
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [retryOfflineSync, user]);
 
   const hydrate = useCallback(async () => {
     setLoading(true);
@@ -171,8 +389,42 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (user && supabase) {
       try {
         const cloudState = await loadSupabaseState(user.id, user.email ?? '');
-        dataRef.current = cloudState;
-        setData(cloudState);
+        const pendingQ = readOutbox(user.id);
+        setPendingSyncCount(pendingQ.length);
+
+        // Merge any unsynced offline items into visible state without duplicating
+        const existingIds = new Set(cloudState.expenses.map((e) => e.id));
+        const pendingAdds = pendingQ
+          .filter((m) => m.kind === 'add_expense' && m.expense && !existingIds.has(m.expense.id))
+          .map((m) => m.expense!);
+
+        const mergedState: AppDataState =
+          pendingAdds.length > 0
+            ? { ...cloudState, expenses: [...pendingAdds, ...cloudState.expenses] }
+            : cloudState;
+
+        dataRef.current = mergedState;
+        setData(mergedState);
+        setOfflineSyncState(
+          pendingQ.length > 0 ? (navigator.onLine ? 'saved_device' : 'waiting_internet') : 'synced',
+        );
+
+        // Detect safe Guest-to-Account migration preview
+        if (!isGuestMigrationDismissedForUser(user.id)) {
+          const guestRaw = loadPendingGuestDataForPreview();
+          if (guestRaw) {
+            const preview = buildGuestToAccountPreview(guestRaw, mergedState);
+            setGuestMigrationPreview(preview.hasData ? preview : null);
+          } else {
+            setGuestMigrationPreview(null);
+          }
+        } else {
+          setGuestMigrationPreview(null);
+        }
+
+        if (pendingQ.length > 0 && navigator.onLine) {
+          void retryOfflineSync();
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to load account data';
         setCloudLoadError(msg);
@@ -187,9 +439,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const guestState = loadGuestState();
       dataRef.current = guestState;
       setData(guestState);
+      setGuestMigrationPreview(null);
+      setPendingSyncCount(0);
+      setOfflineSyncState('synced');
     }
     setLoading(false);
-  }, [user, isGuest, pushToast]);
+  }, [user, isGuest, pushToast, retryOfflineSync]);
 
   useEffect(() => {
     let cancelled = false;
@@ -202,6 +457,91 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cancelled = true;
     };
   }, [hydrate]);
+
+  const applyGuestToAccountMigration = async () => {
+    if (!user || !supabase || !guestMigrationPreview || !guestMigrationPreview.hasData) return;
+    try {
+      if (guestMigrationPreview.newExpenses.length > 0) {
+        const cloud = buildExpenseCloudAdapter();
+        for (const e of guestMigrationPreview.newExpenses) {
+          await cloud?.insertExpense({
+            user_id: user.id,
+            family_id: null,
+            visibility: 'private',
+            description: e.description,
+            amount: e.amount,
+            category: e.category,
+            member_label: e.memberLabel,
+            expense_date: e.date,
+            is_recurring: e.isRecurring,
+            recurrence_interval: e.recurrenceInterval ?? null,
+            next_due_date: e.nextDueDate ?? null,
+            bill_storage_path: null,
+            notes: e.notes ?? null,
+            payment_method: e.paymentMethod ?? 'other',
+            transaction_type: e.transactionType ?? 'expense',
+            deal_saved_amount: e.dealSavedAmount ?? 0,
+            client_mutation_id: `guest-mig-${e.id}`,
+          });
+        }
+      }
+
+      if (guestMigrationPreview.newIncomes.length > 0) {
+        await supabase.from('incomes').insert(
+          guestMigrationPreview.newIncomes.map((i) => ({
+            user_id: user.id,
+            source: i.source,
+            amount: i.amount,
+            frequency: i.frequency,
+            received_date: i.receivedDate,
+            notes: i.notes ?? null,
+          })),
+        );
+      }
+
+      if (guestMigrationPreview.newGoals.length > 0) {
+        await supabase.from('savings_goals').insert(
+          guestMigrationPreview.newGoals.map((g) => ({
+            user_id: user.id,
+            title: g.title,
+            target_amount: g.targetAmount,
+            saved_amount: g.savedAmount,
+            target_date: g.targetDate ?? null,
+            status: g.status,
+          })),
+        );
+      }
+
+      const defaultListId = dataRef.current.shoppingLists[0]?.id;
+      if (defaultListId && guestMigrationPreview.newShoppingItems.length > 0) {
+        await supabase.from('shopping_items').insert(
+          guestMigrationPreview.newShoppingItems.map((it) => ({
+            list_id: defaultListId,
+            user_id: user.id,
+            name: it.name,
+            quantity: it.quantity,
+            unit: it.unit,
+            preferred_brand: it.preferredBrand ?? null,
+            is_custom: true,
+          })),
+        );
+      }
+
+      markGuestMigrationHandledForUser(user.id);
+      setGuestMigrationPreview(null);
+      await hydrate();
+      pushToast('Guest data safely imported without duplicates.', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Guest migration failed', 'error');
+    }
+  };
+
+  const dismissGuestToAccountMigration = () => {
+    if (user) {
+      markGuestMigrationHandledForUser(user.id);
+    }
+    setGuestMigrationPreview(null);
+  };
 
   const runCloudOp = useCallback(
     async (params: {
@@ -369,36 +709,74 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setHasPendingV1Migration(false);
   };
 
-  const updateProfile = async (patch: Partial<UserProfile>): Promise<MutationResult> =>
-    runCloudOp({
-      optimistic: (prev) => ({ ...prev, profile: { ...prev.profile, ...patch } }),
+  const updateProfile = async (patch: Partial<UserProfile>): Promise<MutationResult> => {
+    const curMonth = currentMonthPrefix(patch.timezone || dataRef.current.profile.timezone || DEFAULT_TIMEZONE);
+    const mergedBudgets =
+      patch.monthlyBudget !== undefined
+        ? {
+            ...dataRef.current.profile.monthlyBudgets,
+            ...(patch.monthlyBudgets ?? {}),
+            [curMonth]: patch.monthlyBudget,
+          }
+        : (patch.monthlyBudgets ?? dataRef.current.profile.monthlyBudgets);
+
+    const enrichedPatch: Partial<UserProfile> = {
+      ...patch,
+      monthlyBudgets: mergedBudgets,
+    };
+
+    return runCloudOp({
+      optimistic: (prev) => ({ ...prev, profile: { ...prev.profile, ...enrichedPatch } }),
       rollback: (prev, snap) => ({ ...prev, profile: snap.profile }),
       cloudWork: async (next) => {
-        const nextProfile = next.profile;
-        const { error } = await supabase!
-          .from('profiles')
-          .update({
-            name: nextProfile.name,
-            avatar_url: nextProfile.avatarUrl,
-            preferred_language: nextProfile.preferredLanguage,
-            city: nextProfile.city || null,
-            pin_code: nextProfile.pinCode || null,
-            monthly_budget: nextProfile.monthlyBudget,
-            monthly_income: nextProfile.monthlyIncome,
-            approx_grocery_expense: nextProfile.approxGroceryExpense,
-            family_size: nextProfile.familySize,
-            preferred_platforms: nextProfile.preferredPlatforms,
-            currency: nextProfile.currency,
-            notifications: nextProfile.notifications,
-            onboarding_completed: nextProfile.onboardingCompleted,
-            onboarding_skipped: nextProfile.onboardingSkipped,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', user!.id);
-        if (error) throw new Error(error.message);
+        const np = next.profile;
+        const basePayload = {
+          name: np.name,
+          avatar_url: np.avatarUrl,
+          preferred_language: np.preferredLanguage,
+          city: np.city || null,
+          pin_code: np.pinCode || null,
+          monthly_budget: np.monthlyBudget,
+          monthly_income: np.monthlyIncome,
+          approx_grocery_expense: np.approxGroceryExpense,
+          family_size: np.familySize,
+          preferred_platforms: np.preferredPlatforms,
+          currency: np.currency,
+          notifications: np.notifications,
+          onboarding_completed: np.onboardingCompleted,
+          onboarding_skipped: np.onboardingSkipped,
+          updated_at: new Date().toISOString(),
+        };
+
+        const fullPayload = {
+          ...basePayload,
+          timezone: np.timezone,
+          large_text_mode: np.largeTextMode,
+          easy_mode: np.easyMode,
+          high_contrast_mode: np.highContrastMode,
+          hide_amounts: np.hideAmounts,
+          last_payment_method: np.lastPaymentMethod,
+          monthly_budgets: np.monthlyBudgets,
+          primary_goals: np.primaryGoals,
+          dismissed_insights: np.dismissedInsights,
+        };
+
+        const { error } = await supabase!.from('profiles').update(fullPayload).eq('id', user!.id);
+        if (error) {
+          if (isMissingSchemaColumnError(error.message)) {
+            const { error: fallbackErr } = await supabase!
+              .from('profiles')
+              .update(basePayload)
+              .eq('id', user!.id);
+            if (fallbackErr) throw new Error(fallbackErr.message);
+            return;
+          }
+          throw new Error(error.message);
+        }
       },
       retryFn: () => updateProfile(patch),
     });
+  };
 
   const addCategory = async (name: string, monthlyLimit: number | null): Promise<MutationResult> => {
     const clean = name.trim();
@@ -520,37 +898,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       retryFn: () => deleteIncome(id),
     });
 
-  const buildExpenseCloudAdapter = useCallback((): ExpenseCloudAdapter | null => {
-    if (!user || !supabase) return null;
-    const sb = supabase;
-    return {
-      insertExpense: async (payload) => {
-        const { data: row, error } = await sb
-          .from('expenses')
-          .insert(payload)
-          .select('id')
-          .single();
-        return { id: row?.id ?? null, error: error?.message ?? null };
-      },
-      updateExpense: async (id, payload) => {
-        const { data: rows, error } = await sb
-          .from('expenses')
-          .update(payload)
-          .eq('id', id)
-          .select('id');
-        return { updated: Boolean(!error && rows && rows.length > 0), error: error?.message ?? null };
-      },
-      deleteExpense: async (id) => {
-        const { data: rows, error } = await sb
-          .from('expenses')
-          .delete()
-          .eq('id', id)
-          .select('id');
-        return { deleted: Boolean(!error && rows && rows.length > 0), error: error?.message ?? null };
-      },
-    };
-  }, [user]);
-
   const applyExpensesState = useCallback(
     (updater: (prev: ExpenseEntry[]) => ExpenseEntry[]) => {
       const next = {
@@ -559,8 +906,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
       dataRef.current = next;
       setData(next);
+      if (user) {
+        saveUserScopedCache(user.id, next);
+      }
     },
-    [],
+    [user],
   );
 
   const persistGuestExpenses = useCallback(
@@ -573,7 +923,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const addExpense = async (expense: Omit<ExpenseEntry, 'id'>): Promise<MutationResult> => {
-    const entry: ExpenseEntry = { ...expense, id: uid() };
+    const entry: ExpenseEntry = {
+      ...expense,
+      id: `offline-${uid()}`,
+      clientMutationId: expense.clientMutationId || uid(),
+      paymentMethod: expense.paymentMethod ?? dataRef.current.profile.lastPaymentMethod ?? 'upi',
+      transactionType: expense.transactionType ?? 'expense',
+    };
+
+    if (entry.paymentMethod && entry.paymentMethod !== dataRef.current.profile.lastPaymentMethod) {
+      commitState((prev) => ({
+        ...prev,
+        profile: { ...prev.profile, lastPaymentMethod: entry.paymentMethod! },
+      }));
+    }
+
     const result = await syncAddExpense({
       entry,
       userId: user?.id ?? null,
@@ -581,6 +945,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cloud: buildExpenseCloudAdapter(),
       applyState: applyExpensesState,
       persistGuest: persistGuestExpenses,
+      onOfflineQueued: (q) => {
+        setPendingSyncCount(q.length);
+        setOfflineSyncState(navigator.onLine ? 'saved_device' : 'waiting_internet');
+      },
     });
 
     if (!result.ok) {
@@ -608,6 +976,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cloud: buildExpenseCloudAdapter(),
       applyState: applyExpensesState,
       persistGuest: persistGuestExpenses,
+      onOfflineQueued: (q) => {
+        setPendingSyncCount(q.length);
+        setOfflineSyncState(navigator.onLine ? 'saved_device' : 'waiting_internet');
+      },
     });
 
     if (!result.ok) {
@@ -630,6 +1002,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cloud: buildExpenseCloudAdapter(),
       applyState: applyExpensesState,
       persistGuest: persistGuestExpenses,
+      onOfflineQueued: (q) => {
+        setPendingSyncCount(q.length);
+        setOfflineSyncState(navigator.onLine ? 'saved_device' : 'waiting_internet');
+      },
     });
 
     if (!result.ok) {
@@ -645,27 +1021,35 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const addGoal = async (goal: Omit<SavingsGoal, 'id'>): Promise<MutationResult> => {
-    const entry: SavingsGoal = { ...goal, id: uid() };
+    const entry: SavingsGoal = {
+      ...goal,
+      id: uid(),
+      transactions: goal.transactions ?? (goal.savedAmount > 0 ? [{ id: uid(), type: 'contribution', amount: goal.savedAmount, date: todayIso(), note: 'Initial deposit' }] : []),
+    };
     return runCloudOp({
       optimistic: (prev) => ({ ...prev, goals: [entry, ...prev.goals] }),
       rollback: (prev) => ({ ...prev, goals: prev.goals.filter((g) => g.id !== entry.id) }),
       cloudWork: async () => {
-        const { data: row, error } = await supabase!
+        const base = {
+          user_id: user!.id,
+          title: entry.title,
+          target_amount: entry.targetAmount,
+          saved_amount: entry.savedAmount,
+          target_date: entry.targetDate ?? null,
+          status: entry.status,
+        };
+        let res = await supabase!
           .from('savings_goals')
-          .insert({
-            user_id: user!.id,
-            title: entry.title,
-            target_amount: entry.targetAmount,
-            saved_amount: entry.savedAmount,
-            target_date: entry.targetDate ?? null,
-            status: entry.status,
-          })
+          .insert({ ...base, icon: entry.icon ?? 'piggy-bank', transactions: entry.transactions })
           .select()
           .single();
-        if (error || !row) throw new Error(error?.message || 'Failed to add savings goal');
+        if (res.error && isMissingSchemaColumnError(res.error.message)) {
+          res = await supabase!.from('savings_goals').insert(base).select().single();
+        }
+        if (res.error || !res.data) throw new Error(res.error?.message || 'Failed to add savings goal');
         commitState((prev) => ({
           ...prev,
-          goals: prev.goals.map((g) => (g.id === entry.id ? { ...g, id: row.id } : g)),
+          goals: prev.goals.map((g) => (g.id === entry.id ? { ...g, id: res.data.id } : g)),
         }));
       },
       retryFn: () => addGoal(goal),
@@ -700,6 +1084,99 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       retryFn: () => updateGoalSaved(id, savedAmount),
     });
 
+  const contributeToGoal = async (id: string, amount: number, note?: string): Promise<MutationResult> => {
+    const cleanAmt = fromPaise(Math.max(0, toPaise(amount)));
+    if (cleanAmt <= 0) return { ok: false, error: 'Contribution must be greater than 0.' };
+    const tx = { id: uid(), type: 'contribution' as const, amount: cleanAmt, date: todayIso(), note };
+
+    return runCloudOp({
+      optimistic: (prev) => ({
+        ...prev,
+        goals: prev.goals.map((g) => {
+          if (g.id !== id) return g;
+          const nextSaved = addMoney(g.savedAmount, cleanAmt);
+          return {
+            ...g,
+            savedAmount: nextSaved,
+            status: nextSaved >= g.targetAmount ? ('completed' as const) : ('active' as const),
+            transactions: [tx, ...(g.transactions ?? [])],
+          };
+        }),
+      }),
+      rollback: (prev, snap) => ({ ...prev, goals: snap.goals }),
+      cloudWork: async (next) => {
+        const target = next.goals.find((g) => g.id === id);
+        if (!target) return;
+        let res = await supabase!
+          .from('savings_goals')
+          .update({
+            saved_amount: target.savedAmount,
+            status: target.status,
+            transactions: target.transactions ?? [],
+          })
+          .eq('id', id)
+          .select('id');
+        if (res.error && isMissingSchemaColumnError(res.error.message)) {
+          res = await supabase!
+            .from('savings_goals')
+            .update({ saved_amount: target.savedAmount, status: target.status })
+            .eq('id', id)
+            .select('id');
+        }
+        if (res.error || !res.data?.length) throw new Error(res.error?.message || 'Failed to update goal');
+      },
+      retryFn: () => contributeToGoal(id, amount, note),
+    });
+  };
+
+  const withdrawFromGoal = async (id: string, amount: number, note?: string): Promise<MutationResult> => {
+    const cleanAmt = fromPaise(Math.max(0, toPaise(amount)));
+    if (cleanAmt <= 0) return { ok: false, error: 'Withdrawal must be greater than 0.' };
+    const existing = dataRef.current.goals.find((g) => g.id === id);
+    if (!existing) return { ok: false, error: 'Goal not found.' };
+    const actualWithdraw = Math.min(existing.savedAmount, cleanAmt);
+    const tx = { id: uid(), type: 'withdrawal' as const, amount: actualWithdraw, date: todayIso(), note };
+
+    return runCloudOp({
+      optimistic: (prev) => ({
+        ...prev,
+        goals: prev.goals.map((g) => {
+          if (g.id !== id) return g;
+          const nextSaved = Math.max(0, subtractMoney(g.savedAmount, actualWithdraw));
+          return {
+            ...g,
+            savedAmount: nextSaved,
+            status: nextSaved >= g.targetAmount ? ('completed' as const) : ('active' as const),
+            transactions: [tx, ...(g.transactions ?? [])],
+          };
+        }),
+      }),
+      rollback: (prev, snap) => ({ ...prev, goals: snap.goals }),
+      cloudWork: async (next) => {
+        const target = next.goals.find((g) => g.id === id);
+        if (!target) return;
+        let res = await supabase!
+          .from('savings_goals')
+          .update({
+            saved_amount: target.savedAmount,
+            status: target.status,
+            transactions: target.transactions ?? [],
+          })
+          .eq('id', id)
+          .select('id');
+        if (res.error && isMissingSchemaColumnError(res.error.message)) {
+          res = await supabase!
+            .from('savings_goals')
+            .update({ saved_amount: target.savedAmount, status: target.status })
+            .eq('id', id)
+            .select('id');
+        }
+        if (res.error || !res.data?.length) throw new Error(res.error?.message || 'Failed to withdraw');
+      },
+      retryFn: () => withdrawFromGoal(id, amount, note),
+    });
+  };
+
   const deleteGoal = async (id: string): Promise<MutationResult> =>
     runCloudOp({
       optimistic: (prev) => ({ ...prev, goals: prev.goals.filter((g) => g.id !== id) }),
@@ -714,6 +1191,222 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
       retryFn: () => deleteGoal(id),
     });
+
+  // Bills, EMI & Subscription Reminders
+  const addBillReminder = async (
+    reminder: Omit<BillReminder, 'id' | 'paymentHistory'>,
+  ): Promise<MutationResult> => {
+    const entry: BillReminder = { ...reminder, id: uid(), paymentHistory: [] };
+    return runCloudOp({
+      optimistic: (prev) => ({ ...prev, billReminders: [entry, ...prev.billReminders] }),
+      rollback: (prev) => ({
+        ...prev,
+        billReminders: prev.billReminders.filter((b) => b.id !== entry.id),
+      }),
+      cloudWork: async () => {
+        const { data: row, error } = await supabase!
+          .from('bill_reminders')
+          .insert({
+            user_id: user!.id,
+            title: entry.title,
+            category: entry.category,
+            amount: entry.amount,
+            due_date: entry.dueDate,
+            frequency: entry.frequency,
+            reminder_days_before: entry.reminderDaysBefore,
+            is_paid: entry.isPaid,
+            notes: entry.notes ?? null,
+            payment_history: [],
+          })
+          .select()
+          .single();
+        if (error) {
+          if (isMissingTableError(error.message)) return; // Local fallback persisted already
+          throw new Error(error.message);
+        }
+        if (row) {
+          commitState((prev) => ({
+            ...prev,
+            billReminders: prev.billReminders.map((b) =>
+              b.id === entry.id ? { ...b, id: row.id } : b,
+            ),
+          }));
+        }
+      },
+      retryFn: () => addBillReminder(reminder),
+    });
+  };
+
+  const markBillReminderPaid = async (
+    id: string,
+    createExpense: boolean,
+  ): Promise<MutationResult> => {
+    const target = dataRef.current.billReminders.find((b) => b.id === id);
+    if (!target) return { ok: false, error: 'Reminder not found' };
+
+    const today = todayIso(dataRef.current.profile.timezone);
+    let expenseId: string | null = target.linkedExpenseId ?? null;
+
+    // Prevent duplicate expense creation if already created for current cycle
+    const alreadyCreatedToday =
+      Boolean(target.linkedExpenseId) &&
+      target.lastPaidDate === today &&
+      dataRef.current.expenses.some((e) => e.id === target.linkedExpenseId);
+
+    if (createExpense && !alreadyCreatedToday) {
+      const mappedCat =
+        target.category === 'Electricity' || target.category === 'Rent'
+          ? target.category
+          : target.category === 'Mobile Recharge'
+            ? 'Mobile'
+            : target.category === 'School Fees'
+              ? 'Education'
+              : 'Other';
+      const expRes = await addExpense({
+        description: `${target.title} (${target.category})`,
+        amount: target.amount,
+        category: mappedCat,
+        memberLabel: dataRef.current.localFamilyLabels[0] || 'Me',
+        date: today,
+        visibility: 'private',
+        isRecurring: false,
+        paymentMethod: dataRef.current.profile.lastPaymentMethod ?? 'upi',
+        transactionType: 'expense',
+        notes: `Bill paid from reminder #${target.id}`,
+      });
+      if (expRes.createdId) {
+        expenseId = expRes.createdId;
+      }
+    }
+
+    const paymentRec = { id: uid(), paidDate: today, amount: target.amount, expenseId };
+    const nextHistory = [paymentRec, ...target.paymentHistory];
+
+    // Advance next due date for recurring bills if desired, or keep marked paid
+    let nextDueDate = target.dueDate;
+    let nextPaidState = true;
+    if (target.frequency !== 'one-time') {
+      const dt = new Date(`${target.dueDate}T12:00:00Z`);
+      if (!Number.isNaN(dt.getTime())) {
+        if (target.frequency === 'monthly') dt.setUTCMonth(dt.getUTCMonth() + 1);
+        if (target.frequency === 'quarterly') dt.setUTCMonth(dt.getUTCMonth() + 3);
+        if (target.frequency === 'yearly') dt.setUTCFullYear(dt.getUTCFullYear() + 1);
+        nextDueDate = dt.toISOString().slice(0, 10);
+        nextPaidState = false; // Next cycle is upcoming, payment history records current payment!
+      }
+    }
+
+    return runCloudOp({
+      optimistic: (prev) => ({
+        ...prev,
+        billReminders: prev.billReminders.map((b) =>
+          b.id === id
+            ? {
+                ...b,
+                isPaid: nextPaidState,
+                dueDate: nextDueDate,
+                lastPaidDate: today,
+                linkedExpenseId: expenseId,
+                paymentHistory: nextHistory,
+              }
+            : b,
+        ),
+      }),
+      rollback: (prev, snap) => ({ ...prev, billReminders: snap.billReminders }),
+      cloudWork: async () => {
+        const { error } = await supabase!
+          .from('bill_reminders')
+          .update({
+            is_paid: nextPaidState,
+            due_date: nextDueDate,
+            last_paid_date: today,
+            linked_expense_id: expenseId,
+            payment_history: nextHistory,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', id);
+        if (error && !isMissingTableError(error.message)) {
+          throw new Error(error.message);
+        }
+      },
+      retryFn: () => markBillReminderPaid(id, false),
+    });
+  };
+
+  const deleteBillReminder = async (id: string): Promise<MutationResult> =>
+    runCloudOp({
+      optimistic: (prev) => ({
+        ...prev,
+        billReminders: prev.billReminders.filter((b) => b.id !== id),
+      }),
+      rollback: (prev, snap) => ({ ...prev, billReminders: snap.billReminders }),
+      cloudWork: async () => {
+        const { error } = await supabase!.from('bill_reminders').delete().eq('id', id);
+        if (error && !isMissingTableError(error.message)) {
+          throw new Error(error.message);
+        }
+      },
+      retryFn: () => deleteBillReminder(id),
+    });
+
+  // Bill History & Duplicate Detection
+  const findDuplicateBill = useCallback(
+    (storeName: string, billDate: string, totalAmount: number): BillHistoryEntry | null => {
+      const cleanStore = storeName.trim().toLowerCase();
+      const targetPaise = toPaise(totalAmount);
+      return (
+        dataRef.current.billHistory.find(
+          (b) =>
+            b.storeName.trim().toLowerCase() === cleanStore &&
+            b.billDate === billDate &&
+            toPaise(b.totalAmount) === targetPaise,
+        ) ?? null
+      );
+    },
+    [],
+  );
+
+  const addBillHistoryRecord = async (
+    record: Omit<BillHistoryEntry, 'id' | 'createdAt'>,
+  ): Promise<MutationResult> => {
+    const entry: BillHistoryEntry = {
+      ...record,
+      id: uid(),
+      createdAt: new Date().toISOString(),
+    };
+    return runCloudOp({
+      optimistic: (prev) => ({ ...prev, billHistory: [entry, ...prev.billHistory] }),
+      rollback: (prev) => ({
+        ...prev,
+        billHistory: prev.billHistory.filter((b) => b.id !== entry.id),
+      }),
+      cloudWork: async () => {
+        const base = {
+          user_id: user!.id,
+          expense_id: entry.expenseId ?? null,
+          store_name: entry.storeName,
+          bill_date: entry.billDate,
+          total_amount: entry.totalAmount,
+          extracted_items: entry.items,
+        };
+        let res = await supabase!
+          .from('bill_records')
+          .insert({
+            ...base,
+            gst_amount: entry.gstAmount ?? 0,
+            discount_amount: entry.discountAmount ?? 0,
+            bill_hash: entry.billHash,
+          })
+          .select()
+          .single();
+        if (res.error && isMissingSchemaColumnError(res.error.message)) {
+          res = await supabase!.from('bill_records').insert(base).select().single();
+        }
+        if (res.error) throw new Error(res.error.message);
+      },
+      retryFn: () => addBillHistoryRecord(record),
+    });
+  };
 
   const createShoppingList = async (
     name: string,
@@ -952,40 +1645,85 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
       rollback: (prev, snap) => ({ ...prev, storeConfigs: snap.storeConfigs }),
       cloudWork: async () => {
-        const { error } = await supabase!.from('store_configs').upsert(
-          {
-            user_id: user!.id,
-            store_name: config.store,
-            delivery_fee: config.deliveryFee,
-            platform_fee: config.platformFee,
-            min_order_amount: config.minOrderAmount,
-            free_delivery_above: config.freeDeliveryAbove,
-            discount_amount: config.discountAmount,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'user_id,store_name' },
-        );
-        if (error) throw new Error(error.message);
+        const base = {
+          user_id: user!.id,
+          store_name: config.store,
+          delivery_fee: config.deliveryFee,
+          platform_fee: config.platformFee,
+          min_order_amount: config.minOrderAmount,
+          free_delivery_above: config.freeDeliveryAbove,
+          discount_amount: config.discountAmount,
+          updated_at: new Date().toISOString(),
+        };
+        const full = {
+          ...base,
+          handling_fee: config.handlingFee ?? 0,
+          coupon_code: config.couponCode ?? null,
+          coupon_min_order: config.couponMinOrder ?? null,
+          coupon_percent: config.couponPercent ?? null,
+          coupon_max_discount: config.couponMaxDiscount ?? null,
+          membership_free_delivery: Boolean(config.membershipFreeDelivery),
+          membership_note: config.membershipNote ?? null,
+        };
+        const { error } = await supabase!
+          .from('store_configs')
+          .upsert(full, { onConflict: 'user_id,store_name' });
+        if (error) {
+          if (isMissingSchemaColumnError(error.message)) {
+            const { error: fbErr } = await supabase!
+              .from('store_configs')
+              .upsert(base, { onConflict: 'user_id,store_name' });
+            if (fbErr) throw new Error(fbErr.message);
+            return;
+          }
+          throw new Error(error.message);
+        }
       },
       retryFn: () => upsertStoreConfig(config),
     });
 
   const upsertPriceQuote = async (
     quote: Omit<PriceQuoteItem, 'id' | 'checkedAt'>,
+    itemNameForHistory?: string,
   ): Promise<MutationResult> => {
+    const nowIso = new Date().toISOString();
     const entry: PriceQuoteItem = {
       ...quote,
       id: uid(),
-      checkedAt: new Date().toISOString(),
+      checkedAt: nowIso,
     };
+    const itemName =
+      itemNameForHistory ||
+      dataRef.current.shoppingItems.find((it) => it.id === quote.itemId)?.name ||
+      'Grocery Item';
+
+    const histEntry = {
+      id: uid(),
+      itemName,
+      store: quote.store,
+      price: quote.price,
+      packQuantity: quote.packQuantity,
+      packUnit: quote.packUnit,
+      dataSource: quote.dataSource,
+      checkedAt: nowIso,
+    };
+
     return runCloudOp({
       optimistic: (prev) => {
         const filtered = prev.priceQuotes.filter(
           (q) => !(q.itemId === quote.itemId && q.store === quote.store),
         );
-        return { ...prev, priceQuotes: [entry, ...filtered] };
+        return {
+          ...prev,
+          priceQuotes: [entry, ...filtered],
+          priceHistory: [histEntry, ...prev.priceHistory].slice(0, 120),
+        };
       },
-      rollback: (prev, snap) => ({ ...prev, priceQuotes: snap.priceQuotes }),
+      rollback: (prev, snap) => ({
+        ...prev,
+        priceQuotes: snap.priceQuotes,
+        priceHistory: snap.priceHistory,
+      }),
       cloudWork: async () => {
         const { error: delErr } = await supabase!
           .from('price_quotes')
@@ -995,32 +1733,36 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           .eq('store_name', quote.store);
         if (delErr) throw new Error(delErr.message);
 
-        const { data: row, error } = await supabase!
+        const base = {
+          user_id: user!.id,
+          item_id: entry.itemId,
+          store_name: entry.store,
+          price: entry.price,
+          pack_quantity: entry.packQuantity,
+          pack_unit: entry.packUnit,
+          discount_amount: entry.discountAmount,
+          in_stock: entry.inStock,
+          pin_code: entry.pinCode ?? null,
+          data_source: entry.dataSource,
+          is_verified_live: entry.isVerifiedLive,
+        };
+        let res = await supabase!
           .from('price_quotes')
-          .insert({
-            user_id: user!.id,
-            item_id: entry.itemId,
-            store_name: entry.store,
-            price: entry.price,
-            pack_quantity: entry.packQuantity,
-            pack_unit: entry.packUnit,
-            discount_amount: entry.discountAmount,
-            in_stock: entry.inStock,
-            pin_code: entry.pinCode ?? null,
-            data_source: entry.dataSource,
-            is_verified_live: entry.isVerifiedLive,
-          })
+          .insert({ ...base, pricing_mode: entry.pricingMode ?? 'pack' })
           .select()
           .single();
-        if (error || !row) throw new Error(error?.message || 'Failed to save quote');
+        if (res.error && isMissingSchemaColumnError(res.error.message)) {
+          res = await supabase!.from('price_quotes').insert(base).select().single();
+        }
+        if (res.error || !res.data) throw new Error(res.error?.message || 'Failed to save quote');
         commitState((prev) => ({
           ...prev,
           priceQuotes: prev.priceQuotes.map((q) =>
-            q.id === entry.id ? { ...q, id: row.id } : q,
+            q.id === entry.id ? { ...q, id: res.data.id } : q,
           ),
         }));
       },
-      retryFn: () => upsertPriceQuote(quote),
+      retryFn: () => upsertPriceQuote(quote, itemNameForHistory),
     });
   };
 
@@ -1040,6 +1782,59 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (error || !rows?.length) throw new Error(error?.message || 'Failed to delete quote');
       },
       retryFn: () => deletePriceQuote(id),
+    });
+
+  const saveBasketComparison = async (
+    comp: Omit<SavedBasketComparison, 'id' | 'createdAt'>,
+  ): Promise<MutationResult> => {
+    const entry: SavedBasketComparison = {
+      ...comp,
+      id: uid(),
+      createdAt: new Date().toISOString(),
+    };
+    return runCloudOp({
+      optimistic: (prev) => ({
+        ...prev,
+        savedComparisons: [entry, ...prev.savedComparisons],
+      }),
+      rollback: (prev) => ({
+        ...prev,
+        savedComparisons: prev.savedComparisons.filter((c) => c.id !== entry.id),
+      }),
+      cloudWork: async () => {
+        const { error } = await supabase!.from('saved_basket_comparisons').insert({
+          user_id: user!.id,
+          name: entry.name,
+          recommended_label: entry.recommendedLabel,
+          total_payable: entry.totalPayable,
+          best_single_store_label: entry.bestSingleStoreLabel,
+          best_single_store_total: entry.bestSingleStoreTotal,
+          estimated_savings_vs_best_single: entry.estimatedSavingsVsBestSingle,
+          item_count: entry.itemCount,
+          stores_summary: entry.storesSummary,
+        });
+        if (error && !isMissingTableError(error.message)) {
+          throw new Error(error.message);
+        }
+      },
+      retryFn: () => saveBasketComparison(comp),
+    });
+  };
+
+  const deleteSavedComparison = async (id: string): Promise<MutationResult> =>
+    runCloudOp({
+      optimistic: (prev) => ({
+        ...prev,
+        savedComparisons: prev.savedComparisons.filter((c) => c.id !== id),
+      }),
+      rollback: (prev, snap) => ({ ...prev, savedComparisons: snap.savedComparisons }),
+      cloudWork: async () => {
+        const { error } = await supabase!.from('saved_basket_comparisons').delete().eq('id', id);
+        if (error && !isMissingTableError(error.message)) {
+          throw new Error(error.message);
+        }
+      },
+      retryFn: () => deleteSavedComparison(id),
     });
 
   const addWishlistItem = async (
@@ -1321,7 +2116,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const createFamilyInvite = async (invitedEmail?: string): Promise<string> => {
+  const createFamilyInvite = async (
+    invitedEmail?: string,
+    role: 'admin' | 'member' | 'restricted' = 'member',
+  ): Promise<string> => {
     if (!user || !supabase || !dataRef.current.familyGroup) {
       throw new Error('Create a family group while signed in first.');
     }
@@ -1330,6 +2128,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       family_id: dataRef.current.familyGroup.id,
       invited_email: invitedEmail?.trim() || null,
       invite_code: code,
+      role,
       created_by: user.id,
     });
     if (error) throw error;
@@ -1349,6 +2148,29 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     dataRef.current = fresh;
     setData(fresh);
     pushToast('Joined family group successfully!', 'success');
+  };
+
+  const updateFamilyMemberRole = async (
+    memberId: string,
+    role: FamilyRole,
+    allowanceLimit?: number | null,
+  ) => {
+    if (!user || !supabase) return;
+    const { error } = await supabase
+      .from('family_members')
+      .update({
+        role,
+        ...(allowanceLimit !== undefined ? { allowance_limit: allowanceLimit } : {}),
+      })
+      .eq('id', memberId);
+    if (error) {
+      pushToast(error.message, 'error');
+      return;
+    }
+    const fresh = await loadSupabaseState(user.id, user.email ?? '');
+    dataRef.current = fresh;
+    setData(fresh);
+    pushToast('Member permissions updated.', 'success');
   };
 
   const removeFamilyMember = async (memberId: string) => {
@@ -1383,7 +2205,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const exportAllPersonalData = async () => {
     const payload = {
       exportedAt: new Date().toISOString(),
-      app: 'PaisaBachao V2.0',
+      app: 'PaisaBachao V3.0',
       mode: user ? 'supabase-account' : 'guest-local',
       ...dataRef.current,
     };
@@ -1406,7 +2228,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const converted = migrateV1ObjectToV2(parsed);
       dataRef.current = converted;
       setData(converted);
-      if (!user) saveGuestState(converted);
+      persistLocalExtras(converted);
       pushToast('Restored PaisaBachao V1 backup successfully.', 'success');
       return;
     }
@@ -1419,8 +2241,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
       dataRef.current = restored;
       setData(restored);
-      if (!user) saveGuestState(restored);
-      pushToast('Restored PaisaBachao V2 backup successfully.', 'success');
+      persistLocalExtras(restored);
+      pushToast('Restored PaisaBachao backup successfully.', 'success');
       return;
     }
     throw new Error('Unrecognized backup JSON schema.');
@@ -1433,7 +2255,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loading,
         cloudLoadError,
         retryCloudLoad: hydrate,
+        isOnline,
+        pendingSyncCount,
+        offlineSyncState,
+        retryOfflineSync,
         hasPendingV1Migration,
+        guestMigrationPreview,
+        applyGuestToAccountMigration,
+        dismissGuestToAccountMigration,
         toasts,
         pushToast,
         dismissToast,
@@ -1450,7 +2279,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         deleteExpense,
         addGoal,
         updateGoalSaved,
+        contributeToGoal,
+        withdrawFromGoal,
         deleteGoal,
+        addBillReminder,
+        markBillReminderPaid,
+        deleteBillReminder,
+        addBillHistoryRecord,
+        findDuplicateBill,
         createShoppingList,
         toggleShoppingListShare,
         deleteShoppingList,
@@ -1461,6 +2297,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         upsertStoreConfig,
         upsertPriceQuote,
         deletePriceQuote,
+        saveBasketComparison,
+        deleteSavedComparison,
         addWishlistItem,
         updateWishlistPrice,
         toggleWishlistPause,
@@ -1474,6 +2312,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateFamilyBudget,
         createFamilyInvite,
         acceptFamilyInvite,
+        updateFamilyMemberRole,
         removeFamilyMember,
         uploadBillImagePrivately,
         exportAllPersonalData,
