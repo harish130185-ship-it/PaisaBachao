@@ -1,12 +1,12 @@
 {
   "name": "PaisaBachao – Har Kharch Mein Bachat",
   "short_name": "PaisaBachao",
-  "description": "Smart household expenses, family budgets, grocery lists, and Smart Basket optimization for Indian consumers.",
-  "start_url": "/",
+  "description": "Indian daily savings companion: fast expense entry, Smart Basket grocery comparison, local bill OCR, saving goals, bills & reminders, and family wallet.",
+  "start_url": "/app",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#f4f7f5",
-  "theme_color": "#075b40",
+  "background_color": "#F7F9F8",
+  "theme_color": "#087F5B",
   "icons": [
     {
       "src": "/icon.svg",
