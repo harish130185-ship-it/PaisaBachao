@@ -92,7 +92,70 @@ export function saveGuestState(state: AppDataState): void {
   }
 }
 
-export async function loadSupabaseState(userId: string, email: string): Promise<AppDataState> {
+export interface AuthProfileMeta {
+  fullName?: string | null;
+  name?: string | null;
+  avatarUrl?: string | null;
+  picture?: string | null;
+}
+
+const PLACEHOLDER_PROFILE_NAMES = new Set([
+  '',
+  'guest',
+  'guest household',
+  'paisabachao user',
+]);
+
+export function resolveAccountDisplayName(params: {
+  profileName?: string | null;
+  fullName?: string | null;
+  name?: string | null;
+  email?: string | null;
+}): string {
+  const clean = (val?: string | null): string => (typeof val === 'string' ? val.trim() : '');
+  const isRealName = (val: string): boolean =>
+    Boolean(val) && !PLACEHOLDER_PROFILE_NAMES.has(val.toLowerCase());
+
+  const profileName = clean(params.profileName);
+  if (isRealName(profileName)) return profileName;
+
+  const metaFullName = clean(params.fullName);
+  if (isRealName(metaFullName)) return metaFullName;
+
+  const metaName = clean(params.name);
+  if (isRealName(metaName)) return metaName;
+
+  const email = clean(params.email);
+  if (email) {
+    const prefix = email.split('@')[0]?.trim();
+    if (prefix) return prefix;
+  }
+
+  return 'PaisaBachao User';
+}
+
+export function resolveAccountAvatarUrl(params: {
+  profileAvatarUrl?: string | null;
+  metadataAvatarUrl?: string | null;
+  metadataPicture?: string | null;
+}): string | null {
+  const clean = (val?: string | null): string | null => {
+    const trimmed = typeof val === 'string' ? val.trim() : '';
+    return trimmed || null;
+  };
+  return (
+    clean(params.profileAvatarUrl) ??
+    clean(params.metadataAvatarUrl) ??
+    clean(params.metadataPicture) ??
+    null
+  );
+}
+
+export async function loadSupabaseState(
+  userId: string,
+  email: string,
+  meta?: AuthProfileMeta,
+): Promise<AppDataState> {
   if (!supabase) return createDefaultAppState();
   const defaults = createDefaultAppState();
   const scopedPrefs = loadScopedUiPrefs(userId);
@@ -121,12 +184,22 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
 
   let profileRow = existingProfile;
   if (!profileRow) {
+    const initialName = resolveAccountDisplayName({
+      fullName: meta?.fullName,
+      name: meta?.name,
+      email,
+    });
+    const initialAvatar = resolveAccountAvatarUrl({
+      metadataAvatarUrl: meta?.avatarUrl,
+      metadataPicture: meta?.picture,
+    });
     const { data: inserted, error: profileInsertError } = await supabase
       .from('profiles')
       .upsert({
         id: userId,
         email,
-        name: email.split('@')[0] || 'PaisaBachao User',
+        name: initialName,
+        avatar_url: initialAvatar,
       })
       .select()
       .single();
@@ -328,8 +401,17 @@ export async function loadSupabaseState(userId: string, email: string): Promise<
   const profile: UserProfile = {
     id: userId,
     email: profileRow?.email || email,
-    name: profileRow?.name || 'PaisaBachao User',
-    avatarUrl: profileRow?.avatar_url || null,
+    name: resolveAccountDisplayName({
+      profileName: profileRow?.name,
+      fullName: meta?.fullName,
+      name: meta?.name,
+      email: profileRow?.email || email,
+    }),
+    avatarUrl: resolveAccountAvatarUrl({
+      profileAvatarUrl: profileRow?.avatar_url,
+      metadataAvatarUrl: meta?.avatarUrl,
+      metadataPicture: meta?.picture,
+    }),
     preferredLanguage: profileRow?.preferred_language || 'en',
     city: profileRow?.city || '',
     pinCode: profileRow?.pin_code || '',

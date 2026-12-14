@@ -46,6 +46,7 @@ import { QuickExpenseSheet } from '@/components/expenses/QuickExpenseSheet';
 import { currentMonthPrefix, formatMoney, todayIso } from '@/lib/format';
 import { t, type TranslationKey } from '@/lib/i18n';
 import { usePwaInstall } from '@/lib/pwaInstall';
+import { resolveAccountDisplayName } from '@/lib/storageRepository';
 import type { LanguageCode } from '@/types/domain';
 
 interface NavEntry {
@@ -123,6 +124,21 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
+
+  const userMeta = user?.user_metadata as
+    | { full_name?: string; name?: string; avatar_url?: string; picture?: string }
+    | undefined;
+  const profileDisplayName = user
+    ? resolveAccountDisplayName({
+        profileName: data.profile.id === user.id ? data.profile.name : null,
+        fullName: userMeta?.full_name,
+        name: userMeta?.name,
+        email: user.email,
+      })
+    : data.profile.name;
+  const profileShortName = user
+    ? profileDisplayName.trim().split(/\s+/)[0] || profileDisplayName
+    : t(lang, 'guestMode');
 
   // Apply root accessibility & Easy Mode classes reactively
   useEffect(() => {
@@ -439,17 +455,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               className="flex h-12 min-w-[48px] items-center justify-center gap-2 rounded-xl border border-[var(--pb-border)] px-2.5 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
             >
               <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#087F5B] text-xs font-extrabold text-white">
-                {(data.profile.name || 'P').charAt(0).toUpperCase()}
+                {(profileDisplayName || 'P').charAt(0).toUpperCase()}
               </span>
               <span className="hidden md:inline max-w-[110px] truncate">
-                {user ? data.profile.name.split(' ')[0] : t(lang, 'guestMode')}
+                {profileShortName}
               </span>
             </button>
 
             {profileOpen ? (
               <div className="pb-card fixed left-3 right-3 top-[68px] z-40 p-2 shadow-xl sm:absolute sm:left-auto sm:right-0 sm:top-14 sm:w-64">
                 <div className="border-b border-[var(--pb-border)] px-3 py-2.5">
-                  <div className="truncate text-sm font-bold">{data.profile.name}</div>
+                  <div className="truncate text-sm font-bold">{profileDisplayName}</div>
                   <div className="truncate text-xs text-[var(--pb-text-secondary)]">
                     {user?.email || (isGuest ? t(lang, 'guestLocalNote') : '')}
                   </div>

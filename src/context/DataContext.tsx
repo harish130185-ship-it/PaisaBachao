@@ -20,6 +20,8 @@ import {
 import {
   loadGuestState,
   loadSupabaseState,
+  resolveAccountAvatarUrl,
+  resolveAccountDisplayName,
   saveGuestState,
 } from '@/lib/storageRepository';
 import {
@@ -387,8 +389,32 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (user && supabase) {
+      const userMeta = user.user_metadata as
+        | { full_name?: string; name?: string; avatar_url?: string; picture?: string }
+        | undefined;
+      const existingSameUserName =
+        dataRef.current.profile.id === user.id ? dataRef.current.profile.name : null;
+      const existingSameUserAvatar =
+        dataRef.current.profile.id === user.id ? dataRef.current.profile.avatarUrl : null;
+      const resolvedFallbackName = resolveAccountDisplayName({
+        profileName: existingSameUserName,
+        fullName: userMeta?.full_name,
+        name: userMeta?.name,
+        email: user.email ?? '',
+      });
+      const resolvedFallbackAvatar = resolveAccountAvatarUrl({
+        profileAvatarUrl: existingSameUserAvatar,
+        metadataAvatarUrl: userMeta?.avatar_url,
+        metadataPicture: userMeta?.picture,
+      });
+
       try {
-        const cloudState = await loadSupabaseState(user.id, user.email ?? '');
+        const cloudState = await loadSupabaseState(user.id, user.email ?? '', {
+          fullName: userMeta?.full_name,
+          name: userMeta?.name,
+          avatarUrl: userMeta?.avatar_url,
+          picture: userMeta?.picture,
+        });
         const pendingQ = readOutbox(user.id);
         setPendingSyncCount(pendingQ.length);
 
@@ -426,6 +452,19 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           void retryOfflineSync();
         }
       } catch (err) {
+        const fallbackState: AppDataState = {
+          ...dataRef.current,
+          profile: {
+            ...dataRef.current.profile,
+            id: user.id,
+            email: user.email ?? dataRef.current.profile.email,
+            name: resolvedFallbackName,
+            avatarUrl: resolvedFallbackAvatar,
+          },
+        };
+        dataRef.current = fallbackState;
+        setData(fallbackState);
+
         const msg = err instanceof Error ? err.message : 'Failed to load account data';
         setCloudLoadError(msg);
         pushToast(msg, 'error', {
