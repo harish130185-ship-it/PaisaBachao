@@ -452,6 +452,224 @@ export function parsePaymentNotificationAlert(
   };
 }
 
+export type PastedAlertRejectReason =
+  | 'empty'
+  | 'otp_ignored'
+  | 'refund_ignored'
+  | 'request_ignored'
+  | 'failed_or_pending'
+  | 'incoming_ignored'
+  | 'not_outgoing'
+  | 'unclear_amount';
+
+export type PastedAlertParseResult =
+  | { ok: true; draft: ReviewTransactionDraft }
+  | { ok: false; reason: PastedAlertRejectReason; message: string };
+
+const SMS_MONTH_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function normalizeTwoDigitYear(y: number): number {
+  return y < 100 ? 2000 + y : y;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
+/**
+ * Extracts common Indian bank SMS dates (e.g. 2026-12-16, 16-Dec-2026, 16 Dec 26, 16/12/2026).
+ * Returns null if no unambiguous valid date is found.
+ */
+export function extractAlertDateIso(text: string): string | null {
+  const isoMatch = text.match(/\b(20\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b/);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    if (isValidCalendarDate(y, m, d)) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+
+  const alphaMatch = text.match(
+    /\b(0?[1-9]|[12]\d|3[01])[\s\-/](jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s\-/](\d{2,4})\b/i,
+  );
+  if (alphaMatch) {
+    const d = Number(alphaMatch[1]);
+    const m = SMS_MONTH_MAP[alphaMatch[2].toLowerCase()];
+    const y = normalizeTwoDigitYear(Number(alphaMatch[3]));
+    if (m && isValidCalendarDate(y, m, d)) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+
+  const numericMatch = text.match(/\b(0?[1-9]|[12]\d|3[01])[\/\-](0?[1-9]|1[0-2])[\/\-](\d{2,4})\b/);
+  if (numericMatch) {
+    const d = Number(numericMatch[1]);
+    const m = Number(numericMatch[2]);
+    const y = normalizeTwoDigitYear(Number(numericMatch[3]));
+    if (isValidCalendarDate(y, m, d)) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Safely parses user-pasted bank SMS / payment alert text strictly on-device without
+ * requesting READ_SMS or RECEIVE_SMS permissions. Raw text, OTPs, account/card numbers,
+ * and full UPI IDs are NEVER stored, logged, or uploaded.
+ */
+export function parsePastedBankAlertText(params: {
+  text: string;
+  availableCategories?: string[];
+  timestampMs?: number;
+  timeZone?: string;
+}): PastedAlertParseResult {
+  const combined = (params.text ?? '').replace(/\s+/g, ' ').trim();
+  if (!combined) {
+    return {
+      ok: false,
+      reason: 'empty',
+      message: 'Please paste a bank debit SMS or payment alert first.',
+    };
+  }
+
+  if (OTP_BLOCK_RE.test(combined)) {
+    return {
+      ok: false,
+      reason: 'otp_ignored',
+      message: 'Ignored: This looks like an OTP / verification message, not a payment expense.',
+    };
+  }
+  if (REFUND_BLOCK_RE.test(combined)) {
+    return {
+      ok: false,
+      reason: 'refund_ignored',
+      message: 'Ignored: Refund / reversal messages are not added as expenses.',
+    };
+  }
+  if (REQUEST_BLOCK_RE.test(combined)) {
+    return {
+      ok: false,
+      reason: 'request_ignored',
+      message: 'Ignored: Payment requests, mandates, or bill reminders are not completed expenses.',
+    };
+  }
+  if (FAILED_OR_PENDING_BLOCK_RE.test(combined)) {
+    return {
+      ok: false,
+      reason: 'failed_or_pending',
+      message: 'Ignored: Failed, declined, or pending alerts are not added as expenses.',
+    };
+  }
+  if (INCOMING_BLOCK_RE.test(combined)) {
+    return {
+      ok: false,
+      reason: 'incoming_ignored',
+      message: 'Ignored: Incoming credit, received, or cashback alerts are not expenses.',
+    };
+  }
+  if (!OUTGOING_SUCCESS_RE.test(combined)) {
+    return {
+      ok: false,
+      reason: 'not_outgoing',
+      message: 'Could not detect a clear successful outgoing payment. Use Add Expense for manual entry.',
+    };
+  }
+
+  const amount = parseSingleOutgoingAmount(combined);
+  if (amount === null || amount <= 0) {
+    return {
+      ok: false,
+      reason: 'unclear_amount',
+      message: 'Amount is missing or ambiguous. Please check the alert or add it manually.',
+    };
+  }
+
+  let rawMerchant = '';
+  for (const pat of MERCHANT_EXTRACT_PATTERNS) {
+    const m = combined.match(pat);
+    if (m?.[1]) {
+      rawMerchant = m[1];
+      break;
+    }
+  }
+
+  const merchant = sanitizeMerchantName(rawMerchant);
+  const refHash = extractVerifiedReferenceHash(combined);
+  const timestampMs =
+    typeof params.timestampMs === 'number' && Number.isFinite(params.timestampMs)
+      ? params.timestampMs
+      : Date.now();
+  const tz = params.timeZone ?? DEFAULT_TIMEZONE;
+  const date = extractAlertDateIso(combined) ?? formatDateInTz(timestampMs, tz);
+  const occurredAt = new Date(timestampMs).toISOString();
+  const paymentMethod = extractPaymentMethodFromText(combined, 'netbanking');
+  const category = suggestCategoryForMerchant(merchant, params.availableCategories);
+
+  const draftId = refHash
+    ? `rev-ref-${refHash}`
+    : `rev-manual-${sha256HexPrefix(`manual|${toPaise(amount)}|${date}|${Math.floor(timestampMs / 1000)}|${merchant}`, 16)}`;
+
+  return {
+    ok: true,
+    draft: {
+      id: draftId,
+      amount,
+      merchant,
+      sourceAppId: 'manual_alert',
+      sourceLabel: 'Pasted Alert',
+      mergedSources: ['Pasted Alert'],
+      paymentMethod,
+      category,
+      occurredAt,
+      date,
+      refHash,
+      mergedRefHashes: refHash ? [refHash] : [],
+      possibleDuplicate: false,
+      duplicateGroupId: null,
+      duplicateReason: null,
+      approvalClientMutationId: `review-draft-${draftId}`,
+      status: 'pending',
+    },
+  };
+}
+
 export type MergeDraftOutcome =
   | 'added'
   | 'added_possible_duplicate'

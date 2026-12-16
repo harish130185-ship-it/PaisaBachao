@@ -723,6 +723,17 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
               <p className="mt-1 text-xs opacity-90">
                 Examples: &ldquo;Aaj petrol mein 500 kharch kiye&rdquo;, &ldquo;Kal doodh 60 aur sabji 120&rdquo;, &ldquo;12 December ko medicine 450 UPI&rdquo;, &ldquo;Salary 35000 receive hui&rdquo;
               </p>
+              <Link
+                to="/app/expenses?tab=review"
+                onClick={onClose}
+                className="mt-2 inline-block text-xs font-bold underline hover:opacity-80"
+              >
+                {lang === 'hi'
+                  ? 'बैंक SMS / अलर्ट पेस्ट करना है? Review Transactions →'
+                  : lang === 'hg'
+                    ? 'Bank SMS / alert paste karna hai? Review Transactions →'
+                    : 'Have a bank SMS or debit alert to paste? Review Transactions →'}
+              </Link>
             </div>
 
             <div className="space-y-2">

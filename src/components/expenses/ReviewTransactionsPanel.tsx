@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Check,
   CheckSquare,
+  ClipboardPaste,
   Edit3,
   RefreshCw,
   ShieldCheck,
@@ -25,6 +26,7 @@ import { formatMoney } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel } from '@/lib/i18n';
 import {
   flagDraftsAgainstExistingExpenses,
+  parsePastedBankAlertText,
   type ReviewTransactionDraft,
 } from '@/lib/paymentNotificationParser';
 import {
@@ -32,6 +34,7 @@ import {
   clearReviewDataForScope,
   ignoreDraftInStore,
   ingestSanitizedDraftsForScope,
+  ingestSingleDraftWithOutcome,
   loadReviewDrafts,
   updateDraftInStore,
 } from '@/lib/reviewTransactionsStore';
@@ -79,6 +82,11 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
 
   // Edit modal state
   const [editingDraft, setEditingDraft] = useState<ReviewTransactionDraft | null>(null);
+  const [pastedAlertText, setPastedAlertText] = useState('');
+  const [pasteFeedback, setPasteFeedback] = useState<{
+    type: 'ok' | 'warn' | 'err';
+    text: string;
+  } | null>(null);
   const [editAmount, setEditAmount] = useState('');
   const [editAmountError, setEditAmountError] = useState<string | null>(null);
   const editRawAmountRef = useRef('');
@@ -113,6 +121,8 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     setSelectedIds([]);
     setRowErrors({});
     setEditingDraft(null);
+    setPastedAlertText('');
+    setPasteFeedback(null);
     syncFromStorageAndBridge();
   }, [scopeId, syncFromStorageAndBridge]);
 
@@ -276,6 +286,55 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     pushToast('Suggestion updated (not yet saved as an expense until approved).', 'info');
   };
 
+  const handleParsePastedAlert = () => {
+    const res = parsePastedBankAlertText({
+      text: pastedAlertText,
+      availableCategories: data.categories.map((c) => c.name),
+      timeZone: tz,
+    });
+
+    if (!res.ok) {
+      setPasteFeedback({
+        type: res.reason === 'empty' ? 'warn' : 'err',
+        text: res.message,
+      });
+      return;
+    }
+
+    // Discard raw pasted SMS immediately so OTP/account/card/UPI details are never retained
+    setPastedAlertText('');
+
+    const { drafts: updated, outcome } = ingestSingleDraftWithOutcome({
+      scopeId,
+      incoming: res.draft,
+      existingExpenses: data.expenses,
+    });
+    setDrafts(updated);
+    onPendingCountChange?.(updated.length);
+
+    if (outcome === 'already_approved') {
+      setPasteFeedback({
+        type: 'warn',
+        text: 'Skipped: A transaction with this verified payment reference was already approved earlier.',
+      });
+    } else if (outcome === 'merged_verified_ref') {
+      setPasteFeedback({
+        type: 'ok',
+        text: `Merged with an existing pending suggestion (${formatMoney(res.draft.amount, currency)}) using its verified payment reference.`,
+      });
+    } else if (outcome === 'added_possible_duplicate') {
+      setPasteFeedback({
+        type: 'warn',
+        text: `Added ${formatMoney(res.draft.amount, currency)} and flagged as a possible duplicate (no matching reference). Review before approving.`,
+      });
+    } else {
+      setPasteFeedback({
+        type: 'ok',
+        text: `Added ${formatMoney(res.draft.amount, currency)} to Review Transactions. Raw SMS text was discarded — tap Approve to save as an expense.`,
+      });
+    }
+  };
+
   const bridgeActive =
     bridgeAvailable &&
     Boolean(bridgeStatus?.notificationAccessGranted && bridgeStatus?.listenerEnabled && bridgeStatus?.disclosureConsented);
@@ -315,6 +374,79 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
             Notification Settings
           </Link>
         </div>
+      </div>
+
+      {/* Risk-free Paste Bank SMS / Alert card (Web/PWA + Android, zero SMS permissions) */}
+      <div className="pb-card p-4 sm:p-5 space-y-3">
+        <div className="flex items-start gap-2.5">
+          <ClipboardPaste className="mt-0.5 h-5 w-5 shrink-0 text-[#087F5B]" />
+          <div className="space-y-0.5">
+            <h2 className="text-sm sm:text-base font-extrabold">
+              {lang === 'hi'
+                ? 'बैंक SMS / पेमेंट अलर्ट पेस्ट करें (कोई परमिशन नहीं)'
+                : lang === 'hg'
+                  ? 'Bank SMS / Alert Paste Karein (Zero SMS Permission)'
+                  : 'Paste Bank SMS / Payment Alert (No SMS Permission Needed)'}
+            </h2>
+            <p className="text-xs text-[var(--pb-text-secondary)]">
+              {lang === 'hi'
+                ? 'टेक्स्ट सिर्फ़ इसी डिवाइस पर पढ़ा जाता है। OTP, अकाउंट/कार्ड नंबर, पूरा UPI ID और कच्चा SMS टेक्स्ट सेव या अपलोड नहीं होता।'
+                : lang === 'hg'
+                  ? 'Text sirf isi device par parse hota hai. Raw SMS, OTP, account/card number aur full UPI ID store ya upload nahi hote.'
+                  : 'Parsed strictly on your device. Raw SMS text, OTPs, account/card numbers, and full UPI IDs are discarded immediately and never stored or uploaded.'}
+            </p>
+          </div>
+        </div>
+
+        <textarea
+          id="paste-bank-alert-input"
+          rows={3}
+          value={pastedAlertText}
+          onChange={(e) => {
+            setPastedAlertText(e.target.value);
+            if (pasteFeedback) setPasteFeedback(null);
+          }}
+          placeholder="e.g. Rs. 450.00 debited from A/c XXXX1234 to SWIGGY on 16-Dec-2026. UPI Ref 435012345678. Avl Bal Rs. 12,400.00"
+          className="pb-input resize-none text-sm"
+        />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleParsePastedAlert}
+            className="pb-btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
+          >
+            <ClipboardPaste className="h-4 w-4" />
+            Add to Review List
+          </button>
+          {pastedAlertText ? (
+            <button
+              type="button"
+              onClick={() => {
+                setPastedAlertText('');
+                setPasteFeedback(null);
+              }}
+              className="pb-btn-secondary min-h-[44px] px-3 text-xs"
+            >
+              Clear text
+            </button>
+          ) : null}
+        </div>
+
+        {pasteFeedback ? (
+          <div
+            role={pasteFeedback.type === 'err' ? 'alert' : 'status'}
+            className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+              pasteFeedback.type === 'ok'
+                ? 'border-emerald-200 bg-[#E8F8F0] text-[#065F46] dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+                : pasteFeedback.type === 'warn'
+                  ? 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200'
+                  : 'border-red-200 bg-red-50 text-[#C2413B] dark:border-red-900 dark:bg-red-950/60 dark:text-red-200'
+            }`}
+          >
+            {pasteFeedback.text}
+          </div>
+        ) : null}
       </div>
 
       {/* Bulk actions toolbar */}

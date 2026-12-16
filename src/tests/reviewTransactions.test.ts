@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractAlertDateIso,
   mergeOrFlagReviewDraft,
+  parsePastedBankAlertText,
   parsePaymentNotificationAlert,
   sanitizeMerchantName,
 } from '@/lib/paymentNotificationParser';
@@ -9,6 +11,7 @@ import {
   clearAuthenticatedReviewDataOnSignOut,
   clearReviewDataForScope,
   ingestSanitizedDraftsForScope,
+  ingestSingleDraftWithOutcome,
   loadReviewDrafts,
 } from '@/lib/reviewTransactionsStore';
 import { computeMonthlyFinancialSummary } from '@/lib/finance';
@@ -377,5 +380,80 @@ describe('payment notification parser & review transactions safety', () => {
     expect(loadReviewDrafts('guest', storage)).toHaveLength(1);
     clearReviewDataForScope('guest', storage);
     expect(loadReviewDrafts('guest', storage)).toHaveLength(0);
+  });
+
+  it('parses user-pasted bank SMS alerts safely without SMS permissions, scrubs PII, merges by verified ref, and rejects non-expense alerts', () => {
+    const storage = createMemoryStorage();
+
+    // Date extraction across common Indian bank SMS formats
+    expect(extractAlertDateIso('on 16-Dec-2026')).toBe('2026-12-16');
+    expect(extractAlertDateIso('debited on 05/03/26 via UPI')).toBe('2026-03-05');
+    expect(extractAlertDateIso('2026-11-09 paid')).toBe('2026-11-09');
+    expect(extractAlertDateIso('invalid 32-13-2026')).toBeNull();
+
+    // Clear debit SMS with balance, masked account, card, UPI ID, and verified ref
+    const smsRes = parsePastedBankAlertText({
+      text: 'Rs. 450.00 debited from A/c XXXX5678 card 4111-2222-3333-4444 to merchant.pay@okaxis on 14-Dec-2026. UPI Ref 435011223344. Avl Bal Rs. 19,200.50',
+      availableCategories: ['Food', 'Grocery', 'Other'],
+      timestampMs: baseTime,
+    });
+    expect(smsRes.ok).toBe(true);
+    if (!smsRes.ok) return;
+    expect(smsRes.draft.amount).toBe(450);
+    expect(smsRes.draft.date).toBe('2026-12-14');
+    expect(smsRes.draft.merchant).toBe('');
+    expect(smsRes.draft.paymentMethod).toBe('upi');
+    expect(smsRes.draft.sourceLabel).toBe('Pasted Alert');
+
+    const serialized = JSON.stringify(smsRes.draft);
+    expect(serialized).not.toContain('merchant.pay@okaxis');
+    expect(serialized).not.toContain('XXXX5678');
+    expect(serialized).not.toContain('4111-2222');
+    expect(serialized).not.toContain('435011223344');
+    expect(serialized).not.toContain('19,200.50');
+
+    // Merges with Android UPI notification sharing the same verified reference
+    const gpayAlert = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹450.00 to Swiggy',
+      text: 'UPI Ref 435011223344 successful',
+      timestampMs: baseTime,
+      enabledSourceIds: ['gpay'],
+      availableCategories: ['Food', 'Other'],
+    })!;
+    ingestSingleDraftWithOutcome({
+      scopeId: 'guest',
+      incoming: gpayAlert,
+      existingExpenses: [],
+      storage,
+    });
+    const mergedRes = ingestSingleDraftWithOutcome({
+      scopeId: 'guest',
+      incoming: smsRes.draft,
+      existingExpenses: [],
+      storage,
+    });
+    expect(mergedRes.outcome).toBe('merged_verified_ref');
+    expect(mergedRes.drafts).toHaveLength(1);
+    expect(mergedRes.drafts[0]?.mergedSources).toEqual(['Google Pay', 'Pasted Alert']);
+    expect(mergedRes.drafts[0]?.merchant).toBe('Swiggy');
+    expect(mergedRes.drafts[0]?.category).toBe('Food');
+
+    // Rejects OTP, incoming credit, refund, failed, pending, request, empty, unclear amount
+    const cases: Array<[string, string]> = [
+      ['   ', 'empty'],
+      ['Your OTP for Rs. 500 is 123456. Do not share.', 'otp_ignored'],
+      ['Rs. 3,000 credited to A/c XX1234 on 16-Dec', 'incoming_ignored'],
+      ['Refund of Rs. 299 processed for your order', 'refund_ignored'],
+      ['Payment of Rs. 500 failed at Zomato', 'failed_or_pending'],
+      ['Rahul requested Rs. 900. Approve payment.', 'request_ignored'],
+      ['Paid Rs. 100 or Rs. 200 to shop', 'unclear_amount'],
+      ['Hello this is a normal message', 'not_outgoing'],
+    ];
+    for (const [text, expectedReason] of cases) {
+      const r = parsePastedBankAlertText({ text, timestampMs: baseTime });
+      expect(r.ok, `expected rejection for: ${text}`).toBe(false);
+      if (!r.ok) expect(r.reason).toBe(expectedReason);
+    }
   });
 });

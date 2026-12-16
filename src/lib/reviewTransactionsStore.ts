@@ -3,6 +3,7 @@ import type { MutationResult } from './expenseSync';
 import {
   flagDraftsAgainstExistingExpenses,
   mergeOrFlagReviewDraft,
+  type MergeDraftOutcome,
   type ReviewTransactionDraft,
 } from './paymentNotificationParser';
 
@@ -147,6 +148,21 @@ export function ingestSanitizedDraftsForScope(params: {
   drafts = flagDraftsAgainstExistingExpenses(drafts, existingExpenses);
   saveReviewDrafts(scopeId, drafts, storage);
   return drafts;
+}
+
+export function ingestSingleDraftWithOutcome(params: {
+  scopeId: string;
+  incoming: ReviewTransactionDraft;
+  existingExpenses: ExpenseEntry[];
+  storage?: Storage | null;
+}): { drafts: ReviewTransactionDraft[]; outcome: MergeDraftOutcome } {
+  const { scopeId, incoming, existingExpenses, storage = getSafeStorage() } = params;
+  const current = loadReviewDrafts(scopeId, storage);
+  const approvedRefs = loadApprovedRefHashes(scopeId, storage);
+  const merged = mergeOrFlagReviewDraft(current, approvedRefs, incoming);
+  const flagged = flagDraftsAgainstExistingExpenses(merged.drafts, existingExpenses);
+  saveReviewDrafts(scopeId, flagged, storage);
+  return { drafts: flagged, outcome: merged.outcome };
 }
 
 export function updateDraftInStore(
