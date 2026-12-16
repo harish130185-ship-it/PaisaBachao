@@ -3,7 +3,6 @@ import { AlertCircle } from 'lucide-react';
 import type { CurrencyCode, LanguageCode } from '@/types/domain';
 import {
   evaluateAmountExpression,
-  insertCalculatorToken,
   isFormulaExpression,
   resolveAmountOnBlurOrDone,
 } from '@/lib/amountCalculator';
@@ -25,15 +24,6 @@ interface AmountCalculatorInputProps {
   /** Optional ref synced immediately with raw text so blur+Save clicks always read the latest input. */
   rawValueRef?: React.MutableRefObject<string>;
 }
-
-const TOOLBAR_BUTTONS: Array<{ label: string; token: string; ariaLabel: string }> = [
-  { label: '+', token: '+', ariaLabel: 'Add (+)' },
-  { label: '−', token: '-', ariaLabel: 'Subtract (−)' },
-  { label: '×', token: '×', ariaLabel: 'Multiply (×)' },
-  { label: '÷', token: '÷', ariaLabel: 'Divide (÷)' },
-  { label: '(', token: '(', ariaLabel: 'Open bracket' },
-  { label: ')', token: ')', ariaLabel: 'Close bracket' },
-];
 
 export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
   id,
@@ -105,35 +95,6 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
     evaluateInPlace(e.currentTarget.value);
   };
 
-  const handleInsertToken = (token: string) => {
-    const el = elRef.current;
-    const current = rawValueRef ? rawValueRef.current : value;
-    const { value: next, caret } = insertCalculatorToken(
-      current,
-      token,
-      el?.selectionStart,
-      el?.selectionEnd,
-    );
-    applyValue(next);
-    if (error) onChangeError(null);
-    if (el) {
-      el.focus();
-      requestAnimationFrame(() => {
-        try {
-          el.setSelectionRange(caret, caret);
-        } catch {
-          // ignore selection range errors on unsupported inputs
-        }
-      });
-    }
-  };
-
-  const handleEqualsTap = () => {
-    const current = rawValueRef ? rawValueRef.current : value;
-    evaluateInPlace(current);
-    elRef.current?.focus();
-  };
-
   return (
     <div className="space-y-1.5">
       <div
@@ -160,7 +121,7 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
           ref={elRef}
           id={id}
           type="text"
-          inputMode="decimal"
+          inputMode="text"
           enterKeyHint="done"
           autoComplete="off"
           spellCheck={false}
@@ -188,38 +149,9 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
             id={`${id}-preview`}
             className="shrink-0 rounded-lg bg-[#E8F8F0] px-2 py-1 text-xs font-extrabold text-[#065F46] tabular-nums dark:bg-emerald-950/70 dark:text-emerald-200"
           >
-            = {livePreview}
+            {livePreview}
           </span>
         ) : null}
-      </div>
-
-      {/* Compact operator toolbar for mobile numeric keypads (keeps focus inside input) */}
-      <div
-        role="group"
-        aria-label="Calculator operators"
-        className="flex items-center gap-1.5"
-      >
-        {TOOLBAR_BUTTONS.map((btn) => (
-          <button
-            key={btn.token}
-            type="button"
-            aria-label={btn.ariaLabel}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => handleInsertToken(btn.token)}
-            className="flex h-9 min-w-[38px] flex-1 items-center justify-center rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] text-base font-extrabold text-[var(--pb-text-primary)] hover:border-[#087F5B] active:bg-[#E8F8F0] dark:active:bg-emerald-950/60"
-          >
-            {btn.label}
-          </button>
-        ))}
-        <button
-          type="button"
-          aria-label="Calculate amount (=)"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={handleEqualsTap}
-          className="flex h-9 min-w-[42px] items-center justify-center rounded-lg border border-[#087F5B] bg-[#087F5B] px-2.5 text-base font-extrabold text-white hover:bg-[#065F46]"
-        >
-          =
-        </button>
       </div>
 
       {error ? (
