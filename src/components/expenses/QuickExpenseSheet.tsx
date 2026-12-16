@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import { useData } from '@/context/DataContext';
+import { AmountCalculatorInput } from '@/components/expenses/AmountCalculatorInput';
+import { evaluateAmountExpression } from '@/lib/amountCalculator';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
 import { formatMoneyClean, todayIso } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
@@ -48,6 +50,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
   const today = todayIso(tz);
 
   const amountRef = useRef<HTMLInputElement | null>(null);
+  const rawAmountRef = useRef('');
   const submittingRef = useRef(false);
 
   const [tab, setTab] = useState<'form' | 'nl'>(initialMode === 'nl' ? 'nl' : 'form');
@@ -56,6 +59,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
   );
 
   const [amount, setAmount] = useState('');
+  const [amountError, setAmountError] = useState<string | null>(null);
   const [category, setCategory] = useState(data.categories[0]?.name || 'Grocery');
   const [description, setDescription] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
@@ -102,6 +106,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
     setPaymentMethod(data.profile.lastPaymentMethod || 'upi');
     setDate(today);
     setErrorMsg(null);
+    setAmountError(null);
     setTimeout(() => {
       if (initialMode !== 'nl') {
         amountRef.current?.focus();
@@ -115,12 +120,19 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
     e.preventDefault();
     if (submittingRef.current) return;
 
-    const cleanVal = Math.round((Number(amount) + Number.EPSILON) * 100) / 100;
-    if (!Number.isFinite(cleanVal) || cleanVal <= 0) {
-      setErrorMsg(t(lang, 'invalidAmountErr'));
+    // Direct Save always evaluates current expression first and preserves invalid formula
+    const calc = evaluateAmountExpression(rawAmountRef.current, lang);
+    if (!calc.ok) {
+      setAmountError(calc.error);
+      setErrorMsg(null);
       amountRef.current?.focus();
       return;
     }
+
+    rawAmountRef.current = calc.formatted;
+    setAmount(calc.formatted);
+    setAmountError(null);
+    const cleanVal = calc.value;
 
     submittingRef.current = true;
     setSaving(true);
@@ -198,7 +210,9 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
         );
       }
 
+      rawAmountRef.current = '';
       setAmount('');
+      setAmountError(null);
       setDescription('');
       setNotes('');
       onClose();
@@ -375,7 +389,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
         </div>
 
         {tab === 'form' ? (
-          <form onSubmit={handleSaveForm} className="p-5 space-y-5">
+          <form onSubmit={handleSaveForm} noValidate className="p-5 space-y-5">
             {/* Entry Type Pill Bar */}
             <div className="grid grid-cols-3 gap-2 rounded-2xl bg-[var(--pb-surface-muted)] p-1">
               {(
@@ -413,7 +427,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
               </div>
             ) : null}
 
-            {/* Giant ₹ Amount Field */}
+            {/* Giant ₹ Amount Field with Safe Calculator */}
             <div>
               <label
                 htmlFor="sheet-expense-amount"
@@ -421,22 +435,18 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
               >
                 {t(lang, 'amountLabel')}
               </label>
-              <div className="flex items-center gap-2 rounded-2xl border-2 border-[var(--pb-border)] bg-[var(--pb-surface)] px-4 py-2 focus-within:border-[#087F5B]">
-                <span className="text-3xl font-extrabold text-[#087F5B]">₹</span>
-                <input
-                  ref={amountRef}
-                  id="sheet-expense-amount"
-                  type="number"
-                  inputMode="decimal"
-                  required
-                  min="0.01"
-                  step="0.01"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="0"
-                  className="w-full bg-transparent text-3xl sm:text-4xl font-extrabold tabular-nums focus:outline-none"
-                />
-              </div>
+              <AmountCalculatorInput
+                id="sheet-expense-amount"
+                variant="sheet"
+                value={amount}
+                onChangeValue={setAmount}
+                error={amountError}
+                onChangeError={setAmountError}
+                lang={lang}
+                currency={currency}
+                inputRef={amountRef}
+                rawValueRef={rawAmountRef}
+              />
 
               {/* Quick Amount Chips */}
               <div className="mt-2.5 flex flex-wrap gap-2">
@@ -444,7 +454,12 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                   <button
                     key={val}
                     type="button"
-                    onClick={() => setAmount(String(val))}
+                    onClick={() => {
+                      const v = String(val);
+                      rawAmountRef.current = v;
+                      setAmount(v);
+                      setAmountError(null);
+                    }}
                     className="min-h-[44px] rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-3.5 text-sm font-bold text-[var(--pb-text-primary)] hover:border-[#087F5B]"
                   >
                     ₹{val}

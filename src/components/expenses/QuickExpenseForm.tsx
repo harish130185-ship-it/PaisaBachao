@@ -10,6 +10,8 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { useData } from '@/context/DataContext';
+import { AmountCalculatorInput } from '@/components/expenses/AmountCalculatorInput';
+import { evaluateAmountExpression } from '@/lib/amountCalculator';
 import { formatMoneyClean, todayIso } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import { PAYMENT_METHODS, type ExpenseEntry, type PaymentMethod, type TransactionType } from '@/types/domain';
@@ -37,8 +39,11 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
   const today = todayIso(data.profile.timezone);
 
   const submittingRef = useRef(false);
+  const amountInputRef = useRef<HTMLInputElement | null>(null);
+  const rawAmountRef = useRef('');
 
   const [amount, setAmount] = useState('');
+  const [amountError, setAmountError] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState(data.categories[0]?.name || 'Grocery');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
@@ -67,7 +72,10 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
 
   useEffect(() => {
     if (editingExpense) {
-      setAmount(String(editingExpense.amount));
+      const nextAmt = String(editingExpense.amount);
+      rawAmountRef.current = nextAmt;
+      setAmount(nextAmt);
+      setAmountError(null);
       setDescription(editingExpense.description);
       setCategory(editingExpense.category);
       setPaymentMethod(editingExpense.paymentMethod || 'upi');
@@ -136,7 +144,9 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       if (targetEditId) {
         onCancelEdit?.();
       }
+      rawAmountRef.current = '';
       setAmount('');
+      setAmountError(null);
       setDescription('');
       setDealSavedAmount('');
       setNotes('');
@@ -152,12 +162,20 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numeric = Math.round((Number(amount) + Number.EPSILON) * 100) / 100;
-    if (!Number.isFinite(numeric) || numeric <= 0) {
-      setErrorBanner(t(lang, 'invalidAmountErr'));
+    // Always evaluate the current raw expression first (supports direct Save without blur)
+    const calc = evaluateAmountExpression(rawAmountRef.current, lang);
+    if (!calc.ok) {
+      setAmountError(calc.error);
+      setErrorBanner(null);
+      amountInputRef.current?.focus();
       return;
     }
 
+    rawAmountRef.current = calc.formatted;
+    setAmount(calc.formatted);
+    setAmountError(null);
+
+    const numeric = calc.value;
     const cleanDesc = description.trim() || category;
     const cleanDeal = dealSavedAmount.trim() ? Math.max(0, Number(dealSavedAmount) || 0) : 0;
     const payload: Omit<ExpenseEntry, 'id'> = {
@@ -188,7 +206,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         : 'e.g. Milk, Vegetables, Petrol';
 
   return (
-    <form onSubmit={handleSubmit} className="pb-card p-4 sm:p-6 space-y-4">
+    <form onSubmit={handleSubmit} noValidate className="pb-card p-4 sm:p-6 space-y-4">
       {!compactHeader ? (
         <div className="flex items-center justify-between gap-2">
           <h2 className="pb-heading-section">
@@ -246,28 +264,30 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
           >
             {t(lang, 'amountLabel')}
           </label>
-          <div className="flex items-center gap-2 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-3 focus-within:border-[#087F5B]">
-            <span className="text-xl font-extrabold text-[#087F5B]">₹</span>
-            <input
-              id="quick-expense-amount"
-              type="number"
-              inputMode="decimal"
-              required
-              min="0.01"
-              step="0.01"
-              autoFocus={autoFocusAmount}
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="0"
-              className="min-h-[48px] w-full bg-transparent text-xl font-extrabold tabular-nums focus:outline-none"
-            />
-          </div>
+          <AmountCalculatorInput
+            id="quick-expense-amount"
+            variant="form"
+            value={amount}
+            onChangeValue={setAmount}
+            error={amountError}
+            onChangeError={setAmountError}
+            lang={lang}
+            currency={currency}
+            autoFocus={autoFocusAmount}
+            inputRef={amountInputRef}
+            rawValueRef={rawAmountRef}
+          />
           <div className="mt-2 flex flex-wrap gap-1.5">
             {QUICK_CHIPS.map((val) => (
               <button
                 key={val}
                 type="button"
-                onClick={() => setAmount(String(val))}
+                onClick={() => {
+                  const v = String(val);
+                  rawAmountRef.current = v;
+                  setAmount(v);
+                  setAmountError(null);
+                }}
                 className="min-h-[38px] rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2.5 text-xs font-bold hover:border-[#087F5B]"
               >
                 ₹{val}
@@ -508,8 +528,10 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
           <button
             type="button"
             onClick={() => {
+              rawAmountRef.current = '';
               setDescription('');
               setAmount('');
+              setAmountError(null);
               setDate(today);
               setIsRecurring(false);
               setNextDueDate('');
