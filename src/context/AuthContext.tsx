@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { apiFetch } from '@/lib/api';
@@ -45,6 +45,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   });
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
+  const prevUserIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    prevUserIdRef.current = user?.id ?? null;
+  }, [user?.id]);
 
   useEffect(() => {
     if (!supabase) {
@@ -57,6 +62,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       .getSession()
       .then(({ data }) => {
         if (!mounted) return;
+        const nextUserId = data.session?.user?.id ?? null;
+        if (prevUserIdRef.current && !nextUserId) {
+          clearAuthenticatedCachesOnSignOut();
+        }
+        prevUserIdRef.current = nextUserId;
         setSession(data.session ?? null);
         setUser(data.session?.user ?? null);
         if (data.session?.user) {
@@ -74,6 +84,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
 
     const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      const nextUserId = nextSession?.user?.id ?? null;
+      if (prevUserIdRef.current && !nextUserId) {
+        clearAuthenticatedCachesOnSignOut();
+      }
+      prevUserIdRef.current = nextUserId;
       setSession(nextSession ?? null);
       setUser(nextSession?.user ?? null);
       if (nextSession?.user) {

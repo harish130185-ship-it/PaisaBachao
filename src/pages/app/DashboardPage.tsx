@@ -49,7 +49,7 @@ function shiftMonthPrefix(monthPrefix: string, delta: number): string {
 }
 
 export const DashboardPage: React.FC = () => {
-  const { data, loading, updateProfile } = useData();
+  const { data, loading, cloudLoadError, retryCloudLoad, updateProfile } = useData();
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
   const tz = data.profile.timezone;
@@ -469,21 +469,38 @@ export const DashboardPage: React.FC = () => {
             </div>
 
             {recentTransactions.length === 0 ? (
-              <EmptyState
-                icon={ReceiptIndianRupee}
-                title={t(lang, 'noExpensesTitle')}
-                description={t(lang, 'noExpensesDesc')}
-                action={
-                  <button
-                    type="button"
-                    onClick={() => setSheetMode('expense')}
-                    className="pb-btn-primary text-sm"
-                  >
-                    <Plus className="h-4 w-4" />
-                    {t(lang, 'addExpenseAction')}
-                  </button>
-                }
-              />
+              cloudLoadError && data.expenses.length === 0 ? (
+                <EmptyState
+                  icon={ReceiptIndianRupee}
+                  title="Unable to load your cloud expenses"
+                  description={cloudLoadError}
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => void retryCloudLoad()}
+                      className="pb-btn-secondary text-sm"
+                    >
+                      {t(lang, 'retry')}
+                    </button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  icon={ReceiptIndianRupee}
+                  title={t(lang, 'noExpensesTitle')}
+                  description={t(lang, 'noExpensesDesc')}
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => setSheetMode('expense')}
+                      className="pb-btn-primary text-sm"
+                    >
+                      <Plus className="h-4 w-4" />
+                      {t(lang, 'addExpenseAction')}
+                    </button>
+                  }
+                />
+              )
             ) : (
               <ul className="divide-y divide-[var(--pb-border)]">
                 {recentTransactions.map((exp) => {

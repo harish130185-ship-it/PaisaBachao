@@ -35,6 +35,8 @@ export const ExpensesPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const {
     data,
+    cloudLoadError,
+    retryCloudLoad,
     updateProfile,
     addCategory,
     updateCategoryLimit,
@@ -326,11 +328,28 @@ export const ExpensesPage: React.FC = () => {
               </div>
 
               {filteredExpenses.length === 0 ? (
-                <EmptyState
-                  icon={Search}
-                  title={t(lang, 'noExpensesTitle')}
-                  description={t(lang, 'noExpensesDesc')}
-                />
+                cloudLoadError && data.expenses.length === 0 ? (
+                  <EmptyState
+                    icon={AlertTriangle}
+                    title="Unable to load your cloud expenses"
+                    description={cloudLoadError}
+                    action={
+                      <button
+                        type="button"
+                        onClick={() => void retryCloudLoad()}
+                        className="pb-btn-secondary text-sm"
+                      >
+                        {t(lang, 'retry')}
+                      </button>
+                    }
+                  />
+                ) : (
+                  <EmptyState
+                    icon={Search}
+                    title={t(lang, 'noExpensesTitle')}
+                    description={t(lang, 'noExpensesDesc')}
+                  />
+                )
               ) : (
                 <>
                   {/* Mobile Card List */}

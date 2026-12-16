@@ -25,6 +25,7 @@ import {
   type WishlistItem,
 } from '@/types/domain';
 import { todayIso } from './format';
+import { isCacheOwnedByUser } from './accountIsolation';
 import { loadScopedUiPrefs, loadUserScopedCache, saveUserScopedCache } from './offlineSync';
 
 export function loadGuestState(): AppDataState {
@@ -160,10 +161,10 @@ export async function loadSupabaseState(
   const defaults = createDefaultAppState();
   const scopedPrefs = loadScopedUiPrefs(userId);
 
-  // If offline right now, return user-scoped cached snapshot if available
+  // If offline right now, return verified user-scoped cached snapshot if available
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     const cached = loadUserScopedCache(userId);
-    if (cached) return cached;
+    if (isCacheOwnedByUser(cached, userId)) return cached;
   }
 
   const { data: existingProfile, error: profileReadError } = await supabase
@@ -174,7 +175,7 @@ export async function loadSupabaseState(
 
   if (profileReadError) {
     const cached = loadUserScopedCache(userId);
-    if (cached && /failed to fetch|network/i.test(profileReadError.message)) {
+    if (isCacheOwnedByUser(cached, userId) && /failed to fetch|network/i.test(profileReadError.message)) {
       return cached;
     }
     throw new Error(

@@ -31,6 +31,11 @@ import {
   saveUserScopedCache,
 } from '@/lib/offlineSync';
 import {
+  buildCloudLoadFallbackState,
+  createBlankAccountState,
+  RequestScopeGuard,
+} from '@/lib/accountIsolation';
+import {
   buildGuestToAccountPreview,
   isGuestMigrationDismissedForUser,
   loadPendingGuestDataForPreview,
@@ -182,6 +187,38 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [offlineSyncState, setOfflineSyncState] = useState<OfflineSyncState>('synced');
 
   const scopeId = user?.id ?? 'guest';
+  const scopeGuardRef = useRef<RequestScopeGuard>(new RequestScopeGuard(scopeId));
+  const verifiedAccountIdRef = useRef<string | null>(null);
+  const cloudLoadErrorRef = useRef<string | null>(null);
+
+  if (scopeGuardRef.current.scopeId !== scopeId) {
+    scopeGuardRef.current.reset(scopeId);
+    verifiedAccountIdRef.current = null;
+    cloudLoadErrorRef.current = null;
+  }
+
+  // Expose blank loading state synchronously during scope transitions so zero frames leak across accounts
+  const userMetaForView = user?.user_metadata as
+    | { full_name?: string; name?: string; avatar_url?: string; picture?: string }
+    | undefined;
+  const scopeMismatch = Boolean(user ? data.profile.id !== user.id : data.profile.id !== 'guest');
+  const exposedData = scopeMismatch
+    ? user
+      ? createBlankAccountState({
+          userId: user.id,
+          email: user.email ?? '',
+          name: resolveAccountDisplayName({
+            fullName: userMetaForView?.full_name,
+            name: userMetaForView?.name,
+            email: user.email ?? '',
+          }),
+          avatarUrl: resolveAccountAvatarUrl({
+            metadataAvatarUrl: userMetaForView?.avatar_url,
+            metadataPicture: userMetaForView?.picture,
+          }),
+        })
+      : createDefaultAppState()
+    : data;
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((tItem) => tItem.id !== id));
@@ -201,6 +238,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const persistLocalExtras = useCallback(
     (next: AppDataState) => {
+      if (next.profile.id !== scopeGuardRef.current.scopeId) {
+        return;
+      }
+      if (user && cloudLoadErrorRef.current && verifiedAccountIdRef.current !== user.id) {
+        return;
+      }
       saveScopedUiPrefs(scopeId, {
         largeTextMode: next.profile.largeTextMode,
         easyMode: next.profile.easyMode,
@@ -228,6 +271,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const commitState = useCallback(
     (updater: (prev: AppDataState) => AppDataState): AppDataState => {
       const next = updater(dataRef.current);
+      if (next.profile.id !== scopeGuardRef.current.scopeId) {
+        return dataRef.current;
+      }
       dataRef.current = next;
       setData(next);
       persistLocalExtras(next);
@@ -324,11 +370,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    const token = scopeGuardRef.current.capture();
     const res = await flushExpenseOutbox({
       userId: user.id,
       cloud,
       existingExpenses: dataRef.current.expenses,
     });
+    if (!scopeGuardRef.current.isCurrent(token)) {
+      return;
+    }
     setPendingSyncCount(res.remainingQueue.length);
 
     if (res.syncedCount > 0) {
@@ -380,7 +430,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [retryOfflineSync, user]);
 
   const hydrate = useCallback(async () => {
+    const token = scopeGuardRef.current.invalidate();
     setLoading(true);
+    cloudLoadErrorRef.current = null;
     setCloudLoadError(null);
     try {
       setHasPendingV1Migration(Boolean(detectPendingV1Data(localStorage)));
@@ -392,10 +444,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const userMeta = user.user_metadata as
         | { full_name?: string; name?: string; avatar_url?: string; picture?: string }
         | undefined;
-      const existingSameUserName =
-        dataRef.current.profile.id === user.id ? dataRef.current.profile.name : null;
-      const existingSameUserAvatar =
-        dataRef.current.profile.id === user.id ? dataRef.current.profile.avatarUrl : null;
+      const isVerifiedSameUser =
+        verifiedAccountIdRef.current === user.id && dataRef.current.profile.id === user.id;
+      const existingSameUserName = isVerifiedSameUser ? dataRef.current.profile.name : null;
+      const existingSameUserAvatar = isVerifiedSameUser ? dataRef.current.profile.avatarUrl : null;
       const resolvedFallbackName = resolveAccountDisplayName({
         profileName: existingSameUserName,
         fullName: userMeta?.full_name,
@@ -408,6 +460,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         metadataPicture: userMeta?.picture,
       });
 
+      // Immediately clear previous account / guest data before the cloud request resolves
+      if (!isVerifiedSameUser) {
+        const blank = createBlankAccountState({
+          userId: user.id,
+          email: user.email ?? '',
+          name: resolvedFallbackName,
+          avatarUrl: resolvedFallbackAvatar,
+        });
+        dataRef.current = blank;
+        setData(blank);
+        setGuestMigrationPreview(null);
+        setPendingSyncCount(0);
+        setOfflineSyncState('synced');
+      }
+
       try {
         const cloudState = await loadSupabaseState(user.id, user.email ?? '', {
           fullName: userMeta?.full_name,
@@ -415,6 +482,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           avatarUrl: userMeta?.avatar_url,
           picture: userMeta?.picture,
         });
+        if (!scopeGuardRef.current.isCurrent(token)) {
+          return;
+        }
         const pendingQ = readOutbox(user.id);
         setPendingSyncCount(pendingQ.length);
 
@@ -429,6 +499,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ? { ...cloudState, expenses: [...pendingAdds, ...cloudState.expenses] }
             : cloudState;
 
+        verifiedAccountIdRef.current = user.id;
+        cloudLoadErrorRef.current = null;
         dataRef.current = mergedState;
         setData(mergedState);
         setOfflineSyncState(
@@ -452,37 +524,47 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           void retryOfflineSync();
         }
       } catch (err) {
-        const fallbackState: AppDataState = {
-          ...dataRef.current,
-          profile: {
-            ...dataRef.current.profile,
-            id: user.id,
-            email: user.email ?? dataRef.current.profile.email,
-            name: resolvedFallbackName,
-            avatarUrl: resolvedFallbackAvatar,
-          },
-        };
+        if (!scopeGuardRef.current.isCurrent(token)) {
+          return;
+        }
+        const fallbackState = buildCloudLoadFallbackState({
+          currentState: dataRef.current,
+          isVerifiedSameAccount: verifiedAccountIdRef.current === user.id,
+          userId: user.id,
+          email: user.email ?? '',
+          fallbackName: resolvedFallbackName,
+          fallbackAvatar: resolvedFallbackAvatar,
+        });
         dataRef.current = fallbackState;
         setData(fallbackState);
+        setGuestMigrationPreview(null);
 
         const msg = err instanceof Error ? err.message : 'Failed to load account data';
+        cloudLoadErrorRef.current = msg;
         setCloudLoadError(msg);
         pushToast(msg, 'error', {
-          label: t(dataRef.current.profile.preferredLanguage, 'retry'),
+          label: t(fallbackState.profile.preferredLanguage, 'retry'),
           onClick: () => {
             void hydrate();
           },
         });
       }
     } else {
+      verifiedAccountIdRef.current = null;
+      cloudLoadErrorRef.current = null;
       const guestState = loadGuestState();
+      if (!scopeGuardRef.current.isCurrent(token)) {
+        return;
+      }
       dataRef.current = guestState;
       setData(guestState);
       setGuestMigrationPreview(null);
       setPendingSyncCount(0);
       setOfflineSyncState('synced');
     }
-    setLoading(false);
+    if (scopeGuardRef.current.isCurrent(token)) {
+      setLoading(false);
+    }
   }, [user, isGuest, pushToast, retryOfflineSync]);
 
   useEffect(() => {
@@ -499,10 +581,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const applyGuestToAccountMigration = async () => {
     if (!user || !supabase || !guestMigrationPreview || !guestMigrationPreview.hasData) return;
+    const token = scopeGuardRef.current.capture();
     try {
       if (guestMigrationPreview.newExpenses.length > 0) {
         const cloud = buildExpenseCloudAdapter();
         for (const e of guestMigrationPreview.newExpenses) {
+          if (!scopeGuardRef.current.isCurrent(token)) return;
           await cloud?.insertExpense({
             user_id: user.id,
             family_id: null,
@@ -525,6 +609,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
+      if (!scopeGuardRef.current.isCurrent(token)) return;
       if (guestMigrationPreview.newIncomes.length > 0) {
         await supabase.from('incomes').insert(
           guestMigrationPreview.newIncomes.map((i) => ({
@@ -538,6 +623,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
+      if (!scopeGuardRef.current.isCurrent(token)) return;
       if (guestMigrationPreview.newGoals.length > 0) {
         await supabase.from('savings_goals').insert(
           guestMigrationPreview.newGoals.map((g) => ({
@@ -551,6 +637,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
+      if (!scopeGuardRef.current.isCurrent(token)) return;
       const defaultListId = dataRef.current.shoppingLists[0]?.id;
       if (defaultListId && guestMigrationPreview.newShoppingItems.length > 0) {
         await supabase.from('shopping_items').insert(
@@ -566,12 +653,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
+      if (!scopeGuardRef.current.isCurrent(token)) return;
       markGuestMigrationHandledForUser(user.id);
       setGuestMigrationPreview(null);
       await hydrate();
-      pushToast('Guest data safely imported without duplicates.', 'success');
+      if (scopeGuardRef.current.isCurrent(token)) {
+        pushToast('Guest data safely imported without duplicates.', 'success');
+      }
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Guest migration failed', 'error');
+      if (scopeGuardRef.current.isCurrent(token)) {
+        pushToast(err instanceof Error ? err.message : 'Guest migration failed', 'error');
+      }
     }
   };
 
@@ -590,6 +682,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       retryFn?: () => Promise<MutationResult>;
       failMessage?: string;
     }): Promise<MutationResult> => {
+      const token = scopeGuardRef.current.capture();
       const snapshot = dataRef.current;
       const next = commitState(params.optimistic);
 
@@ -599,8 +692,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       try {
         await params.cloudWork(next);
+        if (!scopeGuardRef.current.isCurrent(token)) {
+          return { ok: false, error: 'Account changed' };
+        }
         return { ok: true };
       } catch (err) {
+        if (!scopeGuardRef.current.isCurrent(token)) {
+          return { ok: false, error: 'Account changed' };
+        }
         const msg = err instanceof Error ? err.message : 'Cloud sync failed';
         commitState((prev) => params.rollback(prev, snapshot));
         const lang = dataRef.current.profile.preferredLanguage;
@@ -656,6 +755,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    const token = scopeGuardRef.current.capture();
     try {
       const defaultListId = dataRef.current.shoppingLists[0]?.id;
       const { error: profErr } = await supabase
@@ -726,12 +826,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const fresh = await loadSupabaseState(user.id, user.email ?? '');
+      if (!scopeGuardRef.current.isCurrent(token)) return;
+      verifiedAccountIdRef.current = user.id;
       dataRef.current = fresh;
       setData(fresh);
       setHasPendingV1Migration(false);
       pushToast('Migrated PaisaBachao V1 data into your Supabase account.', 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'V1 migration failed', 'error');
+      if (scopeGuardRef.current.isCurrent(token)) {
+        pushToast(err instanceof Error ? err.message : 'V1 migration failed', 'error');
+      }
     }
   };
 
@@ -939,13 +1043,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const applyExpensesState = useCallback(
     (updater: (prev: ExpenseEntry[]) => ExpenseEntry[]) => {
+      if (dataRef.current.profile.id !== scopeGuardRef.current.scopeId) {
+        return;
+      }
       const next = {
         ...dataRef.current,
         expenses: updater(dataRef.current.expenses),
       };
       dataRef.current = next;
       setData(next);
-      if (user) {
+      if (user && verifiedAccountIdRef.current === user.id) {
         saveUserScopedCache(user.id, next);
       }
     },
@@ -954,7 +1061,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const persistGuestExpenses = useCallback(
     (expenses: ExpenseEntry[]) => {
-      if (!user) {
+      if (!user && scopeGuardRef.current.scopeId === 'guest') {
         saveGuestState({ ...dataRef.current, expenses });
       }
     },
@@ -962,6 +1069,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const addExpense = async (expense: Omit<ExpenseEntry, 'id'>): Promise<MutationResult> => {
+    const token = scopeGuardRef.current.capture();
     const entry: ExpenseEntry = {
       ...expense,
       id: `offline-${uid()}`,
@@ -982,14 +1090,24 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       userId: user?.id ?? null,
       familyGroupId: dataRef.current.familyGroup?.id ?? null,
       cloud: buildExpenseCloudAdapter(),
-      applyState: applyExpensesState,
-      persistGuest: persistGuestExpenses,
+      applyState: (updater) => {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
+        applyExpensesState(updater);
+      },
+      persistGuest: (expenses) => {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
+        persistGuestExpenses(expenses);
+      },
       onOfflineQueued: (q) => {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
         setPendingSyncCount(q.length);
         setOfflineSyncState(navigator.onLine ? 'saved_device' : 'waiting_internet');
       },
     });
 
+    if (!scopeGuardRef.current.isCurrent(token)) {
+      return { ok: false, error: 'Account changed' };
+    }
     if (!result.ok) {
       const lang = dataRef.current.profile.preferredLanguage;
       pushToast(`${t(lang, 'saveFailedRestored')} (${result.error ?? ''})`, 'error', {
@@ -1006,6 +1124,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     id: string,
     patch: Partial<ExpenseEntry>,
   ): Promise<MutationResult> => {
+    const token = scopeGuardRef.current.capture();
     const result = await syncUpdateExpense({
       id,
       patch,
@@ -1013,14 +1132,24 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       userId: user?.id ?? null,
       familyGroupId: dataRef.current.familyGroup?.id ?? null,
       cloud: buildExpenseCloudAdapter(),
-      applyState: applyExpensesState,
-      persistGuest: persistGuestExpenses,
+      applyState: (updater) => {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
+        applyExpensesState(updater);
+      },
+      persistGuest: (expenses) => {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
+        persistGuestExpenses(expenses);
+      },
       onOfflineQueued: (q) => {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
         setPendingSyncCount(q.length);
         setOfflineSyncState(navigator.onLine ? 'saved_device' : 'waiting_internet');
       },
     });
 
+    if (!scopeGuardRef.current.isCurrent(token)) {
+      return { ok: false, error: 'Account changed' };
+    }
     if (!result.ok) {
       const lang = dataRef.current.profile.preferredLanguage;
       pushToast(`${t(lang, 'saveFailedRestored')} (${result.error ?? ''})`, 'error', {
@@ -1034,19 +1163,30 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteExpense = async (id: string): Promise<MutationResult> => {
+    const token = scopeGuardRef.current.capture();
     const result = await syncDeleteExpense({
       id,
       previousExpenses: dataRef.current.expenses,
       userId: user?.id ?? null,
       cloud: buildExpenseCloudAdapter(),
-      applyState: applyExpensesState,
-      persistGuest: persistGuestExpenses,
+      applyState: (updater) => {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
+        applyExpensesState(updater);
+      },
+      persistGuest: (expenses) => {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
+        persistGuestExpenses(expenses);
+      },
       onOfflineQueued: (q) => {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
         setPendingSyncCount(q.length);
         setOfflineSyncState(navigator.onLine ? 'saved_device' : 'waiting_internet');
       },
     });
 
+    if (!scopeGuardRef.current.isCurrent(token)) {
+      return { ok: false, error: 'Account changed' };
+    }
     if (!result.ok) {
       const lang = dataRef.current.profile.preferredLanguage;
       pushToast(`${t(lang, 'deleteFailedRestored')} (${result.error ?? ''})`, 'error', {
@@ -1478,6 +1618,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         shoppingItems: snap.shoppingItems,
       }),
       cloudWork: async () => {
+        const token = scopeGuardRef.current.capture();
         const { data: row, error } = await supabase!
           .from('shopping_lists')
           .insert({
@@ -1507,6 +1648,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (cloneErr) throw new Error(cloneErr.message);
         }
         const fresh = await loadSupabaseState(user!.id, user!.email ?? '');
+        if (!scopeGuardRef.current.isCurrent(token)) return;
+        verifiedAccountIdRef.current = user!.id;
         dataRef.current = fresh;
         setData(fresh);
       },
@@ -2118,17 +2261,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pushToast('Sign in with a cloud account to create a multi-user family group.', 'info');
       return;
     }
+    const token = scopeGuardRef.current.capture();
     const { data: row, error } = await supabase
       .from('family_groups')
       .insert({ name: name.trim(), owner_id: user.id, shared_monthly_budget: sharedMonthlyBudget })
       .select()
       .single();
+    if (!scopeGuardRef.current.isCurrent(token)) return;
     if (error) {
       pushToast(error.message, 'error');
       return;
     }
     if (row) {
       const fresh = await loadSupabaseState(user.id, user.email ?? '');
+      if (!scopeGuardRef.current.isCurrent(token)) return;
+      verifiedAccountIdRef.current = user.id;
       dataRef.current = fresh;
       setData(fresh);
       pushToast('Family group created!', 'success');
@@ -2138,10 +2285,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const updateFamilyBudget = async (sharedMonthlyBudget: number) => {
     if (!dataRef.current.familyGroup) return;
     if (user && supabase) {
+      const token = scopeGuardRef.current.capture();
       const { error } = await supabase
         .from('family_groups')
         .update({ shared_monthly_budget: sharedMonthlyBudget })
         .eq('id', dataRef.current.familyGroup.id);
+      if (!scopeGuardRef.current.isCurrent(token)) return;
       if (error) {
         pushToast(error.message, 'error');
         return;
@@ -2162,6 +2311,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!user || !supabase || !dataRef.current.familyGroup) {
       throw new Error('Create a family group while signed in first.');
     }
+    const token = scopeGuardRef.current.capture();
     const code = `PB-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
     const { error } = await supabase.from('family_invites').insert({
       family_id: dataRef.current.familyGroup.id,
@@ -2172,6 +2322,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     if (error) throw error;
     const fresh = await loadSupabaseState(user.id, user.email ?? '');
+    if (!scopeGuardRef.current.isCurrent(token)) return code;
+    verifiedAccountIdRef.current = user.id;
     dataRef.current = fresh;
     setData(fresh);
     return code;
@@ -2179,11 +2331,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const acceptFamilyInvite = async (inviteCode: string) => {
     if (!user || !supabase) throw new Error('Sign in required to accept a family invite.');
+    const token = scopeGuardRef.current.capture();
     const { error } = await supabase.rpc('accept_family_invite', {
       invite_code_input: inviteCode.trim().toUpperCase(),
     });
     if (error) throw error;
     const fresh = await loadSupabaseState(user.id, user.email ?? '');
+    if (!scopeGuardRef.current.isCurrent(token)) return;
+    verifiedAccountIdRef.current = user.id;
     dataRef.current = fresh;
     setData(fresh);
     pushToast('Joined family group successfully!', 'success');
@@ -2195,6 +2350,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     allowanceLimit?: number | null,
   ) => {
     if (!user || !supabase) return;
+    const token = scopeGuardRef.current.capture();
     const { error } = await supabase
       .from('family_members')
       .update({
@@ -2202,11 +2358,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...(allowanceLimit !== undefined ? { allowance_limit: allowanceLimit } : {}),
       })
       .eq('id', memberId);
+    if (!scopeGuardRef.current.isCurrent(token)) return;
     if (error) {
       pushToast(error.message, 'error');
       return;
     }
     const fresh = await loadSupabaseState(user.id, user.email ?? '');
+    if (!scopeGuardRef.current.isCurrent(token)) return;
+    verifiedAccountIdRef.current = user.id;
     dataRef.current = fresh;
     setData(fresh);
     pushToast('Member permissions updated.', 'success');
@@ -2214,12 +2373,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const removeFamilyMember = async (memberId: string) => {
     if (!user || !supabase) return;
+    const token = scopeGuardRef.current.capture();
     const { error } = await supabase.from('family_members').delete().eq('id', memberId);
+    if (!scopeGuardRef.current.isCurrent(token)) return;
     if (error) {
       pushToast(error.message, 'error');
       return;
     }
     const fresh = await loadSupabaseState(user.id, user.email ?? '');
+    if (!scopeGuardRef.current.isCurrent(token)) return;
+    verifiedAccountIdRef.current = user.id;
     dataRef.current = fresh;
     setData(fresh);
   };
@@ -2258,6 +2421,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const restoreFromBackupJson = async (jsonText: string) => {
     const parsed = JSON.parse(jsonText);
+    const activeScope = user?.id ?? 'guest';
     if (
       parsed &&
       typeof parsed === 'object' &&
@@ -2265,9 +2429,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       typeof parsed.budget === 'number'
     ) {
       const converted = migrateV1ObjectToV2(parsed);
-      dataRef.current = converted;
-      setData(converted);
-      persistLocalExtras(converted);
+      const scoped: AppDataState = {
+        ...converted,
+        profile: { ...converted.profile, id: activeScope },
+      };
+      dataRef.current = scoped;
+      setData(scoped);
+      persistLocalExtras(scoped);
       pushToast('Restored PaisaBachao V1 backup successfully.', 'success');
       return;
     }
@@ -2276,7 +2444,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const restored: AppDataState = {
         ...defaults,
         ...parsed,
-        profile: { ...defaults.profile, ...parsed.profile },
+        profile: { ...defaults.profile, ...parsed.profile, id: activeScope },
       };
       dataRef.current = restored;
       setData(restored);
@@ -2290,8 +2458,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   return (
     <DataContext.Provider
       value={{
-        data,
-        loading,
+        data: exposedData,
+        loading: loading || scopeMismatch,
         cloudLoadError,
         retryCloudLoad: hydrate,
         isOnline,

@@ -148,11 +148,15 @@ export function loadUserScopedCache(
   userId: string,
   storage: Pick<Storage, 'getItem'> | null = getSafeLocalStorage(),
 ): AppDataState | null {
-  if (!storage) return null;
+  if (!storage || !userId || userId === 'guest') return null;
   try {
     const raw = storage.getItem(getUserCacheKey(userId));
     if (!raw) return null;
-    return JSON.parse(raw) as AppDataState;
+    const parsed = JSON.parse(raw) as AppDataState;
+    if (!parsed || typeof parsed !== 'object' || parsed.profile?.id !== userId) {
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
