@@ -77,9 +77,26 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
+    const isEnter =
+      e.key === 'Enter' ||
+      e.key === 'enter' ||
+      e.code === 'Enter' ||
+      e.code === 'NumpadEnter' ||
+      e.keyCode === 13;
+    if (isEnter) {
       // Done/Enter calculates Amount only; never submits/saves the expense form.
       e.preventDefault();
+      e.nativeEvent.preventDefault();
+      e.stopPropagation();
+      evaluateInPlace(e.currentTarget.value);
+    }
+  };
+
+  const handleKeyPress = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' || e.charCode === 13 || e.keyCode === 13) {
+      e.preventDefault();
+      e.nativeEvent.preventDefault();
+      e.stopPropagation();
       evaluateInPlace(e.currentTarget.value);
     }
   };
@@ -158,6 +175,7 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
           }}
           onBlur={handleBlur}
           onKeyDown={handleKeyDown}
+          onKeyPress={handleKeyPress}
           placeholder={placeholder}
           className={
             isSheet

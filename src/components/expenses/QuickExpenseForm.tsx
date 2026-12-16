@@ -160,8 +160,22 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const calculateAmountInPlaceOnly = () => {
+    if (!rawAmountRef.current.trim()) {
+      setAmountError(null);
+      return;
+    }
+    const calcOnly = evaluateAmountExpression(rawAmountRef.current, lang);
+    if (calcOnly.ok) {
+      rawAmountRef.current = calcOnly.formatted;
+      setAmount(calcOnly.formatted);
+      setAmountError(null);
+    } else {
+      setAmountError(calcOnly.error);
+    }
+  };
+
+  const handleSave = async () => {
     // Always evaluate the current raw expression first (supports direct Save without blur)
     const calc = evaluateAmountExpression(rawAmountRef.current, lang);
     if (!calc.ok) {
@@ -206,7 +220,17 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         : 'e.g. Milk, Vegetables, Petrol';
 
   return (
-    <form onSubmit={handleSubmit} noValidate className="pb-card p-4 sm:p-6 space-y-4">
+    <form
+      onSubmit={(e) => {
+        // Prevent implicit Enter/Done submission from the Amount field; only Save button saves.
+        e.preventDefault();
+        if (document.activeElement === amountInputRef.current) {
+          calculateAmountInPlaceOnly();
+        }
+      }}
+      noValidate
+      className="pb-card p-4 sm:p-6 space-y-4"
+    >
       {!compactHeader ? (
         <div className="flex items-center justify-between gap-2">
           <h2 className="pb-heading-section">
@@ -512,8 +536,9 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       {/* Primary Save */}
       <div className="flex flex-wrap items-center gap-2.5 pt-1">
         <button
-          type="submit"
+          type="button"
           disabled={saving}
+          onClick={() => void handleSave()}
           className="pb-btn-primary flex-1 sm:flex-initial sm:min-w-[200px]"
         >
           <Plus className="h-5 w-5" />

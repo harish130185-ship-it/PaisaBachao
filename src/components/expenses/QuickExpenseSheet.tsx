@@ -116,8 +116,22 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
 
   if (!open) return null;
 
-  const handleSaveForm = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const calculateSheetAmountOnly = () => {
+    if (!rawAmountRef.current.trim()) {
+      setAmountError(null);
+      return;
+    }
+    const calcOnly = evaluateAmountExpression(rawAmountRef.current, lang);
+    if (calcOnly.ok) {
+      rawAmountRef.current = calcOnly.formatted;
+      setAmount(calcOnly.formatted);
+      setAmountError(null);
+    } else {
+      setAmountError(calcOnly.error);
+    }
+  };
+
+  const handleSaveForm = async () => {
     if (submittingRef.current) return;
 
     // Direct Save always evaluates current expression first and preserves invalid formula
@@ -389,7 +403,17 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
         </div>
 
         {tab === 'form' ? (
-          <form onSubmit={handleSaveForm} noValidate className="p-5 space-y-5">
+          <form
+            onSubmit={(e) => {
+              // Prevent implicit Enter/Done submission from the Amount field; only Save button saves.
+              e.preventDefault();
+              if (document.activeElement === amountRef.current) {
+                calculateSheetAmountOnly();
+              }
+            }}
+            noValidate
+            className="p-5 space-y-5"
+          >
             {/* Entry Type Pill Bar */}
             <div className="grid grid-cols-3 gap-2 rounded-2xl bg-[var(--pb-surface-muted)] p-1">
               {(
@@ -660,7 +684,12 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
             </div>
 
             <div className="flex items-center gap-2.5 pt-1">
-              <button type="submit" disabled={saving} className="pb-btn-primary flex-1">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleSaveForm()}
+                className="pb-btn-primary flex-1"
+              >
                 <Plus className="h-5 w-5" />
                 {saving
                   ? '...'

@@ -256,8 +256,7 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     setEditingDraft(draft);
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveEdit = () => {
     if (!editingDraft) return;
     const calc = evaluateAmountExpression(editRawAmountRef.current, lang);
     if (!calc.ok) {
@@ -507,7 +506,17 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
         >
           <form
             noValidate
-            onSubmit={handleSaveEdit}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const calcOnly = evaluateAmountExpression(editRawAmountRef.current, lang);
+              if (calcOnly.ok) {
+                editRawAmountRef.current = calcOnly.formatted;
+                setEditAmount(calcOnly.formatted);
+                setEditAmountError(null);
+              } else {
+                setEditAmountError(calcOnly.error);
+              }
+            }}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-5 shadow-2xl space-y-4"
           >
@@ -627,7 +636,11 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
               >
                 Cancel
               </button>
-              <button type="submit" className="pb-btn-primary text-sm">
+              <button
+                type="button"
+                onClick={handleSaveEdit}
+                className="pb-btn-primary text-sm"
+              >
                 Update Suggestion
               </button>
             </div>
