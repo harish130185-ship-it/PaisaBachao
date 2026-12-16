@@ -43,6 +43,7 @@ import {
   type GuestMigrationPreview,
 } from '@/lib/guestMigration';
 import { t } from '@/lib/i18n';
+import { setAndroidActiveProfileScope } from '@/lib/androidBridge';
 import type {
   AppDataState,
   BillHistoryEntry,
@@ -566,6 +567,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setLoading(false);
     }
   }, [user, isGuest, pushToast, retryOfflineSync]);
+
+  useEffect(() => {
+    setAndroidActiveProfileScope(scopeId);
+  }, [scopeId]);
 
   useEffect(() => {
     let cancelled = false;

@@ -3,6 +3,7 @@ import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { apiFetch } from '@/lib/api';
 import { clearAuthenticatedCachesOnSignOut } from '@/lib/offlineSync';
+import { setAndroidActiveProfileScope } from '@/lib/androidBridge';
 
 const GUEST_MODE_KEY = 'paisabachao-guest-active';
 
@@ -220,6 +221,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOut = async () => {
     exitGuestMode();
+    setAndroidActiveProfileScope('');
     clearAuthenticatedCachesOnSignOut();
     if (supabase) {
       await supabase.auth.signOut();

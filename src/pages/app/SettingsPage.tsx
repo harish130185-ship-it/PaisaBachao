@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Download, RotateCcw, Smartphone, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { NotificationAccessSettingsCard } from '@/components/settings/NotificationAccessSettingsCard';
 import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -267,6 +268,9 @@ export const SettingsPage: React.FC = () => {
             Save All Settings
           </button>
         </form>
+
+        {/* Android Payment Notification Access (Opt-in, Default OFF, Honest on Web) */}
+        <NotificationAccessSettingsCard />
 
         {/* User-controlled PWA Install */}
         <div className="pb-card p-6 space-y-3">

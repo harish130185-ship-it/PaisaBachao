@@ -1,0 +1,584 @@
+import type { ExpenseEntry, PaymentMethod } from '@/types/domain';
+import { DEFAULT_TIMEZONE, todayIso } from './format';
+import { toPaise } from './finance';
+
+export interface SupportedPaymentSource {
+  id: string;
+  label: string;
+  packageNames: string[];
+  defaultMethod: PaymentMethod;
+}
+
+/**
+ * Explicit allowlist of supported Indian payment & bank apps.
+ * Messaging, SMS/OTP, email, and arbitrary apps are strictly excluded.
+ */
+export const SUPPORTED_PAYMENT_SOURCES: SupportedPaymentSource[] = [
+  {
+    id: 'gpay',
+    label: 'Google Pay',
+    packageNames: ['com.google.android.apps.nbu.paisa.user'],
+    defaultMethod: 'upi',
+  },
+  {
+    id: 'phonepe',
+    label: 'PhonePe',
+    packageNames: ['com.phonepe.app'],
+    defaultMethod: 'upi',
+  },
+  {
+    id: 'paytm',
+    label: 'Paytm',
+    packageNames: ['net.one97.paytm'],
+    defaultMethod: 'upi',
+  },
+  {
+    id: 'bhim',
+    label: 'BHIM UPI',
+    packageNames: ['in.org.npci.upiapp'],
+    defaultMethod: 'upi',
+  },
+  {
+    id: 'amazonpay',
+    label: 'Amazon Pay',
+    packageNames: ['in.amazon.mShop.android.shopping'],
+    defaultMethod: 'upi',
+  },
+  {
+    id: 'cred',
+    label: 'CRED',
+    packageNames: ['com.dreamplug.androidapp'],
+    defaultMethod: 'card',
+  },
+  {
+    id: 'hdfc',
+    label: 'HDFC Bank',
+    packageNames: ['com.snapwork.hdfc'],
+    defaultMethod: 'netbanking',
+  },
+  {
+    id: 'icici',
+    label: 'ICICI Bank',
+    packageNames: ['com.csam.icici.bank.imobile'],
+    defaultMethod: 'netbanking',
+  },
+  {
+    id: 'sbi',
+    label: 'SBI',
+    packageNames: ['com.sbi.lotusintouch', 'com.sbi.upi'],
+    defaultMethod: 'netbanking',
+  },
+  {
+    id: 'axis',
+    label: 'Axis Bank',
+    packageNames: ['com.axis.mobile'],
+    defaultMethod: 'netbanking',
+  },
+  {
+    id: 'kotak',
+    label: 'Kotak Bank',
+    packageNames: [
+      'com.msf.kbank.mobile',
+      'com.kotak811mobilebankingapp.instantsavingsupiscanandpay',
+    ],
+    defaultMethod: 'netbanking',
+  },
+];
+
+export interface ReviewTransactionDraft {
+  id: string;
+  amount: number;
+  merchant: string; // Empty string '' when unknown or redacted — never guessed
+  sourceAppId: string;
+  sourceLabel: string;
+  mergedSources: string[];
+  paymentMethod: PaymentMethod;
+  category: string;
+  occurredAt: string; // ISO string
+  date: string; // YYYY-MM-DD (Asia/Kolkata)
+  refHash: string | null; // SHA-256 prefix digest of verified UTR/Ref ONLY
+  mergedRefHashes: string[];
+  possibleDuplicate: boolean;
+  duplicateGroupId: string | null;
+  duplicateReason: 'pending_match' | 'existing_expense' | null;
+  approvalClientMutationId: string;
+  notes?: string;
+  status: 'pending';
+}
+
+export interface NotificationAlertInput {
+  packageName: string;
+  title?: string | null;
+  text?: string | null;
+  timestampMs?: number;
+  enabledSourceIds: string[];
+  availableCategories?: string[];
+  timeZone?: string;
+}
+
+export const DUPLICATE_WINDOW_MS = 15 * 60 * 1000;
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function rotr(x: number, n: number): number {
+  return (x >>> n) | (x << (32 - n));
+}
+
+/**
+ * Pure synchronous SHA-256 hex digest (UTF-8) matching JVM MessageDigest("SHA-256").
+ * Used strictly on normalized payment reference IDs so raw references are never stored.
+ */
+export function sha256HexPrefix(input: string, length = 24): string {
+  const bytes = new TextEncoder().encode(input);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+
+  const view = new DataView(padded.buffer);
+  const high = Math.floor(bitLen / 0x100000000);
+  const low = bitLen >>> 0;
+  view.setUint32(paddedLen - 8, high, false);
+  view.setUint32(paddedLen - 4, low, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i += 1) {
+      const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + s1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (s0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  const hex = [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((v) => v.toString(16).padStart(8, '0'))
+    .join('');
+  return hex.slice(0, length);
+}
+
+const OTP_BLOCK_RE =
+  /\b(otp|one[\s-]?time[\s-]?password|verification\s+code|login\s+code|security\s+code|mpin|upi\s*pin|cvv|2fa|passcode|do\s+not\s+share|secret\s+code|reset\s+password|enter\s+code)\b/i;
+
+const INCOMING_BLOCK_RE =
+  /\b(received|credited|deposited|sent\s+you|paid\s+you|added\s+to\s+your|credit\s+alert|cashback|reward|won\s+₹|won\s+rs)\b/i;
+
+const REFUND_BLOCK_RE =
+  /\b(refund|refunded|reversal|reversed|auto[\s-]?reversal|chargeback|money\s+back)\b/i;
+
+const REQUEST_BLOCK_RE =
+  /\b(request(?:ed|ing)?|collect\s+request|approve\s+payment|mandate\s+created|autopay\s+scheduled|payment\s+reminder|bill\s+generated|due\s+on|will\s+be\s+debited|to\s+pay\s+click)\b/i;
+
+const FAILED_OR_PENDING_BLOCK_RE =
+  /\b(failed|declined|unsuccessful|pending|processing|initiated|in\s+progress|cancelled|canceled|timed?\s*out|expired|not\s+completed|could\s+not|unable\s+to|insufficient|rejected|on\s+hold)\b/i;
+
+const OUTGOING_SUCCESS_RE =
+  /\b(paid|debited|spent|sent|transferred|purchase\s+of|payment\s+successful|txn\s+successful|completed)\b/i;
+
+const CURRENCY_AMOUNT_RE =
+  /(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi;
+
+const VERIFIED_REF_RE =
+  /\b(?:utr(?:\s*no\.?)?|upi\s*ref(?:\s*no\.?)?|ref(?:\s*no\.?|\s*id)?|reference(?:\s*no\.?|\s*id)?|rrn|txn\s*id|transaction\s*id)\s*[:#\-]?\s*([a-z0-9]{8,24})\b/i;
+
+const MERCHANT_EXTRACT_PATTERNS: RegExp[] = [
+  /\bpaid\s+(?:₹|rs\.?|inr)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+to\s+([^,|\n]{2,80})/i,
+  /\bsent\s+(?:₹|rs\.?|inr)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+to\s+([^,|\n]{2,80})/i,
+  /\bspent\s+(?:₹|rs\.?|inr)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+(?:at|on)\s+([^,|\n]{2,80})/i,
+  /\bdebited.*?\b(?:to|at|towards|info:?)\s+([^,|\n]{2,80})/i,
+  /\bto\s+([^,|\n]{2,80})/i,
+  /\bat\s+([^,|\n]{2,80})/i,
+];
+
+const MERCHANT_STOP_RE =
+  /\b(on|via|ref|utr|rrn|txn|transaction|using|from|a\/c|acct|account|card|upi|bal|avl|available|if\s+not|not\s+you|successful|successfully|completed|ending)\b/i;
+
+const CATEGORY_KEYWORD_MAP: Array<{ category: string; pattern: RegExp }> = [
+  { category: 'Grocery', pattern: /\b(blinkit|zepto|instamart|bigbasket|dmart|jiomart|grocer|kirana|mart|supermarket)\b/i },
+  { category: 'Food', pattern: /\b(swiggy|zomato|restaurant|cafe|coffee|bakery|hotel|dhaba|pizza|burger|starbucks)\b/i },
+  { category: 'Petrol', pattern: /\b(petrol|diesel|fuel|hpcl|bpcl|iocl|indian\s*oil|shell|bharat\s*petro)\b/i },
+  { category: 'Travel', pattern: /\b(uber|ola|rapido|irctc|metro|indigo|makemytrip|redbus|toll|fastag)\b/i },
+  { category: 'Medicine', pattern: /\b(apollo|pharmeasy|1mg|medplus|pharmacy|chemist|hospital|clinic|medical)\b/i },
+  { category: 'Electricity', pattern: /\b(bescom|mahavitaran|tata\s*power|electricity|power\s*bill|bses|adani\s*elec)\b/i },
+  { category: 'Mobile', pattern: /\b(jio|airtel|vodafone|bsnl|recharge|broadband|fibernet)\b/i },
+  { category: 'Shopping', pattern: /\b(amazon|flipkart|myntra|ajio|meesho|nykaa|croma|reliance\s*digital)\b/i },
+  { category: 'Entertainment', pattern: /\b(netflix|spotify|hotstar|prime\s*video|bookmyshow|pvr|inox|youtube)\b/i },
+];
+
+export function findSupportedSourceByPackage(packageName: string): SupportedPaymentSource | null {
+  const pkg = (packageName || '').trim();
+  if (!pkg) return null;
+  return SUPPORTED_PAYMENT_SOURCES.find((src) => src.packageNames.includes(pkg)) ?? null;
+}
+
+/**
+ * Removes UPI IDs, account/card numbers, phone numbers, and OTP-like digit strings.
+ * If merchant is unknown or fully sensitive, returns '' (editable blank).
+ */
+export function sanitizeMerchantName(raw?: string | null): string {
+  if (!raw) return '';
+  let cleaned = raw.trim();
+
+  // Strip full UPI IDs before sentence-period splitting so "name.12@okbank" is completely removed
+  cleaned = cleaned.replace(/\S+@\S+/g, ' ');
+
+  // Truncate at sentence boundary (period followed by space or end)
+  const sentIdx = cleaned.search(/\.(?:\s|$)/);
+  if (sentIdx !== -1) {
+    cleaned = cleaned.slice(0, sentIdx).trim();
+  }
+
+  // Truncate at metadata delimiters (ref, utr, on date, from a/c, etc.)
+  const stopMatch = cleaned.match(MERCHANT_STOP_RE);
+  if (stopMatch && typeof stopMatch.index === 'number') {
+    cleaned = cleaned.slice(0, stopMatch.index).trim();
+  }
+
+  // Strip masked account/card fragments and long digit sequences
+  cleaned = cleaned
+    .replace(/\b(?:x+|\*{2,})\s*\d{2,6}\b/gi, '')
+    .replace(/\b\+?\d[\d\s\-]{5,}\d\b/g, '')
+    .replace(/[^\p{L}\p{N}\s&'.-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—:;,./]+|[\s\-–—:;,./]+$/g, '')
+    .trim();
+
+  if (cleaned.length < 2) return '';
+  // Reject generic placeholders
+  if (/^(your|account|bank|a\/c|card|upi|merchant|payment|user|self|wallet|inr|rs)$/i.test(cleaned)) {
+    return '';
+  }
+  return cleaned.slice(0, 48);
+}
+
+export function extractVerifiedReferenceHash(text: string): string | null {
+  const match = text.match(VERIFIED_REF_RE);
+  const rawRef = match?.[1]?.trim().toUpperCase();
+  if (!rawRef || rawRef.length < 8) return null;
+  return sha256HexPrefix(rawRef, 24);
+}
+
+export function suggestCategoryForMerchant(
+  merchant: string,
+  availableCategories?: string[],
+): string {
+  const fallback =
+    availableCategories?.includes('Other')
+      ? 'Other'
+      : availableCategories?.[0] || 'Other';
+
+  if (!merchant) return fallback;
+  for (const rule of CATEGORY_KEYWORD_MAP) {
+    if (rule.pattern.test(merchant)) {
+      if (!availableCategories || availableCategories.includes(rule.category)) {
+        return rule.category;
+      }
+    }
+  }
+  return fallback;
+}
+
+function formatDateInTz(ms: number, timeZone = DEFAULT_TIMEZONE): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(ms));
+  } catch {
+    return todayIso(timeZone);
+  }
+}
+
+const BALANCE_CLAUSE_RE =
+  /\b(?:avl\.?|available|closing|updated|current|rem\.?|remaining|total)\s+(?:bal(?:ance)?|limit)\s*[:\-]?\s*(?:is\s*)?(?:₹|rs\.?|inr)?\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?/gi;
+
+function parseSingleOutgoingAmount(combinedText: string): number | null {
+  // Remove balance/limit snippets first so only transaction amount(s) remain
+  const withoutBalances = combinedText.replace(BALANCE_CLAUSE_RE, ' ');
+  CURRENCY_AMOUNT_RE.lastIndex = 0;
+  const values: number[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = CURRENCY_AMOUNT_RE.exec(withoutBalances)) !== null) {
+    const rawNum = match[1].replace(/,/g, '');
+    const parsed = Number(rawNum);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      values.push(Math.round((parsed + Number.EPSILON) * 100) / 100);
+    }
+  }
+  if (values.length === 0) return null;
+
+  const uniquePaise = new Set(values.map((v) => toPaise(v)));
+  // Ambiguous multiple distinct amounts (not balance): never guess!
+  if (uniquePaise.size !== 1) return null;
+
+  return values[0];
+}
+
+function extractPaymentMethodFromText(combinedText: string, defaultMethod: PaymentMethod): PaymentMethod {
+  if (/\bupi\b/i.test(combinedText)) return 'upi';
+  if (/\b(?:credit\s+card|debit\s+card|card\s+ending|pos)\b/i.test(combinedText)) return 'card';
+  return defaultMethod;
+}
+
+/**
+ * Parses a notification alert strictly in memory and returns ONLY sanitized metadata.
+ * Raw notification text, OTPs, account/card numbers, and full UPI IDs are discarded.
+ */
+export function parsePaymentNotificationAlert(
+  input: NotificationAlertInput,
+): ReviewTransactionDraft | null {
+  const source = findSupportedSourceByPackage(input.packageName);
+  if (!source) return null;
+  if (!input.enabledSourceIds.includes(source.id)) return null;
+
+  const combined = `${input.title ?? ''} ${input.text ?? ''}`.replace(/\s+/g, ' ').trim();
+  if (!combined) return null;
+
+  // Strict privacy & status exclusions
+  if (OTP_BLOCK_RE.test(combined)) return null;
+  if (REFUND_BLOCK_RE.test(combined)) return null;
+  if (REQUEST_BLOCK_RE.test(combined)) return null;
+  if (FAILED_OR_PENDING_BLOCK_RE.test(combined)) return null;
+  if (INCOMING_BLOCK_RE.test(combined)) return null;
+
+  // Require clear outgoing payment verb/status
+  if (!OUTGOING_SUCCESS_RE.test(combined)) return null;
+
+  const amount = parseSingleOutgoingAmount(combined);
+  if (amount === null || amount <= 0) return null;
+
+  let rawMerchant = '';
+  for (const pat of MERCHANT_EXTRACT_PATTERNS) {
+    const m = combined.match(pat);
+    if (m?.[1]) {
+      rawMerchant = m[1];
+      break;
+    }
+  }
+  const merchant = sanitizeMerchantName(rawMerchant);
+  const refHash = extractVerifiedReferenceHash(combined);
+  const timestampMs =
+    typeof input.timestampMs === 'number' && Number.isFinite(input.timestampMs)
+      ? input.timestampMs
+      : Date.now();
+  const occurredAt = new Date(timestampMs).toISOString();
+  const date = formatDateInTz(timestampMs, input.timeZone ?? DEFAULT_TIMEZONE);
+  const paymentMethod = extractPaymentMethodFromText(combined, source.defaultMethod);
+  const category = suggestCategoryForMerchant(merchant, input.availableCategories);
+
+  // Deterministic id when verified refHash exists; otherwise unique per source+time+amount
+  const draftId = refHash
+    ? `rev-ref-${refHash}`
+    : `rev-${source.id}-${sha256HexPrefix(`${source.id}|${toPaise(amount)}|${Math.floor(timestampMs / 1000)}|${merchant}`, 16)}`;
+
+  return {
+    id: draftId,
+    amount,
+    merchant,
+    sourceAppId: source.id,
+    sourceLabel: source.label,
+    mergedSources: [source.label],
+    paymentMethod,
+    category,
+    occurredAt,
+    date,
+    refHash,
+    mergedRefHashes: refHash ? [refHash] : [],
+    possibleDuplicate: false,
+    duplicateGroupId: null,
+    duplicateReason: null,
+    approvalClientMutationId: `review-draft-${draftId}`,
+    status: 'pending',
+  };
+}
+
+export type MergeDraftOutcome =
+  | 'added'
+  | 'added_possible_duplicate'
+  | 'merged_verified_ref'
+  | 'already_approved';
+
+/**
+ * Merges UPI + bank alerts ONLY on exact verified reference hash match.
+ * Without a matching reference, keeps entries separate and flags possible duplicate
+ * when amount + time window match. Two distinct verified refs are treated as distinct payments.
+ */
+export function mergeOrFlagReviewDraft(
+  existingDrafts: ReviewTransactionDraft[],
+  approvedRefHashes: string[],
+  incoming: ReviewTransactionDraft,
+  duplicateWindowMs = DUPLICATE_WINDOW_MS,
+): { drafts: ReviewTransactionDraft[]; outcome: MergeDraftOutcome } {
+  const approvedSet = new Set(approvedRefHashes);
+  if (incoming.refHash && approvedSet.has(incoming.refHash)) {
+    return { drafts: existingDrafts, outcome: 'already_approved' };
+  }
+
+  // Exact verified reference match -> merge into a single suggestion
+  if (incoming.refHash) {
+    const matchIdx = existingDrafts.findIndex(
+      (d) =>
+        d.refHash === incoming.refHash ||
+        (d.mergedRefHashes && d.mergedRefHashes.includes(incoming.refHash!)),
+    );
+    if (matchIdx !== -1) {
+      const target = existingDrafts[matchIdx];
+      const mergedSources = Array.from(
+        new Set([...(target.mergedSources ?? [target.sourceLabel]), ...(incoming.mergedSources ?? [incoming.sourceLabel])]),
+      );
+      const mergedRefHashes = Array.from(
+        new Set([...(target.mergedRefHashes ?? []), ...(incoming.mergedRefHashes ?? [])]),
+      );
+      const bestMerchant = target.merchant || incoming.merchant || '';
+      const updated: ReviewTransactionDraft = {
+        ...target,
+        merchant: bestMerchant,
+        sourceLabel: mergedSources.join(' + '),
+        mergedSources,
+        mergedRefHashes,
+        // Prefer UPI label/method when merging bank + UPI alert
+        paymentMethod: target.paymentMethod === 'upi' || incoming.paymentMethod === 'upi' ? 'upi' : target.paymentMethod,
+      };
+      const copy = [...existingDrafts];
+      copy[matchIdx] = updated;
+      return { drafts: copy, outcome: 'merged_verified_ref' };
+    }
+  }
+
+  // Skip exact duplicate draft ID (e.g., same notification re-delivered)
+  if (existingDrafts.some((d) => d.id === incoming.id)) {
+    return { drafts: existingDrafts, outcome: 'merged_verified_ref' };
+  }
+
+  // Check for possible duplicate (NO merging!): same paise amount within window unless BOTH have different verified refs
+  const incomingPaise = toPaise(incoming.amount);
+  const incomingMs = Date.parse(incoming.occurredAt);
+  const potentialMatchIdx = existingDrafts.findIndex((d) => {
+    if (toPaise(d.amount) !== incomingPaise) return false;
+    const existingMs = Date.parse(d.occurredAt);
+    if (Number.isFinite(incomingMs) && Number.isFinite(existingMs)) {
+      if (Math.abs(incomingMs - existingMs) > duplicateWindowMs) return false;
+    } else if (d.date !== incoming.date) {
+      return false;
+    }
+    // Two distinct verified references prove two separate transactions
+    if (d.refHash && incoming.refHash && d.refHash !== incoming.refHash) {
+      return false;
+    }
+    return true;
+  });
+
+  if (potentialMatchIdx !== -1) {
+    const existing = existingDrafts[potentialMatchIdx];
+    const groupId = existing.duplicateGroupId || `dup-${existing.id}`;
+    const flaggedIncoming: ReviewTransactionDraft = {
+      ...incoming,
+      possibleDuplicate: true,
+      duplicateGroupId: groupId,
+      duplicateReason: 'pending_match',
+    };
+    const flaggedExisting: ReviewTransactionDraft = {
+      ...existing,
+      possibleDuplicate: true,
+      duplicateGroupId: groupId,
+      duplicateReason: existing.duplicateReason ?? 'pending_match',
+    };
+    const copy = [...existingDrafts];
+    copy[potentialMatchIdx] = flaggedExisting;
+    return {
+      drafts: [flaggedIncoming, ...copy],
+      outcome: 'added_possible_duplicate',
+    };
+  }
+
+  return { drafts: [incoming, ...existingDrafts], outcome: 'added' };
+}
+
+/**
+ * Flags pending drafts that match an already-saved expense (same date + exact paise amount,
+ * different mutation id) so users can double-check before approving. Never auto-merges or removes.
+ */
+export function flagDraftsAgainstExistingExpenses(
+  drafts: ReviewTransactionDraft[],
+  expenses: ExpenseEntry[],
+): ReviewTransactionDraft[] {
+  return drafts.map((d) => {
+    const paise = toPaise(d.amount);
+    const matchesExisting = expenses.some(
+      (e) =>
+        e.clientMutationId !== d.approvalClientMutationId &&
+        (e.transactionType ?? 'expense') === 'expense' &&
+        e.date === d.date &&
+        toPaise(e.amount) === paise,
+    );
+    if (matchesExisting && !d.possibleDuplicate) {
+      return {
+        ...d,
+        possibleDuplicate: true,
+        duplicateGroupId: d.duplicateGroupId ?? `exp-${d.date}-${paise}`,
+        duplicateReason: 'existing_expense',
+      };
+    }
+    return d;
+  });
+}

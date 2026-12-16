@@ -1,0 +1,381 @@
+import { describe, expect, it } from 'vitest';
+import {
+  mergeOrFlagReviewDraft,
+  parsePaymentNotificationAlert,
+  sanitizeMerchantName,
+} from '@/lib/paymentNotificationParser';
+import {
+  approveReviewDraft,
+  clearAuthenticatedReviewDataOnSignOut,
+  clearReviewDataForScope,
+  ingestSanitizedDraftsForScope,
+  loadReviewDrafts,
+} from '@/lib/reviewTransactionsStore';
+import { computeMonthlyFinancialSummary } from '@/lib/finance';
+import { createDefaultAppState } from '@/lib/migrationV1';
+import type { ExpenseEntry } from '@/types/domain';
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    key: (i: number) => Array.from(map.keys())[i] ?? null,
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+  };
+}
+
+describe('payment notification parser & review transactions safety', () => {
+  const baseTime = Date.parse('2026-12-16T09:30:00.000Z');
+
+  it('ignores OTPs, chats/SMS apps, unselected apps, and non-outgoing/unclear alerts', () => {
+    const enabled = ['gpay', 'hdfc'];
+
+    // Unselected supported app (PhonePe not enabled)
+    expect(
+      parsePaymentNotificationAlert({
+        packageName: 'com.phonepe.app',
+        title: 'Paid ₹250.00 to Zomato',
+        text: 'UPI Ref 123456789012',
+        timestampMs: baseTime,
+        enabledSourceIds: enabled,
+      }),
+    ).toBeNull();
+
+    // Chat / SMS / OTP apps never allowed even if text looks like payment
+    expect(
+      parsePaymentNotificationAlert({
+        packageName: 'com.whatsapp',
+        title: 'Mom',
+        text: 'Paid ₹500 to Ravi',
+        timestampMs: baseTime,
+        enabledSourceIds: [...enabled, 'whatsapp'],
+      }),
+    ).toBeNull();
+
+    expect(
+      parsePaymentNotificationAlert({
+        packageName: 'com.google.android.apps.messaging',
+        title: 'VM-HDFCBK',
+        text: 'Rs. 500 debited towards Swiggy. OTP 482910',
+        timestampMs: baseTime,
+        enabledSourceIds: enabled,
+      }),
+    ).toBeNull();
+
+    // OTP inside an enabled bank app -> strictly ignored
+    expect(
+      parsePaymentNotificationAlert({
+        packageName: 'com.snapwork.hdfc',
+        title: 'HDFC Bank Alert',
+        text: 'Your OTP for transaction of Rs. 1,200 is 839201. Do not share.',
+        timestampMs: baseTime,
+        enabledSourceIds: enabled,
+      }),
+    ).toBeNull();
+
+    // Incoming / credit / cashback / refund / request / failed / pending / ambiguous
+    const blockedTexts = [
+      'You received ₹500 from Rahul via UPI',
+      'Rs. 2000 credited to A/c XXXX1234 on 16-Dec',
+      'Refund of ₹349 processed for Amazon order',
+      'Your payment of ₹250 to Swiggy has been reversed',
+      'Payment of ₹400 to Blinkit failed. No money deducted.',
+      'Payment of ₹600 to Zomato is pending confirmation',
+      'Rahul requested ₹1500 from you. Approve payment.',
+      'Cashback of ₹25 won on your last payment',
+      'Autopay mandate created for ₹499',
+      'Bill generated for ₹1200 due on 20 Dec',
+      'Paid ₹100 or ₹200 unclear alert',
+    ];
+
+    for (const text of blockedTexts) {
+      expect(
+        parsePaymentNotificationAlert({
+          packageName: 'com.google.android.apps.nbu.paisa.user',
+          title: 'Google Pay',
+          text,
+          timestampMs: baseTime,
+          enabledSourceIds: enabled,
+        }),
+        `should ignore: ${text}`,
+      ).toBeNull();
+    }
+  });
+
+  it('parses clear outgoing payments while scrubbing UPI IDs, account/card numbers, and raw text', () => {
+    const rawUpi = 'ramesh.store99@okhdfcbank';
+    const rawCard = '4111 2222 3333 4444';
+    const rawAcct = 'XXXX9876';
+    const rawRef = '435012345678';
+
+    const parsed = parsePaymentNotificationAlert({
+      packageName: 'com.snapwork.hdfc',
+      title: 'HDFC Bank Debit Alert',
+      text: `Alert: Rs. 245.50 debited from A/c ${rawAcct} card ${rawCard} to ${rawUpi} on 16-Dec. UPI Ref ${rawRef}. Avl Bal Rs. 12,400.00`,
+      timestampMs: baseTime,
+      enabledSourceIds: ['hdfc'],
+      availableCategories: ['Grocery', 'Food', 'Other'],
+    });
+
+    expect(parsed).not.toBeNull();
+    expect(parsed?.amount).toBe(245.5);
+    expect(parsed?.sourceAppId).toBe('hdfc');
+    expect(parsed?.paymentMethod).toBe('upi');
+    // UPI ID merchant scrubbed to blank '' (never guessed or exposed)
+    expect(parsed?.merchant).toBe('');
+    expect(parsed?.refHash).toMatch(/^[a-f0-9]{24}$/);
+
+    const serialized = JSON.stringify(parsed);
+    expect(serialized).not.toContain(rawUpi);
+    expect(serialized).not.toContain(rawCard);
+    expect(serialized).not.toContain(rawAcct);
+    expect(serialized).not.toContain(rawRef);
+    expect(serialized).not.toContain('Avl Bal');
+    expect(serialized).not.toContain('12,400');
+
+    expect(sanitizeMerchantName('Swiggy via upi@okicici')).toBe('Swiggy');
+    expect(sanitizeMerchantName('9876543210')).toBe('');
+  });
+
+  it('merges duplicate UPI + bank alerts on verified reference match and flags possible duplicates without reference', () => {
+    const gpayWithRef = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹320.00 to Blinkit',
+      text: 'UPI Ref No 435099887766 successful',
+      timestampMs: baseTime,
+      enabledSourceIds: ['gpay', 'hdfc'],
+      availableCategories: ['Grocery', 'Other'],
+    })!;
+
+    const hdfcSameRef = parsePaymentNotificationAlert({
+      packageName: 'com.snapwork.hdfc',
+      title: 'HDFC Bank',
+      text: 'Rs. 320.00 debited from A/c XX4321 on 16-Dec. UTR: 435099887766',
+      timestampMs: baseTime + 30_000,
+      enabledSourceIds: ['gpay', 'hdfc'],
+      availableCategories: ['Grocery', 'Other'],
+    })!;
+
+    let res = mergeOrFlagReviewDraft([], [], gpayWithRef);
+    expect(res.outcome).toBe('added');
+    res = mergeOrFlagReviewDraft(res.drafts, [], hdfcSameRef);
+    expect(res.outcome).toBe('merged_verified_ref');
+    expect(res.drafts).toHaveLength(1);
+    expect(res.drafts[0]?.mergedSources).toEqual(['Google Pay', 'HDFC Bank']);
+    expect(res.drafts[0]?.merchant).toBe('Blinkit');
+    expect(res.drafts[0]?.category).toBe('Grocery');
+    expect(res.drafts[0]?.possibleDuplicate).toBe(false);
+
+    // Same amount WITHOUT reference within 15 min -> DO NOT merge; flag both!
+    const noRefUpi = parsePaymentNotificationAlert({
+      packageName: 'com.phonepe.app',
+      title: 'Paid ₹150.00 to Chai Point',
+      text: 'Payment successful',
+      timestampMs: baseTime,
+      enabledSourceIds: ['phonepe', 'icici'],
+    })!;
+    const noRefBank = parsePaymentNotificationAlert({
+      packageName: 'com.csam.icici.bank.imobile',
+      title: 'ICICI Bank',
+      text: 'Rs. 150.00 debited from your A/c XX1111 via UPI',
+      timestampMs: baseTime + 120_000,
+      enabledSourceIds: ['phonepe', 'icici'],
+    })!;
+
+    let dupRes = mergeOrFlagReviewDraft([], [], noRefUpi);
+    dupRes = mergeOrFlagReviewDraft(dupRes.drafts, [], noRefBank);
+    expect(dupRes.outcome).toBe('added_possible_duplicate');
+    expect(dupRes.drafts).toHaveLength(2);
+    expect(dupRes.drafts[0]?.possibleDuplicate).toBe(true);
+    expect(dupRes.drafts[1]?.possibleDuplicate).toBe(true);
+    expect(dupRes.drafts[0]?.duplicateGroupId).toBe(dupRes.drafts[1]?.duplicateGroupId);
+
+    // Same amount WITH two DIFFERENT verified references -> distinct payments, NOT flagged
+    const distinctRef1 = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹100.00 to Metro',
+      text: 'UPI Ref 111122223333',
+      timestampMs: baseTime,
+      enabledSourceIds: ['gpay'],
+    })!;
+    const distinctRef2 = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹100.00 to Metro',
+      text: 'UPI Ref 444455556666',
+      timestampMs: baseTime + 60_000,
+      enabledSourceIds: ['gpay'],
+    })!;
+
+    let distRes = mergeOrFlagReviewDraft([], [], distinctRef1);
+    distRes = mergeOrFlagReviewDraft(distRes.drafts, [], distinctRef2);
+    expect(distRes.outcome).toBe('added');
+    expect(distRes.drafts).toHaveLength(2);
+    expect(distRes.drafts[0]?.possibleDuplicate).toBe(false);
+    expect(distRes.drafts[1]?.possibleDuplicate).toBe(false);
+  });
+
+  it('creates zero expenses before approval, isolates profiles, keeps failed saves, and prevents duplicate approval', async () => {
+    const storage = createMemoryStorage();
+    const state = createDefaultAppState();
+    const expenses: ExpenseEntry[] = [];
+
+    const draft = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹500.00 to Apollo Pharmacy',
+      text: 'UPI Ref 998877665544',
+      timestampMs: baseTime,
+      enabledSourceIds: ['gpay'],
+      availableCategories: ['Medicine', 'Other'],
+    })!;
+
+    ingestSanitizedDraftsForScope({
+      scopeId: 'user-a',
+      incoming: [draft],
+      existingExpenses: expenses,
+      storage,
+    });
+
+    // Zero expense entries & zero impact on budgets/reports before approval
+    expect(expenses).toHaveLength(0);
+    const preSummary = computeMonthlyFinancialSummary({
+      monthPrefix: '2026-12',
+      expenses,
+      incomes: [],
+      goals: [],
+      profile: state.profile,
+      today: '2026-12-16',
+    });
+    expect(preSummary.netExpenses).toBe(0);
+
+    // Profile isolation: user-b and guest cannot see user-a drafts
+    expect(loadReviewDrafts('user-a', storage)).toHaveLength(1);
+    expect(loadReviewDrafts('user-b', storage)).toHaveLength(0);
+    expect(loadReviewDrafts('guest', storage)).toHaveLength(0);
+
+    // Failed save keeps entry in review list for retry
+    const inFlight = new Set<string>();
+    const failApprove = await approveReviewDraft({
+      draft,
+      scopeId: 'user-a',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense: async () => ({ ok: false, error: 'Network error' }),
+      inFlightIds: inFlight,
+      storage,
+    });
+    expect(failApprove.ok).toBe(false);
+    expect(failApprove.remainingDrafts).toHaveLength(1);
+    expect(expenses).toHaveLength(0);
+
+    // Concurrent / repeated approve produces only ONE expense entry
+    let addCalls = 0;
+    const mockAddExpense = async (entry: Omit<ExpenseEntry, 'id'>) => {
+      addCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const created: ExpenseEntry = { ...entry, id: `saved-${addCalls}` };
+      expenses.push(created);
+      return { ok: true, createdId: created.id };
+    };
+
+    const [r1, r2] = await Promise.all([
+      approveReviewDraft({
+        draft,
+        scopeId: 'user-a',
+        memberLabel: 'Me',
+        existingExpenses: expenses,
+        addExpense: mockAddExpense,
+        inFlightIds: inFlight,
+        storage,
+      }),
+      approveReviewDraft({
+        draft,
+        scopeId: 'user-a',
+        memberLabel: 'Me',
+        existingExpenses: expenses,
+        addExpense: mockAddExpense,
+        inFlightIds: inFlight,
+        storage,
+      }),
+    ]);
+
+    expect(r1.ok || r2.ok).toBe(true);
+    expect(addCalls).toBe(1);
+    expect(expenses).toHaveLength(1);
+    expect(expenses[0]?.clientMutationId).toBe(draft.approvalClientMutationId);
+    expect(loadReviewDrafts('user-a', storage)).toHaveLength(0);
+
+    // Retry with existing expenses containing clientMutationId does not duplicate
+    const retryApprove = await approveReviewDraft({
+      draft,
+      scopeId: 'user-a',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense: mockAddExpense,
+      inFlightIds: inFlight,
+      storage,
+    });
+    expect(retryApprove.ok).toBe(true);
+    expect(retryApprove.alreadySaved).toBe(true);
+    expect(addCalls).toBe(1);
+
+    // Delayed bank alert with same verified UTR after approval does NOT recreate a draft
+    const delayedBank = parsePaymentNotificationAlert({
+      packageName: 'com.snapwork.hdfc',
+      title: 'HDFC Bank',
+      text: 'Rs. 500.00 debited via UPI Ref 998877665544',
+      timestampMs: baseTime + 60_000,
+      enabledSourceIds: ['hdfc'],
+    })!;
+    ingestSanitizedDraftsForScope({
+      scopeId: 'user-a',
+      incoming: [delayedBank],
+      existingExpenses: expenses,
+      storage,
+    });
+    expect(loadReviewDrafts('user-a', storage)).toHaveLength(0);
+
+    // Sign-out clears authenticated drafts while preserving guest drafts
+    ingestSanitizedDraftsForScope({
+      scopeId: 'user-a',
+      incoming: [
+        parsePaymentNotificationAlert({
+          packageName: 'com.phonepe.app',
+          title: 'Paid ₹75.00 to Cafe',
+          text: 'Payment successful',
+          timestampMs: baseTime,
+          enabledSourceIds: ['phonepe'],
+        })!,
+      ],
+      existingExpenses: [],
+      storage,
+    });
+    ingestSanitizedDraftsForScope({
+      scopeId: 'guest',
+      incoming: [
+        parsePaymentNotificationAlert({
+          packageName: 'com.phonepe.app',
+          title: 'Paid ₹40.00 to Tea Stall',
+          text: 'Payment successful',
+          timestampMs: baseTime,
+          enabledSourceIds: ['phonepe'],
+        })!,
+      ],
+      existingExpenses: [],
+      storage,
+    });
+    clearAuthenticatedReviewDataOnSignOut(storage);
+    expect(loadReviewDrafts('user-a', storage)).toHaveLength(0);
+    expect(loadReviewDrafts('guest', storage)).toHaveLength(1);
+    clearReviewDataForScope('guest', storage);
+    expect(loadReviewDrafts('guest', storage)).toHaveLength(0);
+  });
+});

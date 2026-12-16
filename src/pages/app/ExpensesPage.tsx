@@ -12,7 +12,10 @@ import {
 import { AppShell } from '@/components/layout/AppShell';
 import { EmptyState } from '@/components/common/EmptyState';
 import { QuickExpenseForm } from '@/components/expenses/QuickExpenseForm';
+import { ReviewTransactionsPanel } from '@/components/expenses/ReviewTransactionsPanel';
+import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
+import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
 import { fromPaise, toPaise } from '@/lib/finance';
 import {
@@ -27,12 +30,14 @@ import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import type { ExpenseEntry } from '@/types/domain';
 
 type ReportPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'all';
-type ExpensesSectionTab = 'expenses' | 'budget';
+type ExpensesSectionTab = 'expenses' | 'review' | 'budget';
 
 const PAGE_SIZE = 25;
 
 export const ExpensesPage: React.FC = () => {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const scopeId = user?.id ?? 'guest';
   const {
     data,
     cloudLoadError,
@@ -53,9 +58,24 @@ export const ExpensesPage: React.FC = () => {
   const today = todayIso(tz);
   const monthPrefix = currentMonthPrefix(tz);
 
+  const tabParam = searchParams.get('tab');
   const [sectionTab, setSectionTab] = useState<ExpensesSectionTab>(
-    searchParams.get('tab') === 'budget' ? 'budget' : 'expenses',
+    tabParam === 'budget' ? 'budget' : tabParam === 'review' ? 'review' : 'expenses',
   );
+  const [pendingReviewCount, setPendingReviewCount] = useState<number>(
+    () => loadReviewDrafts(scopeId).length,
+  );
+
+  useEffect(() => {
+    const nextParam = searchParams.get('tab');
+    if (nextParam === 'budget') setSectionTab('budget');
+    else if (nextParam === 'review') setSectionTab('review');
+    else if (nextParam === 'expenses') setSectionTab('expenses');
+  }, [searchParams]);
+
+  useEffect(() => {
+    setPendingReviewCount(loadReviewDrafts(scopeId).length);
+  }, [scopeId]);
   const [editingExpense, setEditingExpense] = useState<ExpenseEntry | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
@@ -222,6 +242,14 @@ export const ExpensesPage: React.FC = () => {
             [
               ['expenses', lang === 'hi' ? 'खर्च' : lang === 'hg' ? 'Kharcha' : 'Expenses'],
               [
+                'review',
+                lang === 'hi'
+                  ? 'लेन-देन जांचें'
+                  : lang === 'hg'
+                    ? 'Review Transactions'
+                    : 'Review Transactions',
+              ],
+              [
                 'budget',
                 lang === 'hi'
                   ? 'बजट और आय'
@@ -234,19 +262,35 @@ export const ExpensesPage: React.FC = () => {
             <button
               key={key}
               type="button"
-              onClick={() => setSectionTab(key)}
-              className={`min-h-[48px] rounded-xl px-5 py-2 text-sm font-bold transition-colors ${
+              onClick={() => {
+                setSectionTab(key);
+                setSearchParams(key === 'expenses' ? {} : { tab: key }, { replace: true });
+              }}
+              className={`inline-flex min-h-[48px] items-center gap-2 rounded-xl px-5 py-2 text-sm font-bold transition-colors ${
                 sectionTab === key
                   ? 'bg-[#087F5B] text-white'
                   : 'border border-[var(--pb-border)] bg-[var(--pb-surface)] hover:bg-[var(--pb-surface-muted)]'
               }`}
             >
-              {label}
+              <span>{label}</span>
+              {key === 'review' && pendingReviewCount > 0 ? (
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                    sectionTab === key
+                      ? 'bg-white text-[#087F5B]'
+                      : 'bg-amber-100 text-[#B45309] dark:bg-amber-950/70 dark:text-amber-200'
+                  }`}
+                >
+                  {pendingReviewCount}
+                </span>
+              ) : null}
             </button>
           ))}
         </div>
 
-        {sectionTab === 'expenses' ? (
+        {sectionTab === 'review' ? (
+          <ReviewTransactionsPanel onPendingCountChange={setPendingReviewCount} />
+        ) : sectionTab === 'expenses' ? (
           <>
             <div className="no-print">
               <QuickExpenseForm
