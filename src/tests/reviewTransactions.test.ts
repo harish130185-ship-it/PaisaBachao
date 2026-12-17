@@ -855,4 +855,61 @@ describe('payment notification parser & review transactions safety', () => {
     expect(confirmedDraft.dateNeedsConfirmation).toBe(false);
     expect(isDraftBulkSelectable(confirmedDraft)).toBe(true);
   });
+
+  it('never auto-merges same-second, same-amount, same-merchant alerts without a verified reference', () => {
+    const sameSecond = Date.parse('2026-12-16T11:20:30.000Z');
+
+    // Two pasted alerts at the exact same timestamp, amount, and merchant with NO UTR/ref
+    const p1 = parsePastedBankAlertText({
+      text: 'Rs. 250.00 debited to Chai Point on 16-Dec-2026.',
+      timestampMs: sameSecond,
+      timeZone: 'Asia/Kolkata',
+    });
+    const p2 = parsePastedBankAlertText({
+      text: 'Rs. 250.00 debited to Chai Point on 16-Dec-2026.',
+      timestampMs: sameSecond,
+      timeZone: 'Asia/Kolkata',
+    });
+    expect(p1.ok && p2.ok).toBe(true);
+    if (!p1.ok || !p2.ok) return;
+    expect(p1.draft.refHash).toBeNull();
+    expect(p2.draft.refHash).toBeNull();
+    expect(p1.draft.id).not.toBe(p2.draft.id);
+
+    let merged = mergeOrFlagReviewDraft([], [], p1.draft);
+    merged = mergeOrFlagReviewDraft(merged.drafts, [], p2.draft);
+    expect(merged.outcome).toBe('added_possible_duplicate');
+    expect(merged.drafts).toHaveLength(2);
+    expect(merged.drafts.every((d) => d.possibleDuplicate)).toBe(true);
+    expect(getBulkSelectableDrafts(merged.drafts)).toHaveLength(0);
+
+    // Even if a caller forces an identical draft id with refHash=null, draft id is NOT transaction identity
+    const forcedCollision = { ...p1.draft };
+    const collisionRes = mergeOrFlagReviewDraft([p1.draft], [], forcedCollision);
+    expect(collisionRes.outcome).toBe('added_possible_duplicate');
+    expect(collisionRes.drafts).toHaveLength(2);
+    expect(collisionRes.drafts[0]?.id).not.toBe(collisionRes.drafts[1]?.id);
+    expect(collisionRes.drafts.every((d) => d.possibleDuplicate)).toBe(true);
+
+    // Two notification alerts at the exact same second without ref also remain separate & flagged
+    const n1 = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹250.00 to Chai Point',
+      text: 'Payment successful',
+      timestampMs: sameSecond,
+      enabledSourceIds: ['gpay'],
+    })!;
+    const n2 = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹250.00 to Chai Point',
+      text: 'Payment successful',
+      timestampMs: sameSecond,
+      enabledSourceIds: ['gpay'],
+    })!;
+    expect(n1.id).not.toBe(n2.id);
+    let nMerged = mergeOrFlagReviewDraft([], [], n1);
+    nMerged = mergeOrFlagReviewDraft(nMerged.drafts, [], n2);
+    expect(nMerged.outcome).toBe('added_possible_duplicate');
+    expect(nMerged.drafts).toHaveLength(2);
+  });
 });

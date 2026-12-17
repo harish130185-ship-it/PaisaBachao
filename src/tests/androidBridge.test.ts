@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   resolveNativeCaptureScope,
 } from '@/lib/androidBridge';
-import { syncAndroidQueueAndLoadDrafts } from '@/lib/androidReviewSync';
+import {
+  MAX_ACK_RETRIES,
+  REVIEW_DRAFTS_UPDATED_EVENT,
+  resetAndroidAckRetryState,
+  syncAndroidQueueAndLoadDrafts,
+} from '@/lib/androidReviewSync';
 import { isSafeExternalAuthUrl, resolveAuthRedirectUrls } from '@/lib/authRedirect';
 import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 
@@ -29,6 +34,7 @@ function createMemoryStorage(failOnSet = false): Storage {
 
 describe('Android OAuth redirect & native notification capture bridge safety', () => {
   afterEach(() => {
+    resetAndroidAckRetryState();
     vi.unstubAllGlobals();
   });
 
@@ -181,5 +187,108 @@ describe('Android OAuth redirect & native notification capture bridge safety', (
     expect(JSON.stringify(saved)).not.toContain('999888');
     expect(loadReviewDrafts('user-b', okStorage)).toHaveLength(0);
     expect(loadReviewDrafts('guest', okStorage)).toHaveLength(0);
+  });
+
+  it('stops retry loop and respects bounded retries when native ack returns false', () => {
+    resetAndroidAckRetryState();
+    const queueItem = {
+      id: 'rev-ack-fail-1',
+      amount: 180,
+      merchant: 'Tea Shop',
+      sourceAppId: 'gpay',
+      sourceLabel: 'Google Pay',
+      mergedSources: ['Google Pay'],
+      paymentMethod: 'upi',
+      category: 'Food',
+      occurredAt: '2026-12-17T08:00:00.000Z',
+      date: '2026-12-17',
+      dateNeedsConfirmation: false,
+      dateSource: 'notification_time',
+      refHash: null,
+      mergedRefHashes: [],
+      possibleDuplicate: false,
+      duplicateGroupId: null,
+      duplicateReason: null,
+    };
+
+    const emittedEvents: string[] = [];
+    let ackAttempts = 0;
+    const storage = createMemoryStorage(false);
+
+    vi.stubGlobal('window', {
+      dispatchEvent: (ev: Event) => {
+        emittedEvents.push(ev.type);
+        // Simulate listener synchronously re-running sync -> MUST NOT infinite loop
+        if (ev.type === REVIEW_DRAFTS_UPDATED_EVENT) {
+          syncAndroidQueueAndLoadDrafts({
+            userId: 'user-ack',
+            isGuest: false,
+            existingExpenses: [],
+            storage,
+            nowMs: 1_000,
+          });
+        }
+        return true;
+      },
+      PaisaBachaoAndroid: {
+        getBridgeInfo: () =>
+          JSON.stringify({
+            platform: 'android',
+            version: 2,
+            hostedOrigin: 'https://paisabachao.railplus.in',
+            notificationAccessGranted: true,
+            disclosureConsented: true,
+            listenerEnabled: true,
+            selectedSourceIds: ['gpay'],
+            pendingCount: 1,
+          }),
+        setActiveProfileScope: () => true,
+        peekPendingSuggestions: () => JSON.stringify([queueItem]),
+        ackPendingSuggestions: () => {
+          ackAttempts += 1;
+          return false; // native ack fails
+        },
+      },
+    });
+
+    const r1 = syncAndroidQueueAndLoadDrafts({
+      userId: 'user-ack',
+      isGuest: false,
+      existingExpenses: [],
+      storage,
+      nowMs: 10_000,
+    });
+    expect(r1.persisted).toBe(true);
+    expect(r1.ackFailed).toBe(true);
+    expect(r1.ackedIds).toEqual([]);
+    expect(emittedEvents).toEqual([]); // no refresh loop event emitted on ack=false
+    expect(ackAttempts).toBe(1);
+    // Draft is preserved locally and not duplicated
+    expect(loadReviewDrafts('user-ack', storage)).toHaveLength(1);
+
+    // Immediate retry within cooldown does NOT hammer native bridge
+    const rCooldown = syncAndroidQueueAndLoadDrafts({
+      userId: 'user-ack',
+      isGuest: false,
+      existingExpenses: [],
+      storage,
+      nowMs: 10_500,
+    });
+    expect(rCooldown.ackedIds).toEqual([]);
+    expect(ackAttempts).toBe(1);
+
+    // Bounded retries stop at MAX_ACK_RETRIES
+    for (let i = 1; i <= MAX_ACK_RETRIES + 2; i += 1) {
+      syncAndroidQueueAndLoadDrafts({
+        userId: 'user-ack',
+        isGuest: false,
+        existingExpenses: [],
+        storage,
+        nowMs: 10_000 + i * 30_000,
+      });
+    }
+    expect(ackAttempts).toBe(MAX_ACK_RETRIES);
+    // Still exactly 1 local draft (no duplicate ingestion across retries)
+    expect(loadReviewDrafts('user-ack', storage)).toHaveLength(1);
   });
 });

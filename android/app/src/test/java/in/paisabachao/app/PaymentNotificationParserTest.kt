@@ -187,4 +187,36 @@ class PaymentNotificationParserTest {
         assertTrue(yearlessOlder.dateNeedsConfirmation)
         assertEquals("inferred_year", yearlessOlder.dateSource)
     }
+
+    @Test
+    fun keepsSameSecondUnreferencedAlertsSeparateAndFlagged() {
+        val a1 = PaymentNotificationParser.parse(
+            packageName = "com.google.android.apps.nbu.paisa.user",
+            title = "Paid ₹250.00 to Chai Point",
+            text = "Payment successful",
+            timestampMs = baseTime,
+            enabledSourceIds = setOf("gpay"),
+        )!!
+        val a2 = PaymentNotificationParser.parse(
+            packageName = "com.google.android.apps.nbu.paisa.user",
+            title = "Paid ₹250.00 to Chai Point",
+            text = "Payment successful",
+            timestampMs = baseTime,
+            enabledSourceIds = setOf("gpay"),
+        )!!
+        assertTrue(a1.id != a2.id)
+
+        val r1 = PaymentNotificationParser.mergeOrFlag(emptyList(), emptySet(), a1)
+        val r2 = PaymentNotificationParser.mergeOrFlag(r1.drafts, emptySet(), a2)
+        assertEquals("added_possible_duplicate", r2.status)
+        assertEquals(2, r2.drafts.size)
+        assertTrue(r2.drafts[0].possibleDuplicate)
+        assertTrue(r2.drafts[1].possibleDuplicate)
+
+        // Forced ID collision without verified ref must NOT auto-merge either
+        val forced = PaymentNotificationParser.mergeOrFlag(listOf(a1), emptySet(), a1.copy())
+        assertEquals("added_possible_duplicate", forced.status)
+        assertEquals(2, forced.drafts.size)
+        assertTrue(forced.drafts[0].id != forced.drafts[1].id)
+    }
 }
