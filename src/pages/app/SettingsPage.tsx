@@ -4,6 +4,7 @@ import { Download, RotateCcw, Smartphone, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { NotificationAccessSettingsCard } from '@/components/settings/NotificationAccessSettingsCard';
+import { BackupRestoreCard } from '@/components/settings/BackupRestoreCard';
 import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -295,6 +296,9 @@ export const SettingsPage: React.FC = () => {
             </p>
           )}
         </div>
+
+        {/* WhatsApp-style Encrypted Google Drive Backup & Restore */}
+        <BackupRestoreCard />
 
         {/* Export & Backup Restore */}
         <div className="pb-card p-6 space-y-4">

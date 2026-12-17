@@ -27,7 +27,19 @@ export const env = {
   amazonCreatorsSecret: process.env.AMAZON_CREATORS_CREDENTIAL_SECRET || '',
   amazonAssociateTag: process.env.AMAZON_ASSOCIATE_TAG || '',
   cuelinksApiKey: process.env.CUELINKS_API_KEY || '',
+  googleDriveClientId: (process.env.GOOGLE_DRIVE_CLIENT_ID || '').trim(),
+  googleDriveClientSecret: (process.env.GOOGLE_DRIVE_CLIENT_SECRET || '').trim(),
+  googleDriveRedirectUri: (process.env.GOOGLE_DRIVE_REDIRECT_URI || '').trim(),
+  backupTokenEncryptionKey: (process.env.BACKUP_TOKEN_ENCRYPTION_KEY || '').trim(),
 };
+
+export const isGoogleDriveBackupConfigured = (): boolean =>
+  Boolean(
+    env.googleDriveClientId &&
+      env.googleDriveClientSecret &&
+      env.googleDriveRedirectUri &&
+      env.backupTokenEncryptionKey.length >= 32,
+  );
 
 export const getSupabaseKeyFormat = (key: string): 'publishable' | 'legacy_jwt' | 'secret' | 'other' | 'none' => {
   if (!key) return 'none';
