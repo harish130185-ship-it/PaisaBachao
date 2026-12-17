@@ -16,7 +16,22 @@ import org.json.JSONObject
 class PaisaBachaoBridge(
     private val context: Context,
     private val store: SuggestionStore,
+    private val isVoiceAvailable: () -> Boolean = { false },
+    private val onStartVoice: (String) -> Boolean = { false },
+    private val onStopVoice: () -> Unit = {},
 ) {
+    @JavascriptInterface
+    fun isNativeVoiceAvailable(): Boolean = isVoiceAvailable()
+
+    @JavascriptInterface
+    fun startVoiceRecognition(localeTag: String?): Boolean =
+        onStartVoice(localeTag?.trim().orEmpty().ifEmpty { "en-IN" })
+
+    @JavascriptInterface
+    fun stopVoiceRecognition(): Boolean {
+        onStopVoice()
+        return true
+    }
     @JavascriptInterface
     fun getBridgeInfo(): String {
         val obj = JSONObject()

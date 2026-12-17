@@ -5,6 +5,7 @@ import { DataProvider } from '@/context/DataContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { ToastContainer } from '@/components/common/Toast';
 import { ErrorBoundary } from '@/components/common/ErrorBoundary';
+import { AppLockGate } from '@/components/security/AppLockGate';
 import { hasOAuthCallbackParams } from '@/lib/authCallback';
 
 import { LandingPage } from '@/pages/public/LandingPage';
@@ -100,6 +101,7 @@ export const App: React.FC = () => (
     <ThemeProvider>
       <AuthProvider>
         <DataProvider>
+          <AppLockGate>
           <BrowserRouter>
             <Routes>
               {/* Public Website */}
@@ -250,6 +252,7 @@ export const App: React.FC = () => (
             </Routes>
             <ToastContainer />
           </BrowserRouter>
+          </AppLockGate>
         </DataProvider>
       </AuthProvider>
     </ThemeProvider>

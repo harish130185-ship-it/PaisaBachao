@@ -2,4 +2,8 @@
 <resources>
     <string name="app_name">PaisaBachao</string>
     <string name="notification_listener_label">PaisaBachao Payment Alerts (Optional)</string>
+    <string name="shortcut_voice_short">Bolkar Entry</string>
+    <string name="shortcut_voice_long">Speak an expense or query</string>
+    <string name="shortcut_add_short">Quick Expense</string>
+    <string name="shortcut_add_long">Add a manual expense quickly</string>
 </resources>
