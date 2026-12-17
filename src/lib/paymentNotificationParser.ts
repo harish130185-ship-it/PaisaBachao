@@ -101,9 +101,20 @@ export interface ReviewTransactionDraft {
   possibleDuplicate: boolean;
   duplicateGroupId: string | null;
   duplicateReason: 'pending_match' | 'existing_expense' | null;
+  duplicateResolution?: 'separate' | null;
   approvalClientMutationId: string;
   notes?: string;
   status: 'pending';
+}
+
+export interface DuplicateComparisonItem {
+  kind: 'pending_alert' | 'existing_expense';
+  id: string;
+  amount: number;
+  date: string;
+  merchant: string;
+  sourceLabel: string;
+  paymentMethod?: PaymentMethod;
 }
 
 export interface NotificationAlertInput {
@@ -676,10 +687,38 @@ export type MergeDraftOutcome =
   | 'merged_verified_ref'
   | 'already_approved';
 
+function isLikelySameWindowDuplicate(
+  existing: ReviewTransactionDraft,
+  incoming: ReviewTransactionDraft,
+  duplicateWindowMs: number,
+): boolean {
+  if (toPaise(existing.amount) !== toPaise(incoming.amount)) return false;
+
+  // Two distinct verified references prove two separate transactions
+  if (existing.refHash && incoming.refHash && existing.refHash !== incoming.refHash) {
+    return false;
+  }
+
+  // Pasted alerts are often pasted back-to-back on a later day, so compare transaction dates
+  // rather than paste timestamps when both dates are known.
+  if (existing.sourceAppId === 'manual_alert' || incoming.sourceAppId === 'manual_alert') {
+    if (existing.date && incoming.date) {
+      return existing.date === incoming.date;
+    }
+  }
+
+  const incomingMs = Date.parse(incoming.occurredAt);
+  const existingMs = Date.parse(existing.occurredAt);
+  if (Number.isFinite(incomingMs) && Number.isFinite(existingMs)) {
+    return Math.abs(incomingMs - existingMs) <= duplicateWindowMs;
+  }
+  return Boolean(existing.date && incoming.date && existing.date === incoming.date);
+}
+
 /**
  * Merges UPI + bank alerts ONLY on exact verified reference hash match.
  * Without a matching reference, keeps entries separate and flags possible duplicate
- * when amount + time window match. Two distinct verified refs are treated as distinct payments.
+ * when amount + time window/date match. Two distinct verified refs are treated as distinct payments.
  */
 export function mergeOrFlagReviewDraft(
   existingDrafts: ReviewTransactionDraft[],
@@ -728,23 +767,10 @@ export function mergeOrFlagReviewDraft(
     return { drafts: existingDrafts, outcome: 'merged_verified_ref' };
   }
 
-  // Check for possible duplicate (NO merging!): same paise amount within window unless BOTH have different verified refs
-  const incomingPaise = toPaise(incoming.amount);
-  const incomingMs = Date.parse(incoming.occurredAt);
-  const potentialMatchIdx = existingDrafts.findIndex((d) => {
-    if (toPaise(d.amount) !== incomingPaise) return false;
-    const existingMs = Date.parse(d.occurredAt);
-    if (Number.isFinite(incomingMs) && Number.isFinite(existingMs)) {
-      if (Math.abs(incomingMs - existingMs) > duplicateWindowMs) return false;
-    } else if (d.date !== incoming.date) {
-      return false;
-    }
-    // Two distinct verified references prove two separate transactions
-    if (d.refHash && incoming.refHash && d.refHash !== incoming.refHash) {
-      return false;
-    }
-    return true;
-  });
+  // Check for possible duplicate (NO merging!): same paise amount within window/date unless BOTH have different verified refs
+  const potentialMatchIdx = existingDrafts.findIndex((d) =>
+    isLikelySameWindowDuplicate(d, incoming, duplicateWindowMs),
+  );
 
   if (potentialMatchIdx !== -1) {
     const existing = existingDrafts[potentialMatchIdx];
@@ -754,12 +780,14 @@ export function mergeOrFlagReviewDraft(
       possibleDuplicate: true,
       duplicateGroupId: groupId,
       duplicateReason: 'pending_match',
+      duplicateResolution: null,
     };
     const flaggedExisting: ReviewTransactionDraft = {
       ...existing,
       possibleDuplicate: true,
       duplicateGroupId: groupId,
       duplicateReason: existing.duplicateReason ?? 'pending_match',
+      duplicateResolution: existing.duplicateResolution === 'separate' ? null : existing.duplicateResolution,
     };
     const copy = [...existingDrafts];
     copy[potentialMatchIdx] = flaggedExisting;
@@ -774,29 +802,137 @@ export function mergeOrFlagReviewDraft(
 
 /**
  * Flags pending drafts that match an already-saved expense (same date + exact paise amount,
- * different mutation id) so users can double-check before approving. Never auto-merges or removes.
+ * different mutation id) or another pending alert in the same duplicate group.
+ * Clears stale flags when a matching expense/sibling no longer exists.
+ * Never auto-merges or removes drafts; respects explicit 'separate' resolution.
  */
 export function flagDraftsAgainstExistingExpenses(
   drafts: ReviewTransactionDraft[],
   expenses: ExpenseEntry[],
+  duplicateWindowMs = DUPLICATE_WINDOW_MS,
 ): ReviewTransactionDraft[] {
+  const groupCounts = new Map<string, number>();
+  for (const d of drafts) {
+    if (d.duplicateGroupId) {
+      groupCounts.set(d.duplicateGroupId, (groupCounts.get(d.duplicateGroupId) ?? 0) + 1);
+    }
+  }
+
   return drafts.map((d) => {
+    // User explicitly marked this row as a separate expense
+    if (d.duplicateResolution === 'separate') {
+      return {
+        ...d,
+        possibleDuplicate: false,
+        duplicateReason: null,
+      };
+    }
+
     const paise = toPaise(d.amount);
-    const matchesExisting = expenses.some(
-      (e) =>
-        e.clientMutationId !== d.approvalClientMutationId &&
-        (e.transactionType ?? 'expense') === 'expense' &&
-        e.date === d.date &&
-        toPaise(e.amount) === paise,
-    );
-    if (matchesExisting && !d.possibleDuplicate) {
+    const matchesExisting =
+      Boolean(d.date) &&
+      expenses.some(
+        (e) =>
+          e.clientMutationId !== d.approvalClientMutationId &&
+          (e.transactionType ?? 'expense') === 'expense' &&
+          e.date === d.date &&
+          toPaise(e.amount) === paise,
+      );
+
+    const hasPendingSibling =
+      drafts.some(
+        (other) =>
+          other.id !== d.id &&
+          ((Boolean(d.duplicateGroupId) &&
+            other.duplicateGroupId === d.duplicateGroupId &&
+            toPaise(other.amount) === paise &&
+            !(d.refHash && other.refHash && d.refHash !== other.refHash)) ||
+            isLikelySameWindowDuplicate(d, other, duplicateWindowMs)),
+      ) && (d.possibleDuplicate || (d.duplicateGroupId !== null && (groupCounts.get(d.duplicateGroupId) ?? 0) > 1));
+
+    if (matchesExisting) {
       return {
         ...d,
         possibleDuplicate: true,
         duplicateGroupId: d.duplicateGroupId ?? `exp-${d.date}-${paise}`,
-        duplicateReason: 'existing_expense',
+        duplicateReason: d.duplicateReason === 'pending_match' && hasPendingSibling ? 'pending_match' : 'existing_expense',
       };
     }
+
+    if (hasPendingSibling) {
+      return {
+        ...d,
+        possibleDuplicate: true,
+        duplicateReason: d.duplicateReason ?? 'pending_match',
+      };
+    }
+
+    // Clear stale duplicate warning when no matching pending alert or existing expense remains
+    if (d.possibleDuplicate || d.duplicateReason || d.duplicateGroupId) {
+      return {
+        ...d,
+        possibleDuplicate: false,
+        duplicateGroupId: null,
+        duplicateReason: null,
+      };
+    }
+
     return d;
   });
+}
+
+/**
+ * Returns sanitized comparison entries for the "Review duplicate" dialog:
+ * related pending alerts and/or already-saved expenses matching this draft.
+ */
+export function findDuplicateMatchesForDraft(
+  draft: ReviewTransactionDraft,
+  allDrafts: ReviewTransactionDraft[],
+  expenses: ExpenseEntry[],
+  duplicateWindowMs = DUPLICATE_WINDOW_MS,
+): DuplicateComparisonItem[] {
+  const paise = toPaise(draft.amount);
+  const items: DuplicateComparisonItem[] = [];
+
+  for (const other of allDrafts) {
+    if (other.id === draft.id) continue;
+    const sameGroup =
+      Boolean(draft.duplicateGroupId) &&
+      other.duplicateGroupId === draft.duplicateGroupId &&
+      toPaise(other.amount) === paise &&
+      !(draft.refHash && other.refHash && draft.refHash !== other.refHash);
+    if (sameGroup || isLikelySameWindowDuplicate(draft, other, duplicateWindowMs)) {
+      items.push({
+        kind: 'pending_alert',
+        id: other.id,
+        amount: other.amount,
+        date: other.date,
+        merchant: other.merchant,
+        sourceLabel: other.sourceLabel,
+        paymentMethod: other.paymentMethod,
+      });
+    }
+  }
+
+  if (draft.date) {
+    for (const exp of expenses) {
+      if (exp.clientMutationId === draft.approvalClientMutationId) continue;
+      if ((exp.transactionType ?? 'expense') !== 'expense') continue;
+      if (exp.date === draft.date && toPaise(exp.amount) === paise) {
+        items.push({
+          kind: 'existing_expense',
+          id: exp.id,
+          amount: exp.amount,
+          date: exp.date,
+          merchant: exp.description,
+          sourceLabel: exp.notes?.startsWith('Detected from ')
+            ? exp.notes.split(' • ')[0].replace(/^Detected from\s+/, '')
+            : 'Saved expense',
+          paymentMethod: exp.paymentMethod,
+        });
+      }
+    }
+  }
+
+  return items;
 }

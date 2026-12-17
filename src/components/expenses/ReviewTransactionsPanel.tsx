@@ -25,16 +25,20 @@ import {
 import { formatMoney } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel } from '@/lib/i18n';
 import {
+  findDuplicateMatchesForDraft,
   flagDraftsAgainstExistingExpenses,
   parsePastedBankAlertText,
   type ReviewTransactionDraft,
 } from '@/lib/paymentNotificationParser';
 import {
+  approveBulkReviewDrafts,
   approveReviewDraft,
   clearReviewDataForScope,
+  getBulkSelectableDrafts,
   ignoreDraftInStore,
   ingestSanitizedDraftsForScope,
   ingestSingleDraftWithOutcome,
+  isDraftBulkSelectable,
   loadReviewDrafts,
   updateDraftInStore,
 } from '@/lib/reviewTransactionsStore';
@@ -70,12 +74,15 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
 
   const bridgeAvailable = isAndroidNotificationBridgeAvailable();
   const inFlightApproveRef = useRef<Set<string>>(new Set());
+  const succeededMutationIdsRef = useRef<Set<string>>(new Set());
 
   const [drafts, setDrafts] = useState<ReviewTransactionDraft[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [approvingIds, setApprovingIds] = useState<string[]>([]);
   const [bulkApproving, setBulkApproving] = useState(false);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const [reviewingDuplicateDraft, setReviewingDuplicateDraft] =
+    useState<ReviewTransactionDraft | null>(null);
   const [bridgeStatus, setBridgeStatus] = useState(() =>
     bridgeAvailable ? getAndroidBridgeStatus() : null,
   );
@@ -121,8 +128,10 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     setSelectedIds([]);
     setRowErrors({});
     setEditingDraft(null);
+    setReviewingDuplicateDraft(null);
     setPastedAlertText('');
     setPasteFeedback(null);
+    succeededMutationIdsRef.current.clear();
     syncFromStorageAndBridge();
   }, [scopeId, syncFromStorageAndBridge]);
 
@@ -137,25 +146,35 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     };
   }, [bridgeAvailable, syncFromStorageAndBridge]);
 
+  const selectableDrafts = getBulkSelectableDrafts(drafts);
+  const selectableIdSet = new Set(selectableDrafts.map((d) => d.id));
+  const effectiveSelectedIds = selectedIds.filter((id) => selectableIdSet.has(id));
+
   const toggleSelect = (id: string) => {
+    const target = drafts.find((d) => d.id === id);
+    if (!target || !isDraftBulkSelectable(target)) return;
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
   const toggleSelectAll = () => {
-    if (selectedIds.length === drafts.length) {
+    if (selectableDrafts.length === 0) {
+      setSelectedIds([]);
+      return;
+    }
+    if (effectiveSelectedIds.length === selectableDrafts.length) {
       setSelectedIds([]);
     } else {
-      setSelectedIds(drafts.map((d) => d.id));
+      setSelectedIds(selectableDrafts.map((d) => d.id));
     }
   };
 
   const handleCategoryChange = (draftId: string, nextCat: string) => {
-    const updated = updateDraftInStore(scopeId, draftId, { category: nextCat });
+    const updated = updateDraftInStore(scopeId, draftId, { category: nextCat }, undefined, data.expenses);
     setDrafts(updated);
   };
 
   const handleIgnore = (draftId: string) => {
-    const updated = ignoreDraftInStore(scopeId, draftId);
+    const updated = ignoreDraftInStore(scopeId, draftId, undefined, data.expenses);
     setDrafts(updated);
     setSelectedIds((prev) => prev.filter((id) => id !== draftId));
     setRowErrors((prev) => {
@@ -163,6 +182,9 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
       delete next[draftId];
       return next;
     });
+    if (reviewingDuplicateDraft?.id === draftId) {
+      setReviewingDuplicateDraft(null);
+    }
     onPendingCountChange?.(updated.length);
   };
 
@@ -171,11 +193,19 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     setDrafts([]);
     setSelectedIds([]);
     setRowErrors({});
+    setReviewingDuplicateDraft(null);
     onPendingCountChange?.(0);
     pushToast('All pending suggestions cleared.', 'info');
   };
 
-  const handleApproveOne = async (draft: ReviewTransactionDraft) => {
+  const handleApproveOne = async (
+    draft: ReviewTransactionDraft,
+    options?: { confirmSeparateExpense?: boolean },
+  ) => {
+    if (draft.possibleDuplicate && !options?.confirmSeparateExpense) {
+      setReviewingDuplicateDraft(draft);
+      return;
+    }
     setApprovingIds((prev) => (prev.includes(draft.id) ? prev : [...prev, draft.id]));
     setRowErrors((prev) => {
       const next = { ...prev };
@@ -191,11 +221,17 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
         existingExpenses: data.expenses,
         addExpense,
         inFlightIds: inFlightApproveRef.current,
+        succeededMutationIds: succeededMutationIdsRef.current,
+        mode: 'single',
+        confirmSeparateExpense: Boolean(options?.confirmSeparateExpense),
       });
       setDrafts(res.remainingDrafts);
       onPendingCountChange?.(res.remainingDrafts.length);
       if (res.ok) {
         setSelectedIds((prev) => prev.filter((id) => id !== draft.id));
+        if (reviewingDuplicateDraft?.id === draft.id) {
+          setReviewingDuplicateDraft(null);
+        }
         pushToast(
           res.alreadySaved
             ? 'Already saved earlier — removed duplicate suggestion.'
@@ -214,39 +250,49 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
   };
 
   const handleApproveSelected = async () => {
-    const targets = drafts.filter((d) => selectedIds.includes(d.id));
-    if (targets.length === 0 || bulkApproving) return;
+    const allowedIds = effectiveSelectedIds;
+    if (allowedIds.length === 0 || bulkApproving) return;
     setBulkApproving(true);
-    let approvedCount = 0;
-    let failedCount = 0;
     try {
-      for (const draft of targets) {
-        const res = await approveReviewDraft({
-          draft,
-          scopeId,
-          memberLabel: data.localFamilyLabels[0] || 'Me',
-          existingExpenses: data.expenses,
-          addExpense,
-          inFlightIds: inFlightApproveRef.current,
+      const res = await approveBulkReviewDrafts({
+        drafts,
+        selectedIds: allowedIds,
+        scopeId,
+        memberLabel: data.localFamilyLabels[0] || 'Me',
+        existingExpenses: data.expenses,
+        addExpense,
+        inFlightIds: inFlightApproveRef.current,
+        succeededMutationIds: succeededMutationIdsRef.current,
+      });
+      setDrafts(res.remainingDrafts);
+      onPendingCountChange?.(res.remainingDrafts.length);
+      setSelectedIds((prev) =>
+        prev.filter(
+          (id) =>
+            !res.approvedIds.includes(id) &&
+            !res.skippedDuplicateIds.includes(id),
+        ),
+      );
+      if (res.failed.length > 0) {
+        setRowErrors((prev) => {
+          const next = { ...prev };
+          for (const f of res.failed) {
+            next[f.id] = f.error;
+          }
+          return next;
         });
-        setDrafts(res.remainingDrafts);
-        onPendingCountChange?.(res.remainingDrafts.length);
-        if (res.ok) {
-          approvedCount += 1;
-          setSelectedIds((prev) => prev.filter((id) => id !== draft.id));
-        } else {
-          failedCount += 1;
-          setRowErrors((prev) => ({
-            ...prev,
-            [draft.id]: res.error || 'Save failed. Kept for retry.',
-          }));
-        }
       }
-      if (approvedCount > 0) {
-        pushToast(`Approved ${approvedCount} transaction(s) into Expenses.`, 'success');
+      if (res.approvedIds.length > 0) {
+        pushToast(`Approved ${res.approvedIds.length} transaction(s) into Expenses.`, 'success');
       }
-      if (failedCount > 0) {
-        pushToast(`${failedCount} entry(ies) failed to save and stayed in Review Transactions.`, 'error');
+      if (res.skippedDuplicateIds.length > 0) {
+        pushToast(
+          `Skipped ${res.skippedDuplicateIds.length} possible duplicate(s) — review them individually.`,
+          'info',
+        );
+      }
+      if (res.failed.length > 0) {
+        pushToast(`${res.failed.length} entry(ies) failed to save and stayed in Review Transactions.`, 'error');
       }
     } finally {
       setBulkApproving(false);
@@ -273,14 +319,20 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
       setEditAmountError(calc.error);
       return;
     }
-    const updated = updateDraftInStore(scopeId, editingDraft.id, {
-      amount: calc.value,
-      merchant: editMerchant.trim().slice(0, 48),
-      category: editCategory,
-      date: editDate || editingDraft.date,
-      paymentMethod: editMethod,
-      notes: editNotes.trim() || undefined,
-    });
+    const updated = updateDraftInStore(
+      scopeId,
+      editingDraft.id,
+      {
+        amount: calc.value,
+        merchant: editMerchant.trim().slice(0, 48),
+        category: editCategory,
+        date: editDate || editingDraft.date,
+        paymentMethod: editMethod,
+        notes: editNotes.trim() || undefined,
+      },
+      undefined,
+      data.expenses,
+    );
     setDrafts(updated);
     setEditingDraft(null);
     pushToast('Suggestion updated (not yet saved as an expense until approved).', 'info');
@@ -455,23 +507,27 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
           <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-semibold">
             <input
               type="checkbox"
-              checked={selectedIds.length === drafts.length && drafts.length > 0}
+              disabled={selectableDrafts.length === 0}
+              checked={
+                selectableDrafts.length > 0 &&
+                effectiveSelectedIds.length === selectableDrafts.length
+              }
               onChange={toggleSelectAll}
-              className="h-4 w-4 accent-[#087F5B]"
+              className="h-4 w-4 accent-[#087F5B] disabled:opacity-40"
             />
-            Select all ({selectedIds.length}/{drafts.length})
+            Select all ({effectiveSelectedIds.length}/{selectableDrafts.length})
           </label>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={selectedIds.length === 0 || bulkApproving}
+              disabled={effectiveSelectedIds.length === 0 || bulkApproving}
               onClick={() => void handleApproveSelected()}
               className="pb-btn-primary min-h-[44px] px-4 text-xs disabled:opacity-50"
             >
               <CheckSquare className="h-4 w-4" />
               {bulkApproving
                 ? 'Approving...'
-                : `Select & Approve (${selectedIds.length})`}
+                : `Select & Approve (${effectiveSelectedIds.length})`}
             </button>
             <button
               type="button"
@@ -498,7 +554,8 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
       ) : (
         <ul className="space-y-3">
           {drafts.map((draft) => {
-            const checked = selectedIds.includes(draft.id);
+            const selectable = isDraftBulkSelectable(draft);
+            const checked = selectable && effectiveSelectedIds.includes(draft.id);
             const isApproving = approvingIds.includes(draft.id);
             const rowErr = rowErrors[draft.id];
             const isMerged = (draft.mergedSources?.length ?? 0) > 1;
@@ -516,10 +573,15 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                   <div className="flex items-start gap-3 min-w-0">
                     <input
                       type="checkbox"
-                      aria-label={`Select ${draft.merchant || 'payment'} ${formatMoney(draft.amount, currency)}`}
+                      disabled={!selectable}
+                      aria-label={
+                        selectable
+                          ? `Select ${draft.merchant || 'payment'} ${formatMoney(draft.amount, currency)}`
+                          : `Cannot bulk select ${draft.merchant || 'payment'} — possible duplicate must be reviewed first`
+                      }
                       checked={checked}
                       onChange={() => toggleSelect(draft.id)}
-                      className="mt-1 h-5 w-5 shrink-0 accent-[#087F5B]"
+                      className="mt-1 h-5 w-5 shrink-0 accent-[#087F5B] disabled:opacity-40"
                     />
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -601,24 +663,48 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                     >
                       <X className="h-3.5 w-3.5" /> Ignore
                     </button>
-                    <button
-                      type="button"
-                      disabled={isApproving || bulkApproving}
-                      onClick={() => void handleApproveOne(draft)}
-                      className="pb-btn-primary min-h-[42px] px-3.5 text-xs disabled:opacity-50"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      {isApproving ? 'Saving...' : 'Approve'}
-                    </button>
+                    {draft.possibleDuplicate ? (
+                      <button
+                        type="button"
+                        disabled={isApproving || bulkApproving}
+                        onClick={() => setReviewingDuplicateDraft(draft)}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-100 px-3.5 text-xs font-bold text-[#92400E] hover:bg-amber-200 disabled:opacity-50 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        Review duplicate
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isApproving || bulkApproving}
+                        onClick={() => void handleApproveOne(draft)}
+                        className="pb-btn-primary min-h-[42px] px-3.5 text-xs disabled:opacity-50"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        {isApproving ? 'Saving...' : 'Approve'}
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 {rowErr ? (
                   <div
                     role="alert"
-                    className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-[#C2413B] dark:border-red-900 dark:bg-red-950/60 dark:text-red-200"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-[#C2413B] dark:border-red-900 dark:bg-red-950/60 dark:text-red-200"
                   >
-                    {rowErr}
+                    <span>{rowErr}</span>
+                    <button
+                      type="button"
+                      disabled={isApproving || bulkApproving}
+                      onClick={() =>
+                        draft.possibleDuplicate
+                          ? setReviewingDuplicateDraft(draft)
+                          : void handleApproveOne(draft)
+                      }
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-300 bg-white px-2.5 text-xs font-bold text-[#C2413B] hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:bg-red-950"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> Retry
+                    </button>
                   </div>
                 ) : null}
               </li>
@@ -626,6 +712,116 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
           })}
         </ul>
       )}
+
+      {/* Duplicate Review Modal */}
+      {reviewingDuplicateDraft ? (() => {
+        const matches = findDuplicateMatchesForDraft(
+          reviewingDuplicateDraft,
+          drafts,
+          data.expenses,
+        );
+        const dupApproving = approvingIds.includes(reviewingDuplicateDraft.id);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Review possible duplicate"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
+            onClick={() => setReviewingDuplicateDraft(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex w-full max-w-md max-h-[90vh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl"
+            >
+              <div className="flex shrink-0 items-center justify-between border-b border-[var(--pb-border)] px-5 py-3.5">
+                <h3 className="flex items-center gap-2 text-base font-extrabold">
+                  <AlertTriangle className="h-5 w-5 text-[#B45309]" />
+                  Review possible duplicate
+                </h3>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  onClick={() => setReviewingDuplicateDraft(null)}
+                  className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--pb-surface-muted)]"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-3 text-sm">
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs space-y-1 dark:border-amber-800 dark:bg-amber-950/50">
+                  <div className="font-bold text-[#92400E] dark:text-amber-200">
+                    Current pending suggestion
+                  </div>
+                  <div className="font-extrabold tabular-nums text-sm">
+                    {formatMoney(reviewingDuplicateDraft.amount, currency)} •{' '}
+                    {reviewingDuplicateDraft.merchant || 'Unknown merchant'}
+                  </div>
+                  <div className="text-[var(--pb-text-secondary)]">
+                    {reviewingDuplicateDraft.date} • {reviewingDuplicateDraft.sourceLabel}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-xs font-bold uppercase tracking-wide text-[var(--pb-text-secondary)]">
+                    Matching alert / existing expense
+                  </div>
+                  {matches.length === 0 ? (
+                    <p className="text-xs text-[var(--pb-text-secondary)]">
+                      No matching alert or expense found anymore. You can save this separately or ignore it.
+                    </p>
+                  ) : (
+                    matches.map((m) => (
+                      <div
+                        key={`${m.kind}-${m.id}`}
+                        className="rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] p-3 text-xs space-y-1"
+                      >
+                        <div className="font-bold">
+                          {m.kind === 'existing_expense' ? 'Existing expense' : 'Related pending alert'}
+                        </div>
+                        <div className="font-extrabold tabular-nums text-sm">
+                          {formatMoney(m.amount, currency)} • {m.merchant || 'Unknown merchant'}
+                        </div>
+                        <div className="text-[var(--pb-text-secondary)]">
+                          {m.date} • {m.sourceLabel}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+                {rowErrors[reviewingDuplicateDraft.id] ? (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-[#C2413B] dark:border-red-900 dark:bg-red-950/60 dark:text-red-200"
+                  >
+                    {rowErrors[reviewingDuplicateDraft.id]}
+                  </div>
+                ) : null}
+              </div>
+              <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-[var(--pb-border)] px-5 py-3 pb-safe-bottom">
+                <button
+                  type="button"
+                  onClick={() => handleIgnore(reviewingDuplicateDraft.id)}
+                  className="pb-btn-secondary min-h-[44px] px-3.5 text-xs text-[#C2413B]"
+                >
+                  Ignore duplicate
+                </button>
+                <button
+                  type="button"
+                  disabled={dupApproving}
+                  onClick={() =>
+                    void handleApproveOne(reviewingDuplicateDraft, {
+                      confirmSeparateExpense: true,
+                    })
+                  }
+                  className="pb-btn-primary min-h-[44px] px-3.5 text-xs disabled:opacity-50"
+                >
+                  {dupApproving ? 'Saving...' : 'Save as separate expense'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })() : null}
 
       {/* Edit Draft Modal */}
       {editingDraft ? (

@@ -1,17 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractAlertDateIso,
+  findDuplicateMatchesForDraft,
+  flagDraftsAgainstExistingExpenses,
   mergeOrFlagReviewDraft,
   parsePastedBankAlertText,
   parsePaymentNotificationAlert,
   sanitizeMerchantName,
 } from '@/lib/paymentNotificationParser';
 import {
+  approveBulkReviewDrafts,
   approveReviewDraft,
   clearAuthenticatedReviewDataOnSignOut,
   clearReviewDataForScope,
+  getBulkSelectableDrafts,
+  ignoreDraftInStore,
   ingestSanitizedDraftsForScope,
   ingestSingleDraftWithOutcome,
+  isDraftBulkSelectable,
   loadReviewDrafts,
 } from '@/lib/reviewTransactionsStore';
 import { computeMonthlyFinancialSummary } from '@/lib/finance';
@@ -454,6 +460,280 @@ describe('payment notification parser & review transactions safety', () => {
       const r = parsePastedBankAlertText({ text, timestampMs: baseTime });
       expect(r.ok, `expected rejection for: ${text}`).toBe(false);
       if (!r.ok) expect(r.reason).toBe(expectedReason);
+    }
+  });
+
+  it('excludes flagged duplicates from Select All and bulk approval while letting distinct same-amount payments save separately', async () => {
+    const storage = createMemoryStorage();
+    const expenses: ExpenseEntry[] = [];
+    const inFlight = new Set<string>();
+    const succeededMutationIds = new Set<string>();
+
+    // One clean alert + two same-amount alerts without matching ref
+    const clean = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹750.00 to BigBasket',
+      text: 'UPI Ref 555566667777',
+      timestampMs: baseTime,
+      enabledSourceIds: ['gpay'],
+    })!;
+    const dupA = parsePaymentNotificationAlert({
+      packageName: 'com.phonepe.app',
+      title: 'Paid ₹200.00 to Auto',
+      text: 'Payment successful',
+      timestampMs: baseTime,
+      enabledSourceIds: ['phonepe'],
+    })!;
+    const dupB = parsePaymentNotificationAlert({
+      packageName: 'com.snapwork.hdfc',
+      title: 'HDFC Bank',
+      text: 'Rs. 200.00 debited via UPI',
+      timestampMs: baseTime + 30_000,
+      enabledSourceIds: ['hdfc'],
+    })!;
+
+    const ingested = ingestSanitizedDraftsForScope({
+      scopeId: 'guest',
+      incoming: [clean, dupA, dupB],
+      existingExpenses: expenses,
+      storage,
+    });
+    expect(ingested).toHaveLength(3);
+
+    // Select All helper excludes both flagged duplicate rows
+    const selectable = getBulkSelectableDrafts(ingested);
+    expect(selectable.map((d) => d.id)).toEqual([clean.id]);
+    const storedDupA = ingested.find((d) => d.id === dupA.id)!;
+    const storedDupB = ingested.find((d) => d.id === dupB.id)!;
+    expect(isDraftBulkSelectable(storedDupA)).toBe(false);
+    expect(isDraftBulkSelectable(storedDupB)).toBe(false);
+
+    // Comparison helper exposes amount, date, merchant, source for Review duplicate
+    const matchesForA = findDuplicateMatchesForDraft(storedDupA, ingested, expenses);
+    expect(matchesForA).toHaveLength(1);
+    expect(matchesForA[0]).toMatchObject({
+      kind: 'pending_alert',
+      amount: 200,
+      date: storedDupB.date,
+      sourceLabel: 'HDFC Bank',
+    });
+
+    // Approval logic itself blocks bulk approval even if flagged IDs are forced in
+    let calls = 0;
+    const addExpense = async (entry: Omit<ExpenseEntry, 'id'>) => {
+      calls += 1;
+      const saved: ExpenseEntry = { ...entry, id: `exp-${calls}` };
+      expenses.push(saved);
+      return { ok: true, createdId: saved.id };
+    };
+
+    const bulkRes = await approveBulkReviewDrafts({
+      drafts: ingested,
+      selectedIds: ingested.map((d) => d.id),
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      storage,
+    });
+    expect(bulkRes.approvedIds).toEqual([clean.id]);
+    expect(bulkRes.skippedDuplicateIds.sort()).toEqual([dupA.id, dupB.id].sort());
+    expect(expenses).toHaveLength(1);
+    expect(calls).toBe(1);
+
+    // Direct single-approve without explicit confirmation is also refused
+    const blockedSingle = await approveReviewDraft({
+      draft: storedDupA,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      mode: 'single',
+      confirmSeparateExpense: false,
+      storage,
+    });
+    expect(blockedSingle.ok).toBe(false);
+    expect(blockedSingle.errorCode).toBe('duplicate_review_required');
+    expect(expenses).toHaveLength(1);
+
+    // Explicit "Save as separate expense" succeeds for dupA, then dupB matches existing expense
+    const saveA = await approveReviewDraft({
+      draft: storedDupA,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      mode: 'single',
+      confirmSeparateExpense: true,
+      storage,
+    });
+    expect(saveA.ok).toBe(true);
+    expect(expenses).toHaveLength(2);
+    const updatedB = saveA.remainingDrafts.find((d) => d.id === dupB.id)!;
+    expect(updatedB.possibleDuplicate).toBe(true);
+    expect(updatedB.duplicateReason).toBe('existing_expense');
+
+    const matchesForB = findDuplicateMatchesForDraft(updatedB, saveA.remainingDrafts, expenses);
+    expect(matchesForB).toHaveLength(1);
+    expect(matchesForB[0]).toMatchObject({
+      kind: 'existing_expense',
+      amount: 200,
+      date: storedDupA.date,
+      merchant: storedDupA.merchant,
+    });
+
+    // User explicitly confirms dupB is a distinct payment -> saved separately too!
+    const saveB = await approveReviewDraft({
+      draft: updatedB,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      mode: 'single',
+      confirmSeparateExpense: true,
+      storage,
+    });
+    expect(saveB.ok).toBe(true);
+    expect(expenses).toHaveLength(3);
+    expect(saveB.remainingDrafts).toHaveLength(0);
+  });
+
+  it('handles partial batch failure with safe retry and unflags sole remaining sibling when ignored', async () => {
+    const storage = createMemoryStorage();
+    const expenses: ExpenseEntry[] = [];
+    const inFlight = new Set<string>();
+    const succeededMutationIds = new Set<string>();
+
+    const first = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹120.00 to Chai',
+      text: 'UPI Ref 123400001111',
+      timestampMs: baseTime,
+      enabledSourceIds: ['gpay'],
+    })!;
+    const second = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹340.00 to Swiggy',
+      text: 'UPI Ref 123400002222',
+      timestampMs: baseTime + 10_000,
+      enabledSourceIds: ['gpay'],
+    })!;
+
+    const list = ingestSanitizedDraftsForScope({
+      scopeId: 'guest',
+      incoming: [first, second],
+      existingExpenses: expenses,
+      storage,
+    });
+
+    let shouldFailSwiggy = true;
+    let insertCount = 0;
+    const flakyAddExpense = async (entry: Omit<ExpenseEntry, 'id'>) => {
+      if (shouldFailSwiggy && entry.amount === 340) {
+        return { ok: false, error: 'Temporary failure' };
+      }
+      insertCount += 1;
+      const saved: ExpenseEntry = { ...entry, id: `ok-${insertCount}` };
+      expenses.push(saved);
+      return { ok: true, createdId: saved.id };
+    };
+
+    const batch = await approveBulkReviewDrafts({
+      drafts: list,
+      selectedIds: [first.id, second.id],
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense: flakyAddExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      storage,
+    });
+    expect(batch.approvedIds).toEqual([first.id]);
+    expect(batch.failed.map((f) => f.id)).toEqual([second.id]);
+    expect(batch.remainingDrafts.map((d) => d.id)).toEqual([second.id]);
+    expect(expenses).toHaveLength(1);
+
+    // Retry saves second item; retrying first mutation ID does not duplicate
+    shouldFailSwiggy = false;
+    const retrySecond = await approveReviewDraft({
+      draft: batch.remainingDrafts[0]!,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense: flakyAddExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      storage,
+    });
+    expect(retrySecond.ok).toBe(true);
+    expect(expenses).toHaveLength(2);
+
+    const dupRetryFirst = await approveReviewDraft({
+      draft: first,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: [],
+      addExpense: flakyAddExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      storage,
+    });
+    expect(dupRetryFirst.ok).toBe(true);
+    expect(dupRetryFirst.alreadySaved).toBe(true);
+    expect(insertCount).toBe(2);
+
+    // Ignoring one of two pending duplicates unflags the remaining sole sibling
+    const noRef1 = parsePaymentNotificationAlert({
+      packageName: 'com.phonepe.app',
+      title: 'Paid ₹90.00 to Juice Shop',
+      text: 'Payment successful',
+      timestampMs: baseTime,
+      enabledSourceIds: ['phonepe'],
+    })!;
+    const noRef2 = parsePaymentNotificationAlert({
+      packageName: 'com.snapwork.hdfc',
+      title: 'HDFC Bank',
+      text: 'Rs. 90.00 debited via UPI',
+      timestampMs: baseTime + 5_000,
+      enabledSourceIds: ['hdfc'],
+    })!;
+    const dupList = ingestSanitizedDraftsForScope({
+      scopeId: 'guest',
+      incoming: [noRef1, noRef2],
+      existingExpenses: expenses,
+      storage,
+    });
+    expect(dupList.every((d) => d.possibleDuplicate)).toBe(true);
+    const afterIgnore = ignoreDraftInStore('guest', noRef1.id, storage, expenses);
+    expect(afterIgnore).toHaveLength(1);
+    expect(afterIgnore[0]?.possibleDuplicate).toBe(false);
+    expect(flagDraftsAgainstExistingExpenses(afterIgnore, expenses)[0]?.possibleDuplicate).toBe(false);
+
+    // Pasting two ₹500 SMS alerts from different dates back-to-back must NOT flag as duplicate
+    const sms10 = parsePastedBankAlertText({
+      text: 'Rs. 500.00 debited to Shop A on 10-Dec-2026.',
+      timestampMs: baseTime,
+    });
+    const sms12 = parsePastedBankAlertText({
+      text: 'Rs. 500.00 debited to Shop B on 12-Dec-2026.',
+      timestampMs: baseTime + 10_000,
+    });
+    expect(sms10.ok && sms12.ok).toBe(true);
+    if (sms10.ok && sms12.ok) {
+      const m1 = mergeOrFlagReviewDraft([], [], sms10.draft);
+      const m2 = mergeOrFlagReviewDraft(m1.drafts, [], sms12.draft);
+      expect(m2.outcome).toBe('added');
+      expect(m2.drafts).toHaveLength(2);
+      expect(m2.drafts.every((d) => !d.possibleDuplicate)).toBe(true);
     }
   });
 });
