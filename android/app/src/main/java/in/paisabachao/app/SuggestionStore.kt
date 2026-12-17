@@ -8,18 +8,21 @@ import org.json.JSONObject
 /**
  * Private on-device store for NotificationListenerService consent, selected apps,
  * and sanitized pending suggestions scoped strictly to the active profile/guest ID.
- * Default state is strictly OFF with zero selected apps.
+ * - Default state is strictly OFF with zero selected apps and paused scope ('').
+ * - Uses two-phase Peek + Ack so items are removed from the native queue ONLY after
+ *   the WebView confirms local draft persistence.
  */
 class SuggestionStore(context: Context) {
+    private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     @Synchronized
     fun isDisclosureConsented(): Boolean = prefs.getBoolean(KEY_DISCLOSURE_CONSENTED, false)
 
     @Synchronized
     fun setDisclosureConsented(consented: Boolean) {
-        prefs.edit().putBoolean(KEY_DISCLOSURE_CONSENTED, consented).apply()
+        prefs.edit().putBoolean(KEY_DISCLOSURE_CONSENTED, consented).commit()
     }
 
     @Synchronized
@@ -27,7 +30,7 @@ class SuggestionStore(context: Context) {
 
     @Synchronized
     fun setListenerEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_LISTENER_ENABLED, enabled).apply()
+        prefs.edit().putBoolean(KEY_LISTENER_ENABLED, enabled).commit()
     }
 
     @Synchronized
@@ -48,7 +51,7 @@ class SuggestionStore(context: Context) {
     @Synchronized
     fun setActiveScopeId(scopeId: String) {
         val clean = scopeId.trim().take(128)
-        prefs.edit().putString(KEY_ACTIVE_SCOPE_ID, clean).apply()
+        prefs.edit().putString(KEY_ACTIVE_SCOPE_ID, clean).commit()
     }
 
     @Synchronized
@@ -56,7 +59,8 @@ class SuggestionStore(context: Context) {
         isDisclosureConsented() &&
             isListenerEnabled() &&
             getActiveScopeId().isNotEmpty() &&
-            getSelectedSources().isNotEmpty()
+            getSelectedSources().isNotEmpty() &&
+            PaisaBachaoBridge.isNotificationAccessGranted(appContext)
 
     @Synchronized
     fun getPendingCount(scopeId: String = getActiveScopeId()): Int {
@@ -65,27 +69,56 @@ class SuggestionStore(context: Context) {
     }
 
     @Synchronized
-    fun saveIncomingDraft(draft: SanitizedSuggestionDraft) {
+    fun saveIncomingDraft(draft: SanitizedSuggestionDraft): Boolean {
         val scopeId = getActiveScopeId()
-        if (scopeId.isEmpty()) return
+        if (scopeId.isEmpty()) return false
         val current = loadDraftsLocked(scopeId)
         val merged = PaymentNotificationParser.mergeOrFlag(current, emptySet(), draft)
         // Cap queue to 100 sanitized items to keep local storage bounded
-        saveDraftsLocked(scopeId, merged.drafts.take(100))
+        return saveDraftsLocked(scopeId, merged.drafts.take(100))
+    }
+
+    /**
+     * Non-destructive read strictly scoped to expectedScopeId.
+     * Refuses to leak drafts across accounts if active scope changed.
+     */
+    @Synchronized
+    fun peekPendingAsJson(expectedScopeId: String): String {
+        val clean = expectedScopeId.trim()
+        if (clean.isEmpty() || clean != getActiveScopeId()) return "[]"
+        return serializeDrafts(loadDraftsLocked(clean))
+    }
+
+    /**
+     * Removes ONLY the confirmed persisted IDs for expectedScopeId.
+     * Refuses to delete items if the active scope changed between Peek and Ack.
+     */
+    @Synchronized
+    fun ackPendingIds(expectedScopeId: String, ids: Set<String>): Boolean {
+        val clean = expectedScopeId.trim()
+        if (clean.isEmpty() || ids.isEmpty() || clean != getActiveScopeId()) return false
+        val current = loadDraftsLocked(clean)
+        val remaining = current.filterNot { it.id in ids }
+        return if (remaining.isEmpty()) {
+            prefs.edit().remove(pendingKey(clean)).commit()
+        } else {
+            saveDraftsLocked(clean, remaining)
+        }
     }
 
     @Synchronized
     fun drainPendingAsJson(scopeId: String = getActiveScopeId()): String {
         if (scopeId.isEmpty()) return "[]"
         val drafts = loadDraftsLocked(scopeId)
-        prefs.edit().remove(pendingKey(scopeId)).apply()
+        prefs.edit().remove(pendingKey(scopeId)).commit()
         return serializeDrafts(drafts)
     }
 
     @Synchronized
     fun clearPending(scopeId: String = getActiveScopeId()) {
-        if (scopeId.isNotEmpty()) {
-            prefs.edit().remove(pendingKey(scopeId)).apply()
+        val clean = scopeId.trim()
+        if (clean.isNotEmpty()) {
+            prefs.edit().remove(pendingKey(clean)).commit()
         }
     }
 
@@ -124,6 +157,8 @@ class SuggestionStore(context: Context) {
                         category = obj.optString("category", "Other"),
                         occurredAt = obj.optString("occurredAt"),
                         date = obj.optString("date"),
+                        dateNeedsConfirmation = obj.optBoolean("dateNeedsConfirmation", false),
+                        dateSource = obj.optString("dateSource", "notification_time"),
                         refHash = obj.optString("refHash").takeIf { it.isNotBlank() && it != "null" },
                         mergedRefHashes = mergedRefs,
                         possibleDuplicate = obj.optBoolean("possibleDuplicate", false),
@@ -138,8 +173,8 @@ class SuggestionStore(context: Context) {
         }
     }
 
-    private fun saveDraftsLocked(scopeId: String, drafts: List<SanitizedSuggestionDraft>) {
-        prefs.edit().putString(pendingKey(scopeId), serializeDrafts(drafts)).apply()
+    private fun saveDraftsLocked(scopeId: String, drafts: List<SanitizedSuggestionDraft>): Boolean {
+        return prefs.edit().putString(pendingKey(scopeId), serializeDrafts(drafts)).commit()
     }
 
     private fun serializeDrafts(drafts: List<SanitizedSuggestionDraft>): String {
@@ -156,6 +191,8 @@ class SuggestionStore(context: Context) {
             obj.put("category", d.category)
             obj.put("occurredAt", d.occurredAt)
             obj.put("date", d.date)
+            obj.put("dateNeedsConfirmation", d.dateNeedsConfirmation)
+            obj.put("dateSource", d.dateSource)
             obj.put("refHash", d.refHash ?: JSONObject.NULL)
             obj.put("mergedRefHashes", JSONArray(d.mergedRefHashes))
             obj.put("possibleDuplicate", d.possibleDuplicate)

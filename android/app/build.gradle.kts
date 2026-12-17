@@ -7,6 +7,14 @@ android {
     namespace = "in.paisabachao.app"
     compileSdk = 36
 
+    val appLinkHost = (project.findProperty("APP_LINK_HOST") as String?)
+        ?.trim()
+        ?.removePrefix("https://")
+        ?.removePrefix("http://")
+        ?.trimEnd('/')
+        ?.ifEmpty { "paisabachao.railplus.in" }
+        ?: "paisabachao.railplus.in"
+
     defaultConfig {
         applicationId = "in.paisabachao.app"
         minSdk = 24
@@ -15,6 +23,13 @@ android {
         versionName = "3.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders["appLinkHost"] = appLinkHost
+        buildConfigField("String", "APP_LINK_HOST", "\"$appLinkHost\"")
+        buildConfigField("String", "HOSTED_WEB_ORIGIN", "\"https://$appLinkHost\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {

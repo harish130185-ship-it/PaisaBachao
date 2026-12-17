@@ -63,6 +63,7 @@ describe('vercel.json SPA routing configuration', () => {
       '/manifest.json',
       '/sw.js',
       '/favicon.ico',
+      '/.well-known/assetlinks.json',
     ];
 
     for (const excluded of excludedPaths) {

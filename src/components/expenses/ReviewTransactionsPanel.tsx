@@ -19,11 +19,15 @@ import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { evaluateAmountExpression } from '@/lib/amountCalculator';
 import {
-  drainAndroidPendingSuggestions,
   getAndroidBridgeStatus,
   isAndroidNotificationBridgeAvailable,
-  setAndroidActiveProfileScope,
+  resolveNativeCaptureScope,
 } from '@/lib/androidBridge';
+import {
+  emitReviewDraftsUpdated,
+  REVIEW_DRAFTS_UPDATED_EVENT,
+  syncAndroidQueueAndLoadDrafts,
+} from '@/lib/androidReviewSync';
 import { DEFAULT_TIMEZONE, formatIndianDate, formatMoney, todayIso } from '@/lib/format';
 import {
   getApproveErrorMessage,
@@ -34,7 +38,6 @@ import {
 } from '@/lib/i18n';
 import {
   findDuplicateMatchesForDraft,
-  flagDraftsAgainstExistingExpenses,
   isValidIsoCalendarDate,
   parsePastedBankAlertText,
   type ReviewTransactionDraft,
@@ -45,10 +48,8 @@ import {
   clearReviewDataForScope,
   getBulkSelectableDrafts,
   ignoreDraftInStore,
-  ingestSanitizedDraftsForScope,
   ingestSingleDraftWithOutcome,
   isDraftBulkSelectable,
-  loadReviewDrafts,
   updateDraftInStore,
 } from '@/lib/reviewTransactionsStore';
 import { PAYMENT_METHODS, type PaymentMethod } from '@/types/domain';
@@ -67,7 +68,7 @@ function formatTransactionDateDisplay(isoDate: string): string {
 export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = ({
   onPendingCountChange,
 }) => {
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { data, addExpense, pushToast } = useData();
   const scopeId = user?.id ?? 'guest';
   const lang = data.profile.preferredLanguage;
@@ -131,25 +132,17 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
   });
 
   const syncFromStorageAndBridge = useCallback(() => {
+    const synced = syncAndroidQueueAndLoadDrafts({
+      userId: user?.id ?? null,
+      isGuest,
+      existingExpenses: data.expenses,
+    });
     if (bridgeAvailable) {
-      setAndroidActiveProfileScope(scopeId);
       setBridgeStatus(getAndroidBridgeStatus());
-      const incoming = drainAndroidPendingSuggestions();
-      if (incoming.length > 0) {
-        const updated = ingestSanitizedDraftsForScope({
-          scopeId,
-          incoming,
-          existingExpenses: data.expenses,
-        });
-        setDrafts(updated);
-        onPendingCountChange?.(updated.length);
-        return;
-      }
     }
-    const local = flagDraftsAgainstExistingExpenses(loadReviewDrafts(scopeId), data.expenses);
-    setDrafts(local);
-    onPendingCountChange?.(local.length);
-  }, [bridgeAvailable, scopeId, data.expenses, onPendingCountChange]);
+    setDrafts(synced.drafts);
+    onPendingCountChange?.(synced.drafts.length);
+  }, [bridgeAvailable, user?.id, isGuest, data.expenses, onPendingCountChange]);
 
   useEffect(() => {
     setSelectedIds([]);
@@ -160,16 +153,23 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     setPasteFeedback(null);
     succeededMutationIdsRef.current.clear();
     syncFromStorageAndBridge();
-  }, [scopeId, syncFromStorageAndBridge]);
+  }, [scopeId, isGuest, syncFromStorageAndBridge]);
 
   useEffect(() => {
-    if (!bridgeAvailable) return;
-    const onResume = () => syncFromStorageAndBridge();
-    window.addEventListener('paisabachao-android-resume', onResume);
-    window.addEventListener('focus', onResume);
+    const onRefresh = () => syncFromStorageAndBridge();
+    window.addEventListener(REVIEW_DRAFTS_UPDATED_EVENT, onRefresh);
+    if (bridgeAvailable) {
+      window.addEventListener('paisabachao-android-resume', onRefresh);
+      window.addEventListener('paisabachao-android-pending-updated', onRefresh);
+      window.addEventListener('focus', onRefresh);
+    }
     return () => {
-      window.removeEventListener('paisabachao-android-resume', onResume);
-      window.removeEventListener('focus', onResume);
+      window.removeEventListener(REVIEW_DRAFTS_UPDATED_EVENT, onRefresh);
+      if (bridgeAvailable) {
+        window.removeEventListener('paisabachao-android-resume', onRefresh);
+        window.removeEventListener('paisabachao-android-pending-updated', onRefresh);
+        window.removeEventListener('focus', onRefresh);
+      }
     };
   }, [bridgeAvailable, syncFromStorageAndBridge]);
 
@@ -219,6 +219,7 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
       setReviewingDuplicateDraft(null);
     }
     onPendingCountChange?.(updated.length);
+    emitReviewDraftsUpdated();
   };
 
   const handleClearAll = () => {
@@ -228,6 +229,7 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     setRowErrors({});
     setReviewingDuplicateDraft(null);
     onPendingCountChange?.(0);
+    emitReviewDraftsUpdated();
     pushToast(t(lang, 'reviewClearedToast'), 'info');
   };
 
@@ -437,6 +439,10 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     });
 
     if (!res.ok) {
+      // Clear OTP and any rejected sensitive text immediately so it never lingers on screen
+      if (res.reason !== 'empty') {
+        setPastedAlertText('');
+      }
       setPasteFeedback({
         type: res.reason === 'empty' ? 'warn' : 'err',
         text: getPastedAlertRejectMessage(res.reason, lang),
@@ -509,10 +515,12 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     }
   };
 
+  const nativeScope = resolveNativeCaptureScope(user?.id ?? null, isGuest);
   const bridgeActive =
     bridgeAvailable &&
     Boolean(
-      bridgeStatus?.notificationAccessGranted &&
+      nativeScope &&
+        bridgeStatus?.notificationAccessGranted &&
         bridgeStatus?.listenerEnabled &&
         bridgeStatus?.disclosureConsented,
     );

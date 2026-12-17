@@ -12,7 +12,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
-import { resolveAuthCallback } from '@/lib/authCallback';
+import { isAndroidNotificationBridgeAvailable } from '@/lib/androidBridge';
+import { hasOAuthCallbackParams, resolveAuthCallback } from '@/lib/authCallback';
 import { t } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import type { LanguageCode } from '@/types/domain';
@@ -140,6 +141,9 @@ export const LoginPage: React.FC = () => {
     setBusy(true);
     try {
       await signInWithGoogle();
+      if (isAndroidNotificationBridgeAvailable()) {
+        setBusy(false);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.');
       setBusy(false);
@@ -516,11 +520,48 @@ export const ForgotPasswordPage: React.FC = () => {
 };
 
 export const ResetPasswordPage: React.FC = () => {
-  const { updatePassword } = useAuth();
+  const { updatePassword, syncSession } = useAuth();
+  const location = useLocation();
   const navigate = useNavigate();
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
+  const [verifyingLink, setVerifyingLink] = useState(() =>
+    hasOAuthCallbackParams(location.search, location.hash),
+  );
+
+  useEffect(() => {
+    if (!hasOAuthCallbackParams(location.search, location.hash)) {
+      setVerifyingLink(false);
+      return;
+    }
+    let active = true;
+    setVerifyingLink(true);
+    setError('');
+    resolveAuthCallback({
+      client: supabase ? supabase.auth : null,
+      search: location.search,
+      hash: location.hash,
+    })
+      .then(async (outcome) => {
+        if (!active) return;
+        if (outcome.status === 'authenticated') {
+          await syncSession();
+        } else {
+          setError(outcome.message);
+        }
+        setVerifyingLink(false);
+      })
+      .catch(() => {
+        if (active) {
+          setError('Could not verify your password reset link. Please request a fresh link.');
+          setVerifyingLink(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [location.hash, location.search, syncSession]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -538,18 +579,28 @@ export const ResetPasswordPage: React.FC = () => {
     <AuthCardShell>
       <div className="space-y-4">
         <h1 className="text-lg font-bold">Choose a new password</h1>
-        {done ? (
+        {verifyingLink ? (
+          <div className="flex items-center gap-2 text-sm text-[var(--pb-text-secondary)]">
+            <Loader2 className="h-4 w-4 animate-spin text-[#087F5B]" />
+            <span>Verifying reset link...</span>
+          </div>
+        ) : done ? (
           <div className="rounded-xl bg-[#E8F8F0] p-4 text-sm text-[#065F46]">
             Password updated! Redirecting to app...
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
-            {error ? <p className="text-sm text-[#C2413B]">{error}</p> : null}
+            {error ? (
+              <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-[#C2413B]">
+                {error}
+              </div>
+            ) : null}
             <div>
-              <label className="mb-1 block text-xs font-semibold">
+              <label htmlFor="reset-new-password" className="mb-1 block text-xs font-semibold">
                 New Password (min 8 chars)
               </label>
               <input
+                id="reset-new-password"
                 type="password"
                 required
                 minLength={8}

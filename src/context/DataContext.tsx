@@ -43,7 +43,7 @@ import {
   type GuestMigrationPreview,
 } from '@/lib/guestMigration';
 import { t } from '@/lib/i18n';
-import { setAndroidActiveProfileScope } from '@/lib/androidBridge';
+import { resolveNativeCaptureScope, setAndroidActiveProfileScope } from '@/lib/androidBridge';
 import type {
   AppDataState,
   BillHistoryEntry,
@@ -171,7 +171,7 @@ const isMissingTableError = (errMsg: string): boolean =>
   /relation .* does not exist|could not find the table|42P01|PGRST205/i.test(errMsg);
 
 export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, isGuest } = useAuth();
+  const { user, isGuest, loading: authLoading } = useAuth();
   const [data, setData] = useState<AppDataState>(() => createDefaultAppState());
   const dataRef = useRef<AppDataState>(data);
   dataRef.current = data;
@@ -569,8 +569,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [user, isGuest, pushToast, retryOfflineSync]);
 
   useEffect(() => {
-    setAndroidActiveProfileScope(scopeId);
-  }, [scopeId]);
+    if (authLoading) return;
+    // Pause native capture ('') when logged out with Guest Mode OFF
+    setAndroidActiveProfileScope(resolveNativeCaptureScope(user?.id ?? null, isGuest));
+  }, [authLoading, user?.id, isGuest]);
 
   useEffect(() => {
     let cancelled = false;

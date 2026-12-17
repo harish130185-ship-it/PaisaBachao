@@ -1,5 +1,7 @@
 import type { PaymentMethod } from '@/types/domain';
+import { isSafeExternalAuthUrl } from './authRedirect';
 import {
+  isValidIsoCalendarDate,
   SUPPORTED_PAYMENT_SOURCES,
   sanitizeMerchantName,
   type ReviewTransactionDraft,
@@ -8,6 +10,7 @@ import {
 export interface AndroidBridgeStatus {
   platform: 'android';
   version: number;
+  hostedOrigin: string | null;
   notificationAccessGranted: boolean;
   disclosureConsented: boolean;
   listenerEnabled: boolean;
@@ -22,8 +25,25 @@ interface NativeAndroidInterface {
   setSelectedSources?: (jsonArray: string) => boolean;
   setActiveProfileScope?: (scopeId: string) => boolean;
   openNotificationAccessSettings?: () => boolean;
+  openExternalAuthUrl?: (url: string) => boolean;
+  peekPendingSuggestions?: (expectedScopeId: string) => string;
+  ackPendingSuggestions?: (expectedScopeId: string, idsJson: string) => boolean;
   drainPendingSuggestions?: () => string;
   clearPendingSuggestions?: () => boolean;
+  clearPendingSuggestionsForScope?: (scopeId: string) => boolean;
+}
+
+/**
+ * Returns the native capture scope strictly:
+ * - Signed-in user ID when authenticated.
+ * - 'guest' ONLY when Guest Mode is explicitly enabled.
+ * - '' (paused) when logged out with Guest Mode OFF or after session expiry.
+ */
+export function resolveNativeCaptureScope(userId: string | null | undefined, isGuest: boolean): string {
+  const cleanUser = (userId || '').trim();
+  if (cleanUser) return cleanUser;
+  if (isGuest) return 'guest';
+  return '';
 }
 
 function getNativeBridge(): NativeAndroidInterface | null {
@@ -55,16 +75,33 @@ export function getAndroidBridgeStatus(): AndroidBridgeStatus | null {
     return {
       platform: 'android',
       version: Number(parsed.version) || 1,
+      hostedOrigin:
+        typeof parsed.hostedOrigin === 'string' && parsed.hostedOrigin.trim()
+          ? parsed.hostedOrigin.trim()
+          : null,
       notificationAccessGranted: Boolean(parsed.notificationAccessGranted),
       disclosureConsented: Boolean(parsed.disclosureConsented),
       listenerEnabled: Boolean(parsed.listenerEnabled),
       selectedSourceIds: Array.isArray(parsed.selectedSourceIds)
-        ? parsed.selectedSourceIds.filter((id): id is string => typeof id === 'string' && validSourceIds.has(id))
+        ? parsed.selectedSourceIds.filter(
+            (id): id is string => typeof id === 'string' && validSourceIds.has(id),
+          )
         : [],
       pendingCount: Math.max(0, Number(parsed.pendingCount) || 0),
     };
   } catch {
     return null;
+  }
+}
+
+export function openAndroidExternalAuthUrl(url: string): boolean {
+  if (!isSafeExternalAuthUrl(url)) return false;
+  const bridge = getNativeBridge();
+  if (!bridge?.openExternalAuthUrl) return false;
+  try {
+    return Boolean(bridge.openExternalAuthUrl(url));
+  } catch {
+    return false;
   }
 }
 
@@ -130,18 +167,27 @@ export function clearAndroidPendingSuggestions(): boolean {
   }
 }
 
+export function clearAndroidPendingSuggestionsForScope(scopeId: string): boolean {
+  const clean = (scopeId || '').trim();
+  if (!clean) return false;
+  const bridge = getNativeBridge();
+  if (!bridge?.clearPendingSuggestionsForScope) return false;
+  try {
+    return Boolean(bridge.clearPendingSuggestionsForScope(clean));
+  } catch {
+    return false;
+  }
+}
+
 const ALLOWED_METHODS = new Set<PaymentMethod>(['upi', 'cash', 'card', 'netbanking', 'wallet', 'other']);
 
 /**
- * Drains ONLY sanitized draft objects from the native Android queue and drops any unexpected fields
+ * Sanitizes raw JSON returned by the native Android bridge and drops any unexpected fields
  * so raw notification text, OTPs, account/card numbers, or full UPI IDs can never enter Web state.
  */
-export function drainAndroidPendingSuggestions(): ReviewTransactionDraft[] {
-  const bridge = getNativeBridge();
-  if (!bridge?.drainPendingSuggestions) return [];
+export function parseSanitizedNativeDraftList(raw: string): ReviewTransactionDraft[] {
+  if (!raw) return [];
   try {
-    const raw = bridge.drainPendingSuggestions();
-    if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
 
@@ -157,17 +203,24 @@ export function drainAndroidPendingSuggestions(): ReviewTransactionDraft[] {
       const knownSource = SUPPORTED_PAYMENT_SOURCES.find((s) => s.id === sourceAppId);
       if (!knownSource) continue;
 
-      const rawMethod = typeof obj.paymentMethod === 'string' ? (obj.paymentMethod as PaymentMethod) : knownSource.defaultMethod;
+      const rawMethod =
+        typeof obj.paymentMethod === 'string'
+          ? (obj.paymentMethod as PaymentMethod)
+          : knownSource.defaultMethod;
       const paymentMethod = ALLOWED_METHODS.has(rawMethod) ? rawMethod : knownSource.defaultMethod;
       const mergedSources = Array.isArray(obj.mergedSources)
-        ? obj.mergedSources.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 5)
+        ? obj.mergedSources
+            .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            .slice(0, 5)
         : [knownSource.label];
       const refHash =
         typeof obj.refHash === 'string' && /^[a-f0-9]{16,64}$/i.test(obj.refHash)
           ? obj.refHash.toLowerCase()
           : null;
       const mergedRefHashes = Array.isArray(obj.mergedRefHashes)
-        ? obj.mergedRefHashes.filter((h): h is string => typeof h === 'string' && /^[a-f0-9]{16,64}$/i.test(h))
+        ? obj.mergedRefHashes.filter(
+            (h): h is string => typeof h === 'string' && /^[a-f0-9]{16,64}$/i.test(h),
+          )
         : refHash
           ? [refHash]
           : [];
@@ -175,10 +228,20 @@ export function drainAndroidPendingSuggestions(): ReviewTransactionDraft[] {
         typeof obj.occurredAt === 'string' && !Number.isNaN(Date.parse(obj.occurredAt))
           ? obj.occurredAt
           : new Date().toISOString();
-      const date =
-        typeof obj.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.date)
-          ? obj.date
-          : occurredAt.slice(0, 10);
+      const validDate =
+        typeof obj.date === 'string' && isValidIsoCalendarDate(obj.date) ? obj.date : '';
+      const dateNeedsConfirmation = Boolean(obj.dateNeedsConfirmation) || !validDate;
+      const rawDateSource = obj.dateSource;
+      const dateSource: ReviewTransactionDraft['dateSource'] =
+        rawDateSource === 'alert_text' ||
+        rawDateSource === 'notification_time' ||
+        rawDateSource === 'inferred_year' ||
+        rawDateSource === 'user_confirmed' ||
+        rawDateSource === 'missing'
+          ? rawDateSource
+          : validDate
+            ? 'notification_time'
+            : 'missing';
 
       out.push({
         id,
@@ -188,13 +251,19 @@ export function drainAndroidPendingSuggestions(): ReviewTransactionDraft[] {
         sourceLabel: mergedSources.join(' + ') || knownSource.label,
         mergedSources: mergedSources.length > 0 ? mergedSources : [knownSource.label],
         paymentMethod,
-        category: typeof obj.category === 'string' && obj.category.trim() ? obj.category.trim().slice(0, 40) : 'Other',
+        category:
+          typeof obj.category === 'string' && obj.category.trim()
+            ? obj.category.trim().slice(0, 40)
+            : 'Other',
         occurredAt,
-        date,
+        date: validDate,
+        dateNeedsConfirmation,
+        dateSource,
         refHash,
         mergedRefHashes,
         possibleDuplicate: Boolean(obj.possibleDuplicate),
-        duplicateGroupId: typeof obj.duplicateGroupId === 'string' ? obj.duplicateGroupId.slice(0, 80) : null,
+        duplicateGroupId:
+          typeof obj.duplicateGroupId === 'string' ? obj.duplicateGroupId.slice(0, 80) : null,
         duplicateReason:
           obj.duplicateReason === 'pending_match' || obj.duplicateReason === 'existing_expense'
             ? obj.duplicateReason
@@ -204,6 +273,50 @@ export function drainAndroidPendingSuggestions(): ReviewTransactionDraft[] {
       });
     }
     return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Non-destructive read from the native Android queue (two-phase Peek + Ack).
+ * Items remain in the native queue until ackAndroidPendingSuggestions() confirms local persistence.
+ */
+export function peekAndroidPendingSuggestions(expectedScopeId: string): ReviewTransactionDraft[] {
+  const clean = (expectedScopeId || '').trim();
+  if (!clean) return [];
+  const bridge = getNativeBridge();
+  if (!bridge) return [];
+  try {
+    if (typeof bridge.peekPendingSuggestions === 'function') {
+      return parseSanitizedNativeDraftList(bridge.peekPendingSuggestions(clean));
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export function ackAndroidPendingSuggestions(expectedScopeId: string, ids: string[]): boolean {
+  const clean = (expectedScopeId || '').trim();
+  if (!clean || ids.length === 0) return false;
+  const bridge = getNativeBridge();
+  if (!bridge?.ackPendingSuggestions) return false;
+  try {
+    return Boolean(bridge.ackPendingSuggestions(clean, JSON.stringify(ids)));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Legacy helper preserved for compatibility; prefer peek + ack via syncAndroidQueueAndLoadDrafts.
+ */
+export function drainAndroidPendingSuggestions(): ReviewTransactionDraft[] {
+  const bridge = getNativeBridge();
+  if (!bridge?.drainPendingSuggestions) return [];
+  try {
+    return parseSanitizedNativeDraftList(bridge.drainPendingSuggestions());
   } catch {
     return [];
   }

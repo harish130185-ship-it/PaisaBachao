@@ -3,7 +3,15 @@ import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { apiFetch } from '@/lib/api';
 import { clearAuthenticatedCachesOnSignOut } from '@/lib/offlineSync';
-import { setAndroidActiveProfileScope } from '@/lib/androidBridge';
+import {
+  clearAndroidPendingSuggestionsForScope,
+  getAndroidBridgeStatus,
+  isAndroidNotificationBridgeAvailable,
+  openAndroidExternalAuthUrl,
+  resolveNativeCaptureScope,
+  setAndroidActiveProfileScope,
+} from '@/lib/androidBridge';
+import { resolveAuthRedirectUrls } from '@/lib/authRedirect';
 
 const GUEST_MODE_KEY = 'paisabachao-guest-active';
 
@@ -47,13 +55,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
   const prevUserIdRef = useRef<string | null>(null);
+  const isGuestRef = useRef<boolean>(isGuest);
+  isGuestRef.current = isGuest;
 
   useEffect(() => {
     prevUserIdRef.current = user?.id ?? null;
   }, [user?.id]);
 
+  const getRedirectUrls = () =>
+    resolveAuthRedirectUrls({
+      isAndroidApp: isAndroidNotificationBridgeAvailable(),
+      webOrigin: window.location.origin,
+      hostedAndroidOrigin: getAndroidBridgeStatus()?.hostedOrigin ?? null,
+      envPublicAppUrl: import.meta.env.VITE_PUBLIC_APP_URL as string | undefined,
+    });
+
   useEffect(() => {
     if (!supabase) {
+      setAndroidActiveProfileScope(resolveNativeCaptureScope(null, isGuestRef.current));
       setLoading(false);
       return;
     }
@@ -66,39 +85,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const nextUserId = data.session?.user?.id ?? null;
         if (prevUserIdRef.current && !nextUserId) {
           clearAuthenticatedCachesOnSignOut();
+          clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
+        } else if (prevUserIdRef.current && nextUserId && prevUserIdRef.current !== nextUserId) {
+          clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
         }
         prevUserIdRef.current = nextUserId;
         setSession(data.session ?? null);
         setUser(data.session?.user ?? null);
         if (data.session?.user) {
+          isGuestRef.current = false;
           setIsGuest(false);
           try {
             localStorage.removeItem(GUEST_MODE_KEY);
           } catch {
             // ignore
           }
+          setAndroidActiveProfileScope(data.session.user.id);
+        } else {
+          // Strictly pause native capture when logged out and Guest Mode is OFF
+          setAndroidActiveProfileScope(resolveNativeCaptureScope(null, isGuestRef.current));
         }
         setLoading(false);
       })
       .catch(() => {
-        if (mounted) setLoading(false);
+        if (mounted) {
+          setAndroidActiveProfileScope(resolveNativeCaptureScope(null, isGuestRef.current));
+          setLoading(false);
+        }
       });
 
     const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       const nextUserId = nextSession?.user?.id ?? null;
       if (prevUserIdRef.current && !nextUserId) {
         clearAuthenticatedCachesOnSignOut();
+        clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
+      } else if (prevUserIdRef.current && nextUserId && prevUserIdRef.current !== nextUserId) {
+        clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
       }
       prevUserIdRef.current = nextUserId;
       setSession(nextSession ?? null);
       setUser(nextSession?.user ?? null);
       if (nextSession?.user) {
+        isGuestRef.current = false;
         setIsGuest(false);
         try {
           localStorage.removeItem(GUEST_MODE_KEY);
         } catch {
           // ignore
         }
+        setAndroidActiveProfileScope(nextSession.user.id);
+      } else {
+        setAndroidActiveProfileScope(resolveNativeCaptureScope(null, isGuestRef.current));
       }
     });
 
@@ -109,36 +146,49 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const enterGuestMode = () => {
+    isGuestRef.current = true;
     setIsGuest(true);
     try {
       localStorage.setItem(GUEST_MODE_KEY, 'true');
     } catch {
       // ignore
     }
+    setAndroidActiveProfileScope(resolveNativeCaptureScope(prevUserIdRef.current, true));
   };
 
   const exitGuestMode = () => {
+    isGuestRef.current = false;
     setIsGuest(false);
     try {
       localStorage.removeItem(GUEST_MODE_KEY);
     } catch {
       // ignore
     }
+    setAndroidActiveProfileScope(resolveNativeCaptureScope(prevUserIdRef.current, false));
   };
 
   const syncSession = useCallback(async (): Promise<Session | null> => {
     if (!supabase) return null;
     const { data } = await supabase.auth.getSession();
     const nextSession = data.session ?? null;
+    const nextUserId = nextSession?.user?.id ?? null;
+    if (prevUserIdRef.current && nextUserId && prevUserIdRef.current !== nextUserId) {
+      clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
+    }
+    prevUserIdRef.current = nextUserId;
     setSession(nextSession);
     setUser(nextSession?.user ?? null);
     if (nextSession?.user) {
+      isGuestRef.current = false;
       setIsGuest(false);
       try {
         localStorage.removeItem(GUEST_MODE_KEY);
       } catch {
         // ignore
       }
+      setAndroidActiveProfileScope(nextSession.user.id);
+    } else {
+      setAndroidActiveProfileScope(resolveNativeCaptureScope(null, isGuestRef.current));
     }
     return nextSession;
   }, []);
@@ -147,10 +197,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!supabase) {
       throw new Error(UNAVAILABLE_ERROR);
     }
+    const redirect = getRedirectUrls();
+    if (!redirect.ok) {
+      throw new Error(redirect.error);
+    }
+    if (redirect.isNativeAndroid) {
+      // Launch Google OAuth in the system browser and return via verified hosted App Link
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: redirect.callbackUrl,
+          skipBrowserRedirect: true,
+        },
+      });
+      if (error) throw error;
+      if (!data?.url || !openAndroidExternalAuthUrl(data.url)) {
+        throw new Error('Could not open system browser for Google sign-in.');
+      }
+      return;
+    }
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: `${window.location.origin}/auth/callback`,
+        redirectTo: redirect.callbackUrl,
       },
     });
     if (error) throw error;
@@ -179,11 +248,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!supabase) {
       throw new Error(UNAVAILABLE_ERROR);
     }
+    const redirect = getRedirectUrls();
+    if (!redirect.ok) {
+      throw new Error(redirect.error);
+    }
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
       options: {
-        emailRedirectTo: `${window.location.origin}/auth/callback`,
+        emailRedirectTo: redirect.callbackUrl,
         data: { full_name: name },
       },
     });
@@ -197,18 +270,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const resendVerificationEmail = async (email: string) => {
     if (!supabase) throw new Error(UNAVAILABLE_ERROR);
+    const redirect = getRedirectUrls();
+    if (!redirect.ok) {
+      throw new Error(redirect.error);
+    }
     const { error } = await supabase.auth.resend({
       type: 'signup',
       email,
-      options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
+      options: { emailRedirectTo: redirect.callbackUrl },
     });
     if (error) throw error;
   };
 
   const sendPasswordReset = async (email: string) => {
     if (!supabase) throw new Error(UNAVAILABLE_ERROR);
+    const redirect = getRedirectUrls();
+    if (!redirect.ok) {
+      throw new Error(redirect.error);
+    }
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/reset-password`,
+      redirectTo: redirect.resetPasswordUrl,
     });
     if (error) throw error;
   };
@@ -220,7 +301,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signOut = async () => {
-    exitGuestMode();
+    const prevId = user?.id ?? prevUserIdRef.current ?? null;
+    prevUserIdRef.current = null;
+    isGuestRef.current = false;
+    setIsGuest(false);
+    try {
+      localStorage.removeItem(GUEST_MODE_KEY);
+    } catch {
+      // ignore
+    }
+    if (prevId) {
+      clearAndroidPendingSuggestionsForScope(prevId);
+    }
     setAndroidActiveProfileScope('');
     clearAuthenticatedCachesOnSignOut();
     if (supabase) {

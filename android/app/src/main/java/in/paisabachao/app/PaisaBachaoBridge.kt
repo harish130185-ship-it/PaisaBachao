@@ -3,6 +3,7 @@ package `in`.paisabachao.app
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import android.webkit.JavascriptInterface
 import org.json.JSONArray
@@ -20,7 +21,8 @@ class PaisaBachaoBridge(
     fun getBridgeInfo(): String {
         val obj = JSONObject()
         obj.put("platform", "android")
-        obj.put("version", 1)
+        obj.put("version", 2)
+        obj.put("hostedOrigin", BuildConfig.HOSTED_WEB_ORIGIN)
         obj.put("notificationAccessGranted", isNotificationAccessGranted(context))
         obj.put("disclosureConsented", store.isDisclosureConsented())
         obj.put("listenerEnabled", store.isListenerEnabled())
@@ -79,11 +81,61 @@ class PaisaBachaoBridge(
     }
 
     @JavascriptInterface
+    fun openExternalAuthUrl(url: String?): Boolean {
+        val raw = url?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        return try {
+            val uri = Uri.parse(raw)
+            if (uri.scheme?.lowercase() != "https") return false
+            if (uri.host.isNullOrBlank()) return false
+            if (uri.host.equals("appassets.androidplatform.net", ignoreCase = true)) return false
+
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun peekPendingSuggestions(expectedScopeId: String?): String =
+        store.peekPendingAsJson(expectedScopeId ?: "")
+
+    @JavascriptInterface
+    fun ackPendingSuggestions(expectedScopeId: String?, idsJson: String?): Boolean {
+        val cleanScope = expectedScopeId?.trim().orEmpty()
+        if (cleanScope.isEmpty()) return false
+        return try {
+            val arr = JSONArray(idsJson ?: "[]")
+            val ids = mutableSetOf<String>()
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i).trim()
+                if (id.isNotEmpty()) ids.add(id)
+            }
+            store.ackPendingIds(cleanScope, ids)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
     fun drainPendingSuggestions(): String = store.drainPendingAsJson()
 
     @JavascriptInterface
     fun clearPendingSuggestions(): Boolean {
         store.clearPending()
+        return true
+    }
+
+    @JavascriptInterface
+    fun clearPendingSuggestionsForScope(scopeId: String?): Boolean {
+        val clean = scopeId?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        store.clearPending(clean)
         return true
     }
 

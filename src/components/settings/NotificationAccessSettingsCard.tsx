@@ -9,6 +9,7 @@ import {
   getAndroidBridgeStatus,
   isAndroidNotificationBridgeAvailable,
   openAndroidNotificationAccessSettings,
+  resolveNativeCaptureScope,
   setAndroidActiveProfileScope,
   setAndroidDisclosureConsented,
   setAndroidListenerEnabled,
@@ -19,9 +20,10 @@ import { SUPPORTED_PAYMENT_SOURCES } from '@/lib/paymentNotificationParser';
 import { clearReviewDataForScope, loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 
 export const NotificationAccessSettingsCard: React.FC = () => {
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { pushToast } = useData();
   const scopeId = user?.id ?? 'guest';
+  const nativeScope = resolveNativeCaptureScope(user?.id ?? null, isGuest);
 
   const bridgeAvailable = isAndroidNotificationBridgeAvailable();
   const [status, setStatus] = useState<AndroidBridgeStatus | null>(() =>
@@ -45,14 +47,14 @@ export const NotificationAccessSettingsCard: React.FC = () => {
 
   const refreshStatus = useCallback(() => {
     if (!bridgeAvailable) return;
-    setAndroidActiveProfileScope(scopeId);
+    setAndroidActiveProfileScope(nativeScope);
     const next = getAndroidBridgeStatus();
     setStatus(next);
     if (next) {
       setSelectedSources(next.selectedSourceIds);
       setPendingCount(loadReviewDrafts(scopeId).length + next.pendingCount);
     }
-  }, [bridgeAvailable, scopeId]);
+  }, [bridgeAvailable, nativeScope, scopeId]);
 
   useEffect(() => {
     refreshStatus();
@@ -63,10 +65,12 @@ export const NotificationAccessSettingsCard: React.FC = () => {
     };
     window.addEventListener('focus', onFocus);
     window.addEventListener('paisabachao-android-resume', onFocus);
+    window.addEventListener('paisabachao-android-pending-updated', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('paisabachao-android-resume', onFocus);
+      window.removeEventListener('paisabachao-android-pending-updated', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [bridgeAvailable, refreshStatus]);
@@ -81,9 +85,13 @@ export const NotificationAccessSettingsCard: React.FC = () => {
   };
 
   const handleAgreeDisclosureAndOpenSettings = () => {
+    if (!nativeScope) {
+      pushToast('Please sign in or enable Guest Mode before turning on payment alert detection.', 'error');
+      return;
+    }
     // Affirmative user consent recorded ONLY on explicit button tap
     setDisclosureOpen(false);
-    setAndroidActiveProfileScope(scopeId);
+    setAndroidActiveProfileScope(nativeScope);
     setAndroidDisclosureConsented(true);
     setAndroidSelectedSources(selectedSources);
     setAndroidListenerEnabled(true);

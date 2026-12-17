@@ -149,13 +149,16 @@ export function clearAuthenticatedReviewDataOnSignOut(
   }
 }
 
-export function ingestSanitizedDraftsForScope(params: {
+export function ingestSanitizedDraftsWithResult(params: {
   scopeId: string;
   incoming: ReviewTransactionDraft[];
   existingExpenses: ExpenseEntry[];
   storage?: Storage | null;
-}): ReviewTransactionDraft[] {
+}): { drafts: ReviewTransactionDraft[]; persisted: boolean } {
   const { scopeId, incoming, existingExpenses, storage = getSafeStorage() } = params;
+  if (!scopeId) {
+    return { drafts: [], persisted: false };
+  }
   let drafts = loadReviewDrafts(scopeId, storage);
   const approvedRefs = loadApprovedRefHashes(scopeId, storage);
 
@@ -165,8 +168,17 @@ export function ingestSanitizedDraftsForScope(params: {
   }
 
   drafts = flagDraftsAgainstExistingExpenses(drafts, existingExpenses);
-  saveReviewDrafts(scopeId, drafts, storage);
-  return drafts;
+  const persisted = saveReviewDrafts(scopeId, drafts, storage);
+  return { drafts, persisted };
+}
+
+export function ingestSanitizedDraftsForScope(params: {
+  scopeId: string;
+  incoming: ReviewTransactionDraft[];
+  existingExpenses: ExpenseEntry[];
+  storage?: Storage | null;
+}): ReviewTransactionDraft[] {
+  return ingestSanitizedDraftsWithResult(params).drafts;
 }
 
 export function ingestSingleDraftWithOutcome(params: {
