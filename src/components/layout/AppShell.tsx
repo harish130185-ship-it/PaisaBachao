@@ -18,10 +18,10 @@ import {
   Home,
   LayoutGrid,
   LogOut,
+  Mic,
   Moon,
   Percent,
   PiggyBank,
-  Plus,
   ReceiptIndianRupee,
   RefreshCw,
   RotateCw,
@@ -43,6 +43,8 @@ import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { useTheme } from '@/context/ThemeContext';
 import { QuickExpenseSheet } from '@/components/expenses/QuickExpenseSheet';
+import { VoiceEntrySheet } from '@/components/voice/VoiceEntrySheet';
+import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 import { currentMonthPrefix, formatMoney, todayIso } from '@/lib/format';
 import { t, type TranslationKey } from '@/lib/i18n';
 import { usePwaInstall } from '@/lib/pwaInstall';
@@ -120,7 +122,38 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [addSheetOpen, setAddSheetOpen] = useState(false);
+  const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
   const [quickSheetMode, setQuickSheetMode] = useState<'expense' | 'income' | 'nl' | 'transfer' | null>(null);
+  const [pendingReviewCount, setPendingReviewCount] = useState(0);
+
+  const scopeId = user?.id ?? (isGuest ? 'guest' : 'guest');
+
+  // Track live pending review approvals count across foreground updates
+  useEffect(() => {
+    const refresh = () => setPendingReviewCount(loadReviewDrafts(scopeId).length);
+    refresh();
+    window.addEventListener('paisabachao-review-drafts-updated', refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      window.removeEventListener('paisabachao-review-drafts-updated', refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, [scopeId]);
+
+  // Honor Android App Shortcuts / deep-link actions (?action=voice or ?action=add)
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const action = params.get('action');
+    if (action === 'voice') {
+      setVoiceSheetOpen(true);
+      params.delete('action');
+      navigate({ pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : '' }, { replace: true });
+    } else if (action === 'add') {
+      setQuickSheetMode('expense');
+      params.delete('action');
+      navigate({ pathname: location.pathname, search: params.toString() ? `?${params.toString()}` : '' }, { replace: true });
+    }
+  }, [location.pathname, location.search, navigate]);
 
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
@@ -152,9 +185,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     () =>
       [
         '/app/goals',
-        '/app/reports',
         '/app/bills',
         '/app/grocery',
+        '/app/compare',
         '/app/scanner',
         '/app/recharge',
         '/app/offers',
@@ -355,14 +388,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <button
             type="button"
             onClick={() => {
-              const order: LanguageCode[] = ['en', 'hi', 'hg'];
+              const order: LanguageCode[] = ['en', 'hi', 'hg', 'gu'];
               const nextLang = order[(order.indexOf(lang) + 1) % order.length];
               void updateProfile({ preferredLanguage: nextLang });
             }}
             aria-label="Switch language"
             className="flex h-12 min-w-[48px] items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold sm:hidden"
           >
-            {lang === 'hi' ? 'हिं' : lang === 'hg' ? 'HG' : 'EN'}
+            {lang === 'hi' ? 'हिं' : lang === 'hg' ? 'HG' : lang === 'gu' ? 'ગુ' : 'EN'}
           </button>
 
           <select
@@ -374,6 +407,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <option value="en">EN</option>
             <option value="hi">हिंदी</option>
             <option value="hg">Hinglish</option>
+            <option value="gu">ગુજરાતી</option>
           </select>
 
           <button
@@ -698,7 +732,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </div>
       </main>
 
-      {/* Mobile 5-Destination Bottom Navigation: Home | Expenses | (+) Add | Compare | More */}
+      {/* Mobile 5-Destination Bottom Navigation: Home | Transactions | Voice Mic | Reports | More */}
       <nav
         aria-label="Mobile navigation"
         className="no-print fixed inset-x-0 bottom-0 z-30 grid h-[70px] grid-cols-5 items-center border-t border-[var(--pb-border)] bg-[var(--pb-surface)] px-1 pb-safe-bottom shadow-[0_-4px_20px_rgba(0,0,0,0.06)] lg:hidden"
@@ -707,7 +741,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           to="/app"
           end
           className={({ isActive }) =>
-            `flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-xs font-bold ${
+            `flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-bold ${
               isActive ? 'text-[#087F5B] dark:text-emerald-300' : 'text-[var(--pb-text-secondary)]'
             }`
           }
@@ -719,44 +753,49 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         <NavLink
           to="/app/expenses"
           className={({ isActive }) =>
-            `flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-xs font-bold ${
+            `relative flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-bold ${
               isActive ? 'text-[#087F5B] dark:text-emerald-300' : 'text-[var(--pb-text-secondary)]'
             }`
           }
         >
           <ReceiptIndianRupee className="h-5 w-5" />
-          <span>{t(lang, 'expensesTab')}</span>
+          {pendingReviewCount > 0 ? (
+            <span className="absolute right-2 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] px-1 text-[9px] font-extrabold text-white">
+              {pendingReviewCount}
+            </span>
+          ) : null}
+          <span className="truncate max-w-[68px]">{t(lang, 'expensesTab')}</span>
         </NavLink>
 
-        {/* Central Large Add Button */}
+        {/* Central Prominent Voice Microphone Button */}
         <div className="flex items-center justify-center">
           <button
             type="button"
-            onClick={() => setAddSheetOpen(true)}
-            aria-label={t(lang, 'addTab')}
-            className="-mt-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#087F5B] text-white shadow-lg ring-4 ring-[var(--pb-bg)] hover:bg-[#065F46]"
+            onClick={() => setVoiceSheetOpen(true)}
+            aria-label="Bolkar Entry Karein"
+            className="-mt-5 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] text-white shadow-lg ring-4 ring-[var(--pb-bg)] transition-transform hover:opacity-95 active:scale-95"
           >
-            <Plus className="h-7 w-7" />
+            <Mic className="h-7 w-7" />
           </button>
         </div>
 
         <NavLink
-          to="/app/compare"
+          to="/app/reports"
           className={({ isActive }) =>
-            `flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-xs font-bold ${
+            `flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-bold ${
               isActive ? 'text-[#087F5B] dark:text-emerald-300' : 'text-[var(--pb-text-secondary)]'
             }`
           }
         >
-          <Scale className="h-5 w-5" />
-          <span>{t(lang, 'compareTab')}</span>
+          <BarChart3 className="h-5 w-5" />
+          <span>{t(lang, 'reports')}</span>
         </NavLink>
 
         <button
           type="button"
           onClick={() => setMobileMoreOpen(true)}
           aria-label={t(lang, 'moreTab')}
-          className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-xs font-bold ${
+          className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-bold ${
             mobileMoreOpen || isMoreRouteActive
               ? 'text-[#087F5B] dark:text-emerald-300'
               : 'text-[var(--pb-text-secondary)]'
@@ -766,6 +805,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <span>{t(lang, 'moreTab')}</span>
         </button>
       </nav>
+
+      {/* Desktop floating Voice Entry trigger (prominent without covering content) */}
+      <button
+        type="button"
+        onClick={() => setVoiceSheetOpen(true)}
+        aria-label="Bolkar Entry Karein"
+        className="no-print fixed bottom-6 right-6 z-30 hidden lg:inline-flex min-h-[56px] items-center gap-2.5 rounded-full bg-[var(--pb-mic-accent,#E65100)] px-5 py-3 text-sm font-extrabold text-white shadow-xl transition-transform hover:scale-[1.02] active:scale-[0.98]"
+      >
+        <Mic className="h-5 w-5" />
+        <span>Bolkar Entry</span>
+      </button>
 
       {/* Central Add Bottom Action Sheet */}
       {addSheetOpen ? (
@@ -928,7 +978,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
             <div className="space-y-3 border-t border-[var(--pb-border)] pt-3 text-xs text-[var(--pb-text-secondary)]">
               <div className="flex flex-wrap items-center gap-2">
-                {(['en', 'hi', 'hg'] as const).map((code) => (
+                {(['en', 'hi', 'hg', 'gu'] as const).map((code) => (
                   <button
                     key={code}
                     type="button"
@@ -939,7 +989,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                         : 'border-[var(--pb-border)]'
                     }`}
                   >
-                    {code === 'en' ? 'English' : code === 'hi' ? 'हिंदी' : 'Hinglish'}
+                    {code === 'en' ? 'English' : code === 'hi' ? 'हिंदी' : code === 'gu' ? 'ગુજરાતી' : 'Hinglish'}
                   </button>
                 ))}
               </div>
@@ -968,6 +1018,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         open={quickSheetMode !== null}
         initialMode={quickSheetMode ?? 'expense'}
         onClose={() => setQuickSheetMode(null)}
+      />
+
+      <VoiceEntrySheet
+        open={voiceSheetOpen}
+        onClose={() => setVoiceSheetOpen(false)}
       />
     </div>
   );
