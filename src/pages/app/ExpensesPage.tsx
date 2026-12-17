@@ -243,11 +243,7 @@ export const ExpensesPage: React.FC = () => {
               ['expenses', lang === 'hi' ? 'खर्च' : lang === 'hg' ? 'Kharcha' : 'Expenses'],
               [
                 'review',
-                lang === 'hi'
-                  ? 'लेन-देन जांचें'
-                  : lang === 'hg'
-                    ? 'Review Transactions'
-                    : 'Review Transactions',
+                t(lang, 'reviewTabLabel'),
               ],
               [
                 'budget',

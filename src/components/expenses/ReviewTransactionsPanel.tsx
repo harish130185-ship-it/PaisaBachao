@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   CheckSquare,
   ClipboardPaste,
@@ -11,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { AmountCalculatorInput } from '@/components/expenses/AmountCalculatorInput';
 import { EmptyState } from '@/components/common/EmptyState';
 import { useAuth } from '@/context/AuthContext';
@@ -23,7 +25,13 @@ import {
   setAndroidActiveProfileScope,
 } from '@/lib/androidBridge';
 import { DEFAULT_TIMEZONE, formatIndianDate, formatMoney, todayIso } from '@/lib/format';
-import { getCategoryLabel, getPaymentMethodLabel } from '@/lib/i18n';
+import {
+  getApproveErrorMessage,
+  getCategoryLabel,
+  getPastedAlertRejectMessage,
+  getPaymentMethodLabel,
+  t,
+} from '@/lib/i18n';
 import {
   findDuplicateMatchesForDraft,
   flagDraftsAgainstExistingExpenses,
@@ -64,7 +72,6 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
   const scopeId = user?.id ?? 'guest';
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
-  const tz = data.profile.timezone || 'Asia/Kolkata';
 
   const bridgeAvailable = isAndroidNotificationBridgeAvailable();
   const inFlightApproveRef = useRef<Set<string>>(new Set());
@@ -97,8 +104,31 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
   const [editDateError, setEditDateError] = useState<string | null>(null);
   const [editMethod, setEditMethod] = useState<PaymentMethod>('upi');
   const [editNotes, setEditNotes] = useState('');
+
+  // Dialog refs & focus management
+  const editDialogRef = useRef<HTMLFormElement | null>(null);
+  const editAmountInputRef = useRef<HTMLInputElement | null>(null);
   const editDateInputRef = useRef<HTMLInputElement | null>(null);
-  const shouldFocusEditDateRef = useRef(false);
+  const editReturnFocusRef = useRef<HTMLElement | null>(null);
+  const [editFocusTarget, setEditFocusTarget] = useState<'amount' | 'date'>('amount');
+
+  const dupDialogRef = useRef<HTMLDivElement | null>(null);
+  const dupReturnFocusRef = useRef<HTMLElement | null>(null);
+
+  const editViewport = useAccessibleDialog({
+    open: Boolean(editingDraft),
+    dialogRef: editDialogRef,
+    initialFocusRef: editFocusTarget === 'date' ? editDateInputRef : editAmountInputRef,
+    returnFocusRef: editReturnFocusRef,
+    onClose: () => setEditingDraft(null),
+  });
+
+  const dupViewport = useAccessibleDialog({
+    open: Boolean(reviewingDuplicateDraft),
+    dialogRef: dupDialogRef,
+    returnFocusRef: dupReturnFocusRef,
+    onClose: () => setReviewingDuplicateDraft(null),
+  });
 
   const syncFromStorageAndBridge = useCallback(() => {
     if (bridgeAvailable) {
@@ -166,7 +196,13 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
   };
 
   const handleCategoryChange = (draftId: string, nextCat: string) => {
-    const updated = updateDraftInStore(scopeId, draftId, { category: nextCat }, undefined, data.expenses);
+    const updated = updateDraftInStore(
+      scopeId,
+      draftId,
+      { category: nextCat },
+      undefined,
+      data.expenses,
+    );
     setDrafts(updated);
   };
 
@@ -192,19 +228,51 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     setRowErrors({});
     setReviewingDuplicateDraft(null);
     onPendingCountChange?.(0);
-    pushToast('All pending suggestions cleared.', 'info');
+    pushToast(t(lang, 'reviewClearedToast'), 'info');
+  };
+
+  const openEditModal = (
+    draft: ReviewTransactionDraft,
+    options?: { focusDate?: boolean; triggerEl?: HTMLElement | null },
+  ) => {
+    editReturnFocusRef.current =
+      options?.triggerEl ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    const amtStr = draft.amount.toFixed(2);
+    editRawAmountRef.current = amtStr;
+    setEditAmount(amtStr);
+    setEditAmountError(null);
+    setEditMerchant(draft.merchant);
+    setEditCategory(draft.category);
+    setEditDate(isValidIsoCalendarDate(draft.date) ? draft.date : '');
+    setEditDateError(
+      draft.dateNeedsConfirmation || !isValidIsoCalendarDate(draft.date)
+        ? t(lang, 'reviewConfirmDateErr')
+        : null,
+    );
+    setEditFocusTarget(options?.focusDate ? 'date' : 'amount');
+    setEditMethod(draft.paymentMethod);
+    setEditNotes(draft.notes ?? '');
+    setEditingDraft(draft);
+  };
+
+  const openDuplicateModal = (draft: ReviewTransactionDraft, triggerEl?: HTMLElement | null) => {
+    dupReturnFocusRef.current =
+      triggerEl ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setReviewingDuplicateDraft(draft);
   };
 
   const handleApproveOne = async (
     draft: ReviewTransactionDraft,
-    options?: { confirmSeparateExpense?: boolean },
+    options?: { confirmSeparateExpense?: boolean; triggerEl?: HTMLElement | null },
   ) => {
     if (draft.dateNeedsConfirmation || !isValidIsoCalendarDate(draft.date)) {
-      openEditModal(draft, { focusDate: true });
+      openEditModal(draft, { focusDate: true, triggerEl: options?.triggerEl });
       return;
     }
     if (draft.possibleDuplicate && !options?.confirmSeparateExpense) {
-      setReviewingDuplicateDraft(draft);
+      openDuplicateModal(draft, options?.triggerEl);
       return;
     }
     setApprovingIds((prev) => (prev.includes(draft.id) ? prev : [...prev, draft.id]));
@@ -233,16 +301,21 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
         if (reviewingDuplicateDraft?.id === draft.id) {
           setReviewingDuplicateDraft(null);
         }
+        const amtText = formatMoney(draft.amount, currency);
         pushToast(
           res.alreadySaved
-            ? 'Already saved earlier — removed duplicate suggestion.'
-            : `Approved ${formatMoney(draft.amount, currency)} into Expenses.`,
+            ? t(lang, 'reviewAlreadySavedToast')
+            : lang === 'hi'
+              ? `${amtText} खर्च में सेव हो गया।`
+              : lang === 'hg'
+                ? `${amtText} Expenses mein save ho gaya.`
+                : `Approved ${amtText} into Expenses.`,
           'success',
         );
       } else {
         setRowErrors((prev) => ({
           ...prev,
-          [draft.id]: res.error || 'Save failed. Entry kept in Review Transactions.',
+          [draft.id]: getApproveErrorMessage(res.errorCode, res.error, lang),
         }));
       }
     } finally {
@@ -278,50 +351,46 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
         setRowErrors((prev) => {
           const next = { ...prev };
           for (const f of res.failed) {
-            next[f.id] = f.error;
+            next[f.id] = getApproveErrorMessage(f.errorCode, f.error, lang);
           }
           return next;
         });
       }
       if (res.approvedIds.length > 0) {
-        pushToast(`Approved ${res.approvedIds.length} transaction(s) into Expenses.`, 'success');
+        const n = res.approvedIds.length;
+        pushToast(
+          lang === 'hi'
+            ? `${n} लेन-देन खर्च में सेव हो गए।`
+            : lang === 'hg'
+              ? `${n} transaction Expenses mein save ho gaye.`
+              : `Approved ${n} transaction(s) into Expenses.`,
+          'success',
+        );
       }
       if (res.skippedDuplicateIds.length > 0) {
+        const n = res.skippedDuplicateIds.length;
         pushToast(
-          `Skipped ${res.skippedDuplicateIds.length} possible duplicate(s) — review them individually.`,
+          lang === 'hi'
+            ? `${n} संभावित डुप्लीकेट / बिना तारीख वाले सुझाव छोड़े गए — उन्हें अलग से जांचें।`
+            : lang === 'hg'
+              ? `${n} possible duplicate / unconfirmed date entries skip ki gayi — unhein alag se review karein.`
+              : `Skipped ${n} flagged item(s) — review them individually before approving.`,
           'info',
         );
       }
       if (res.failed.length > 0) {
-        pushToast(`${res.failed.length} entry(ies) failed to save and stayed in Review Transactions.`, 'error');
+        const n = res.failed.length;
+        pushToast(
+          lang === 'hi'
+            ? `${n} एंट्री सेव नहीं हो सकीं और रिव्यू लिस्ट में सुरक्षित हैं।`
+            : lang === 'hg'
+              ? `${n} entry save nahi hui aur Review list mein Retry ke liye safe hai.`
+              : `${n} entry(ies) failed to save and stayed in Review Transactions.`,
+          'error',
+        );
       }
     } finally {
       setBulkApproving(false);
-    }
-  };
-
-  const openEditModal = (
-    draft: ReviewTransactionDraft,
-    options?: { focusDate?: boolean },
-  ) => {
-    const amtStr = draft.amount.toFixed(2);
-    editRawAmountRef.current = amtStr;
-    setEditAmount(amtStr);
-    setEditAmountError(null);
-    setEditMerchant(draft.merchant);
-    setEditCategory(draft.category);
-    setEditDate(isValidIsoCalendarDate(draft.date) ? draft.date : '');
-    setEditDateError(
-      draft.dateNeedsConfirmation || !isValidIsoCalendarDate(draft.date)
-        ? 'Confirm the actual transaction date (IST) before approving.'
-        : null,
-    );
-    shouldFocusEditDateRef.current = Boolean(options?.focusDate);
-    setEditMethod(draft.paymentMethod);
-    setEditNotes(draft.notes ?? '');
-    setEditingDraft(draft);
-    if (options?.focusDate) {
-      requestAnimationFrame(() => editDateInputRef.current?.focus());
     }
   };
 
@@ -330,10 +399,11 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     const calc = evaluateAmountExpression(editRawAmountRef.current, lang);
     if (!calc.ok) {
       setEditAmountError(calc.error);
+      editAmountInputRef.current?.focus();
       return;
     }
     if (!isValidIsoCalendarDate(editDate)) {
-      setEditDateError('Please select a valid transaction date before saving.');
+      setEditDateError(t(lang, 'reviewConfirmDateErr'));
       editDateInputRef.current?.focus();
       return;
     }
@@ -356,20 +426,20 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     );
     setDrafts(updated);
     setEditingDraft(null);
-    pushToast('Suggestion updated (not yet saved as an expense until approved).', 'info');
+    pushToast(t(lang, 'reviewUpdatedToast'), 'info');
   };
 
   const handleParsePastedAlert = () => {
     const res = parsePastedBankAlertText({
       text: pastedAlertText,
       availableCategories: data.categories.map((c) => c.name),
-      timeZone: tz,
+      timeZone: INDIA_TIMEZONE,
     });
 
     if (!res.ok) {
       setPasteFeedback({
         type: res.reason === 'empty' ? 'warn' : 'err',
-        text: res.message,
+        text: getPastedAlertRejectMessage(res.reason, lang),
       });
       return;
     }
@@ -385,32 +455,67 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     setDrafts(updated);
     onPendingCountChange?.(updated.length);
 
+    const amt = formatMoney(res.draft.amount, currency);
     if (outcome === 'already_approved') {
       setPasteFeedback({
         type: 'warn',
-        text: 'Skipped: A transaction with this verified payment reference was already approved earlier.',
+        text:
+          lang === 'hi'
+            ? 'छोड़ा गया: इस वेरिफ़ाइड पेमेंट रेफ़रेंस वाला खर्च पहले ही मंज़ूर हो चुका है।'
+            : lang === 'hg'
+              ? 'Skipped: Is verified payment reference ka expense pehle hi approve ho chuka hai.'
+              : 'Skipped: A transaction with this verified payment reference was already approved earlier.',
       });
     } else if (outcome === 'merged_verified_ref') {
       setPasteFeedback({
         type: 'ok',
-        text: `Merged with an existing pending suggestion (${formatMoney(res.draft.amount, currency)}) using its verified payment reference.`,
+        text:
+          lang === 'hi'
+            ? `वेरिफ़ाइड पेमेंट रेफ़रेंस से मौजूदा सुझाव (${amt}) में मर्ज हो गया।`
+            : lang === 'hg'
+              ? `Verified payment reference se existing pending suggestion (${amt}) mein merge ho gaya.`
+              : `Merged with an existing pending suggestion (${amt}) using its verified payment reference.`,
       });
     } else if (outcome === 'added_possible_duplicate') {
       setPasteFeedback({
         type: 'warn',
-        text: `Added ${formatMoney(res.draft.amount, currency)} and flagged as a possible duplicate (no matching reference). Review before approving.`,
+        text:
+          lang === 'hi'
+            ? `${amt} जोड़ा गया और संभावित डुप्लीकेट चिह्नित किया गया (रेफ़रेंस मैच नहीं मिला)। मंज़ूरी से पहले जांचें।`
+            : lang === 'hg'
+              ? `${amt} add hua aur possible duplicate flag hua (reference match nahi mila). Approve se pehle review karein.`
+              : `Added ${amt} and flagged as a possible duplicate (no matching reference). Review before approving.`,
+      });
+    } else if (res.draft.dateNeedsConfirmation) {
+      setPasteFeedback({
+        type: 'warn',
+        text:
+          lang === 'hi'
+            ? `${amt} जोड़ा गया। तारीख अधूरी/अस्पष्ट थी — मंज़ूरी से पहले "तारीख पक्की करें" दबाएं। कच्चा SMS टेक्स्ट हटा दिया गया है।`
+            : lang === 'hg'
+              ? `${amt} add hua. Date missing/unclear thi — approve se pehle "Date confirm karein". Raw SMS clear ho gaya hai.`
+              : `Added ${amt}. Transaction date is missing or incomplete — tap Confirm date before approving. Raw SMS text was discarded.`,
       });
     } else {
       setPasteFeedback({
         type: 'ok',
-        text: `Added ${formatMoney(res.draft.amount, currency)} to Review Transactions. Raw SMS text was discarded — tap Approve to save as an expense.`,
+        text:
+          lang === 'hi'
+            ? `${amt} रिव्यू लिस्ट में जोड़ा गया। कच्चा SMS टेक्स्ट हटा दिया गया — खर्च जोड़ने के लिए मंज़ूर करें दबाएं।`
+            : lang === 'hg'
+              ? `${amt} Review list mein add hua. Raw SMS clear ho gaya — expense add karne ke liye Approve tap karein.`
+              : `Added ${amt} to Review Transactions. Raw SMS text was discarded — tap Approve to add expense.`,
       });
     }
   };
 
   const bridgeActive =
     bridgeAvailable &&
-    Boolean(bridgeStatus?.notificationAccessGranted && bridgeStatus?.listenerEnabled && bridgeStatus?.disclosureConsented);
+    Boolean(
+      bridgeStatus?.notificationAccessGranted &&
+        bridgeStatus?.listenerEnabled &&
+        bridgeStatus?.disclosureConsented,
+    );
 
   return (
     <div className="space-y-4">
@@ -419,69 +524,77 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
         <div className="flex items-start gap-2.5 min-w-0">
           <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#087F5B]" />
           <div className="text-xs sm:text-sm space-y-1">
-            <div className="font-bold">
-              Nothing here affects your budget, reports, or Supabase until you approve it.
-            </div>
+            <div className="font-bold">{t(lang, 'reviewStatusTitle')}</div>
             <p className="text-xs text-[var(--pb-text-secondary)]">
-              Drafts stay strictly on this device for your current{' '}
-              <strong>{user ? 'signed-in account' : 'Guest profile'}</strong>.
+              {t(lang, 'reviewStatusDeviceLocal')}{' '}
+              <strong>
+                {user ? t(lang, 'reviewStatusSignedIn') : t(lang, 'reviewStatusGuest')}
+              </strong>
+              .{' '}
               {!bridgeAvailable
-                ? ' Automatic detection requires the PaisaBachao Android app — web browsers cannot read payment notifications.'
+                ? t(lang, 'reviewStatusWebNote')
                 : bridgeActive
-                  ? ' Android payment notification detection is active for your selected apps only.'
-                  : ' Android payment notification detection is currently OFF or permission is not granted.'}
+                  ? t(lang, 'reviewStatusAndroidOn')
+                  : t(lang, 'reviewStatusAndroidOff')}
             </p>
           </div>
         </div>
-        <div className="flex shrink-0 flex-wrap gap-2">
-          {bridgeAvailable ? (
+        {bridgeAvailable ? (
+          <div className="flex shrink-0 flex-wrap gap-2">
             <button
               type="button"
               onClick={syncFromStorageAndBridge}
               className="pb-btn-secondary min-h-[44px] px-3 text-xs"
             >
-              <RefreshCw className="h-4 w-4" /> Refresh
+              <RefreshCw className="h-4 w-4" /> {t(lang, 'reviewRefreshBtn')}
             </button>
-          ) : null}
-          <Link to="/app/settings" className="pb-btn-secondary min-h-[44px] px-3 text-xs">
-            Notification Settings
-          </Link>
-        </div>
+            <Link to="/app/settings" className="pb-btn-secondary min-h-[44px] px-3 text-xs">
+              {t(lang, 'reviewNotifSettingsBtn')}
+            </Link>
+          </div>
+        ) : null}
       </div>
 
-      {/* Risk-free Paste Bank SMS / Alert card (Web/PWA + Android, zero SMS permissions) */}
+      {/* Risk-free Paste Bank SMS / Alert card (Web/PWA primary flow + Android, zero SMS permissions) */}
       <div className="pb-card p-4 sm:p-5 space-y-3">
         <div className="flex items-start gap-2.5">
           <ClipboardPaste className="mt-0.5 h-5 w-5 shrink-0 text-[#087F5B]" />
-          <div className="space-y-0.5">
+          <div className="space-y-1">
             <h2 className="text-sm sm:text-base font-extrabold">
-              {lang === 'hi'
-                ? 'बैंक SMS / पेमेंट अलर्ट पेस्ट करें (कोई परमिशन नहीं)'
-                : lang === 'hg'
-                  ? 'Bank SMS / Alert Paste Karein (Zero SMS Permission)'
-                  : 'Paste Bank SMS / Payment Alert (No SMS Permission Needed)'}
+              {t(lang, 'reviewPasteHeading')}
             </h2>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-[#065F46] dark:text-emerald-300">
+              <span>{t(lang, 'reviewFlowStep1')}</span>
+              <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{t(lang, 'reviewFlowStep2')}</span>
+              <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{t(lang, 'reviewFlowStep3')}</span>
+            </div>
             <p className="text-xs text-[var(--pb-text-secondary)]">
-              {lang === 'hi'
-                ? 'टेक्स्ट सिर्फ़ इसी डिवाइस पर पढ़ा जाता है। OTP, अकाउंट/कार्ड नंबर, पूरा UPI ID और कच्चा SMS टेक्स्ट सेव या अपलोड नहीं होता।'
-                : lang === 'hg'
-                  ? 'Text sirf isi device par parse hota hai. Raw SMS, OTP, account/card number aur full UPI ID store ya upload nahi hote.'
-                  : 'Parsed strictly on your device. Raw SMS text, OTPs, account/card numbers, and full UPI IDs are discarded immediately and never stored or uploaded.'}
+              {t(lang, 'reviewPasteDesc')}
             </p>
           </div>
         </div>
 
-        <textarea
-          id="paste-bank-alert-input"
-          rows={3}
-          value={pastedAlertText}
-          onChange={(e) => {
-            setPastedAlertText(e.target.value);
-            if (pasteFeedback) setPasteFeedback(null);
-          }}
-          placeholder="e.g. Rs. 450.00 debited from A/c XXXX1234 to SWIGGY on 16-Dec-2026. UPI Ref 435012345678. Avl Bal Rs. 12,400.00"
-          className="pb-input resize-none text-sm"
-        />
+        <div className="space-y-1.5">
+          <label
+            htmlFor="paste-bank-alert-input"
+            className="block text-xs font-bold text-[var(--pb-text-primary)]"
+          >
+            {t(lang, 'reviewPasteInputLabel')}
+          </label>
+          <textarea
+            id="paste-bank-alert-input"
+            rows={3}
+            value={pastedAlertText}
+            onChange={(e) => {
+              setPastedAlertText(e.target.value);
+              if (pasteFeedback) setPasteFeedback(null);
+            }}
+            placeholder="e.g. Rs. 450.00 debited from A/c XXXX1234 to SWIGGY on 12-Dec-2026. UPI Ref 435012345678. Avl Bal Rs. 12,400.00"
+            className="pb-input resize-none text-sm"
+          />
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -490,7 +603,7 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
             className="pb-btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
           >
             <ClipboardPaste className="h-4 w-4" />
-            Add to Review List
+            {t(lang, 'reviewCheckBtn')}
           </button>
           {pastedAlertText ? (
             <button
@@ -501,7 +614,7 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
               }}
               className="pb-btn-secondary min-h-[44px] px-3 text-xs"
             >
-              Clear text
+              {t(lang, 'reviewClearTextBtn')}
             </button>
           ) : null}
         </div>
@@ -525,7 +638,7 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
       {/* Bulk actions toolbar */}
       {drafts.length > 0 ? (
         <div className="pb-card p-3.5 flex flex-wrap items-center justify-between gap-2.5">
-          <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-semibold">
+          <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 px-1 text-sm font-semibold">
             <input
               type="checkbox"
               disabled={selectableDrafts.length === 0}
@@ -534,9 +647,9 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                 effectiveSelectedIds.length === selectableDrafts.length
               }
               onChange={toggleSelectAll}
-              className="h-4 w-4 accent-[#087F5B] disabled:opacity-40"
+              className="h-5 w-5 accent-[#087F5B] disabled:opacity-40"
             />
-            Select all ({effectiveSelectedIds.length}/{selectableDrafts.length})
+            {t(lang, 'reviewSelectAllLabel')} ({effectiveSelectedIds.length}/{selectableDrafts.length})
           </label>
           <div className="flex flex-wrap gap-2">
             <button
@@ -547,15 +660,15 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
             >
               <CheckSquare className="h-4 w-4" />
               {bulkApproving
-                ? 'Approving...'
-                : `Select & Approve (${effectiveSelectedIds.length})`}
+                ? t(lang, 'reviewApproving')
+                : `${t(lang, 'reviewSelectApproveBtn')} (${effectiveSelectedIds.length})`}
             </button>
             <button
               type="button"
               onClick={handleClearAll}
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-200 px-3 text-xs font-bold text-[#C2413B] hover:bg-red-50 dark:border-red-900"
             >
-              <Trash2 className="h-4 w-4" /> Clear all
+              <Trash2 className="h-4 w-4" /> {t(lang, 'reviewClearAllBtn')}
             </button>
           </div>
         </div>
@@ -565,11 +678,9 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
       {drafts.length === 0 ? (
         <EmptyState
           icon={ShieldCheck}
-          title="No pending transactions to review"
+          title={t(lang, 'reviewEmptyTitle')}
           description={
-            bridgeAvailable
-              ? 'When a clear, successful outgoing payment alert arrives from one of your selected payment or bank apps, it will appear here for review before being added as an expense.'
-              : 'No payment suggestions are pending. Automatic detection runs only on the PaisaBachao Android app after you opt in and grant Notification Access in Settings.'
+            bridgeAvailable ? t(lang, 'reviewEmptyDescAndroid') : t(lang, 'reviewEmptyDescWeb')
           }
         />
       ) : (
@@ -580,30 +691,43 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
             const isApproving = approvingIds.includes(draft.id);
             const rowErr = rowErrors[draft.id];
             const isMerged = (draft.mergedSources?.length ?? 0) > 1;
+            const needsDateConfirm =
+              Boolean(draft.dateNeedsConfirmation) || !isValidIsoCalendarDate(draft.date);
 
             return (
               <li
                 key={draft.id}
                 className={`pb-card p-4 space-y-3 ${
-                  draft.possibleDuplicate
+                  draft.possibleDuplicate || needsDateConfirm
                     ? 'border-amber-300 dark:border-amber-800'
                     : ''
                 }`}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <input
-                      type="checkbox"
-                      disabled={!selectable}
-                      aria-label={
-                        selectable
-                          ? `Select ${draft.merchant || 'payment'} ${formatMoney(draft.amount, currency)}`
-                          : `Cannot bulk select ${draft.merchant || 'payment'} — possible duplicate must be reviewed first`
-                      }
-                      checked={checked}
-                      onChange={() => toggleSelect(draft.id)}
-                      className="mt-1 h-5 w-5 shrink-0 accent-[#087F5B] disabled:opacity-40"
-                    />
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
+                    {/* Accessible 44×44 px touch target for row checkbox */}
+                    <label
+                      className={`-ml-2 -mt-2 flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl ${
+                        selectable ? 'cursor-pointer hover:bg-[var(--pb-surface-muted)]' : 'cursor-not-allowed'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!selectable}
+                        aria-label={
+                          selectable
+                            ? `${t(lang, 'reviewSelectAllLabel')}: ${draft.merchant || t(lang, 'reviewUnknownMerchant')} ${formatMoney(draft.amount, currency)}`
+                            : `${draft.merchant || t(lang, 'reviewUnknownMerchant')} — ${
+                                draft.possibleDuplicate
+                                  ? t(lang, 'reviewPossibleDupBadge')
+                                  : t(lang, 'reviewConfirmDateBtn')
+                              }`
+                        }
+                        checked={checked}
+                        onChange={() => toggleSelect(draft.id)}
+                        className="h-5 w-5 shrink-0 accent-[#087F5B] disabled:opacity-40"
+                      />
+                    </label>
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-bold text-sm sm:text-base">
@@ -611,29 +735,29 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                             draft.merchant
                           ) : (
                             <span className="italic text-[var(--pb-text-secondary)]">
-                              Unknown merchant (tap Edit)
+                              {t(lang, 'reviewUnknownMerchant')}
                             </span>
                           )}
                         </span>
                         {isMerged ? (
                           <span className="rounded bg-[#E8F8F0] px-2 py-0.5 text-[11px] font-bold text-[#065F46] dark:bg-emerald-950/70 dark:text-emerald-200">
-                            Merged via verified reference
+                            {t(lang, 'reviewMergedBadge')}
                           </span>
                         ) : null}
                         {draft.possibleDuplicate ? (
                           <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-[#B45309] dark:bg-amber-950/70 dark:text-amber-200">
                             <AlertTriangle className="h-3 w-3" />
-                            Possible duplicate
+                            {t(lang, 'reviewPossibleDupBadge')}
                           </span>
                         ) : null}
                       </div>
                       <div className="text-xs text-[var(--pb-text-secondary)]">
                         {draft.sourceLabel} • {getPaymentMethodLabel(draft.paymentMethod, lang)} •{' '}
-                        {draft.dateNeedsConfirmation || !isValidIsoCalendarDate(draft.date) ? (
+                        {needsDateConfirm ? (
                           <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-[#92400E] dark:bg-amber-950/70 dark:text-amber-200">
                             {isValidIsoCalendarDate(draft.date)
-                              ? `${formatTransactionDateDisplay(draft.date)} — Confirm date`
-                              : 'Confirm date'}
+                              ? `${formatTransactionDateDisplay(draft.date)} — ${t(lang, 'reviewConfirmDateBtn')}`
+                              : t(lang, 'reviewConfirmDateBtn')}
                           </span>
                         ) : (
                           <span>{formatTransactionDateDisplay(draft.date)}</span>
@@ -642,8 +766,8 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                       {draft.possibleDuplicate ? (
                         <p className="text-[11px] font-medium text-[#B45309] dark:text-amber-300">
                           {draft.duplicateReason === 'existing_expense'
-                            ? 'Matches the amount and date of an existing expense — verify before approving.'
-                            : 'Same amount detected without a matching reference — not auto-merged. Check before approving.'}
+                            ? t(lang, 'reviewDupExistingHint')
+                            : t(lang, 'reviewDupPendingHint')}
                         </p>
                       ) : null}
                     </div>
@@ -660,13 +784,13 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                       htmlFor={`review-cat-${draft.id}`}
                       className="text-xs font-semibold text-[var(--pb-text-secondary)]"
                     >
-                      Category:
+                      {t(lang, 'reviewCategoryLabel')}
                     </label>
                     <select
                       id={`review-cat-${draft.id}`}
                       value={draft.category}
                       onChange={(e) => handleCategoryChange(draft.id, e.target.value)}
-                      className="pb-input min-h-[40px] w-36 px-2.5 py-1 text-xs font-semibold"
+                      className="pb-input min-h-[44px] w-36 px-2.5 py-1 text-xs font-semibold"
                     >
                       {data.categories.map((cat) => (
                         <option key={cat.id} value={cat.name}>
@@ -679,48 +803,50 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => openEditModal(draft)}
-                      className="pb-btn-secondary min-h-[42px] px-3 text-xs"
+                      onClick={(e) => openEditModal(draft, { triggerEl: e.currentTarget })}
+                      className="pb-btn-secondary min-h-[44px] px-3 text-xs"
                     >
-                      <Edit3 className="h-3.5 w-3.5" /> Edit
+                      <Edit3 className="h-3.5 w-3.5" /> {t(lang, 'reviewEditBtn')}
                     </button>
                     <button
                       type="button"
                       disabled={isApproving}
                       onClick={() => handleIgnore(draft.id)}
-                      className="pb-btn-secondary min-h-[42px] px-3 text-xs text-[var(--pb-text-secondary)]"
+                      className="pb-btn-secondary min-h-[44px] px-3 text-xs text-[var(--pb-text-secondary)]"
                     >
-                      <X className="h-3.5 w-3.5" /> Ignore
+                      <X className="h-3.5 w-3.5" /> {t(lang, 'reviewIgnoreBtn')}
                     </button>
-                    {draft.dateNeedsConfirmation || !isValidIsoCalendarDate(draft.date) ? (
+                    {needsDateConfirm ? (
                       <button
                         type="button"
                         disabled={isApproving || bulkApproving}
-                        onClick={() => openEditModal(draft, { focusDate: true })}
-                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-100 px-3.5 text-xs font-bold text-[#92400E] hover:bg-amber-200 disabled:opacity-50 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200"
+                        onClick={(e) =>
+                          openEditModal(draft, { focusDate: true, triggerEl: e.currentTarget })
+                        }
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-100 px-3.5 text-xs font-bold text-[#92400E] hover:bg-amber-200 disabled:opacity-50 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200"
                       >
                         <Edit3 className="h-3.5 w-3.5" />
-                        Confirm date
+                        {t(lang, 'reviewConfirmDateBtn')}
                       </button>
                     ) : draft.possibleDuplicate ? (
                       <button
                         type="button"
                         disabled={isApproving || bulkApproving}
-                        onClick={() => setReviewingDuplicateDraft(draft)}
-                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-100 px-3.5 text-xs font-bold text-[#92400E] hover:bg-amber-200 disabled:opacity-50 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200"
+                        onClick={(e) => openDuplicateModal(draft, e.currentTarget)}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-100 px-3.5 text-xs font-bold text-[#92400E] hover:bg-amber-200 disabled:opacity-50 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200"
                       >
                         <AlertTriangle className="h-3.5 w-3.5" />
-                        Review duplicate
+                        {t(lang, 'reviewDupBtn')}
                       </button>
                     ) : (
                       <button
                         type="button"
                         disabled={isApproving || bulkApproving}
-                        onClick={() => void handleApproveOne(draft)}
-                        className="pb-btn-primary min-h-[42px] px-3.5 text-xs disabled:opacity-50"
+                        onClick={(e) => void handleApproveOne(draft, { triggerEl: e.currentTarget })}
+                        className="pb-btn-primary min-h-[44px] px-3.5 text-xs disabled:opacity-50"
                       >
                         <Check className="h-3.5 w-3.5" />
-                        {isApproving ? 'Saving...' : 'Approve'}
+                        {isApproving ? t(lang, 'reviewSaving') : t(lang, 'reviewApproveBtn')}
                       </button>
                     )}
                   </div>
@@ -735,14 +861,16 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                     <button
                       type="button"
                       disabled={isApproving || bulkApproving}
-                      onClick={() =>
+                      onClick={(e) =>
                         draft.possibleDuplicate
-                          ? setReviewingDuplicateDraft(draft)
-                          : void handleApproveOne(draft)
+                          ? openDuplicateModal(draft, e.currentTarget)
+                          : needsDateConfirm
+                            ? openEditModal(draft, { focusDate: true, triggerEl: e.currentTarget })
+                            : void handleApproveOne(draft, { triggerEl: e.currentTarget })
                       }
-                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-300 bg-white px-2.5 text-xs font-bold text-[#C2413B] hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:bg-red-950"
+                      className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-red-300 bg-white px-2.5 text-xs font-bold text-[#C2413B] hover:bg-red-100 disabled:opacity-50 dark:border-red-800 dark:bg-red-950"
                     >
-                      <RefreshCw className="h-3.5 w-3.5" /> Retry
+                      <RefreshCw className="h-3.5 w-3.5" /> {t(lang, 'retry')}
                     </button>
                   </div>
                 ) : null}
@@ -752,127 +880,150 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
         </ul>
       )}
 
-      {/* Duplicate Review Modal */}
-      {reviewingDuplicateDraft ? (() => {
-        const matches = findDuplicateMatchesForDraft(
-          reviewingDuplicateDraft,
-          drafts,
-          data.expenses,
-        );
-        const dupApproving = approvingIds.includes(reviewingDuplicateDraft.id);
-        return (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Review possible duplicate"
-            className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
-            onClick={() => setReviewingDuplicateDraft(null)}
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="flex w-full max-w-md max-h-[90vh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl"
-            >
-              <div className="flex shrink-0 items-center justify-between border-b border-[var(--pb-border)] px-5 py-3.5">
-                <h3 className="flex items-center gap-2 text-base font-extrabold">
-                  <AlertTriangle className="h-5 w-5 text-[#B45309]" />
-                  Review possible duplicate
-                </h3>
-                <button
-                  type="button"
-                  aria-label="Close"
-                  onClick={() => setReviewingDuplicateDraft(null)}
-                  className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--pb-surface-muted)]"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-3 text-sm">
-                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs space-y-1 dark:border-amber-800 dark:bg-amber-950/50">
-                  <div className="font-bold text-[#92400E] dark:text-amber-200">
-                    Current pending suggestion
-                  </div>
-                  <div className="font-extrabold tabular-nums text-sm">
-                    {formatMoney(reviewingDuplicateDraft.amount, currency)} •{' '}
-                    {reviewingDuplicateDraft.merchant || 'Unknown merchant'}
-                  </div>
-                  <div className="text-[var(--pb-text-secondary)]">
-                    {formatTransactionDateDisplay(reviewingDuplicateDraft.date) || 'Confirm date'} •{' '}
-                    {reviewingDuplicateDraft.sourceLabel}
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="text-xs font-bold uppercase tracking-wide text-[var(--pb-text-secondary)]">
-                    Matching alert / existing expense
-                  </div>
-                  {matches.length === 0 ? (
-                    <p className="text-xs text-[var(--pb-text-secondary)]">
-                      No matching alert or expense found anymore. You can save this separately or ignore it.
-                    </p>
-                  ) : (
-                    matches.map((m) => (
-                      <div
-                        key={`${m.kind}-${m.id}`}
-                        className="rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] p-3 text-xs space-y-1"
-                      >
-                        <div className="font-bold">
-                          {m.kind === 'existing_expense' ? 'Existing expense' : 'Related pending alert'}
-                        </div>
-                        <div className="font-extrabold tabular-nums text-sm">
-                          {formatMoney(m.amount, currency)} • {m.merchant || 'Unknown merchant'}
-                        </div>
-                        <div className="text-[var(--pb-text-secondary)]">
-                          {formatTransactionDateDisplay(m.date) || 'Confirm date'} • {m.sourceLabel}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-                {rowErrors[reviewingDuplicateDraft.id] ? (
-                  <div
-                    role="alert"
-                    className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-[#C2413B] dark:border-red-900 dark:bg-red-950/60 dark:text-red-200"
-                  >
-                    {rowErrors[reviewingDuplicateDraft.id]}
-                  </div>
-                ) : null}
-              </div>
-              <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-[var(--pb-border)] px-5 py-3 pb-safe-bottom">
-                <button
-                  type="button"
-                  onClick={() => handleIgnore(reviewingDuplicateDraft.id)}
-                  className="pb-btn-secondary min-h-[44px] px-3.5 text-xs text-[#C2413B]"
-                >
-                  Ignore duplicate
-                </button>
-                <button
-                  type="button"
-                  disabled={dupApproving}
-                  onClick={() =>
-                    void handleApproveOne(reviewingDuplicateDraft, {
-                      confirmSeparateExpense: true,
-                    })
+      {/* Duplicate Review Bottom Sheet (Mobile) / Centered Dialog (Desktop) */}
+      {reviewingDuplicateDraft
+        ? (() => {
+            const matches = findDuplicateMatchesForDraft(
+              reviewingDuplicateDraft,
+              drafts,
+              data.expenses,
+            );
+            const dupApproving = approvingIds.includes(reviewingDuplicateDraft.id);
+            return (
+              <div
+                className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
+                onClick={() => setReviewingDuplicateDraft(null)}
+              >
+                <div
+                  ref={dupDialogRef}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="review-dup-modal-title"
+                  tabIndex={-1}
+                  onClick={(e) => e.stopPropagation()}
+                  style={
+                    dupViewport.maxHeightPx
+                      ? { maxHeight: `${dupViewport.maxHeightPx}px` }
+                      : undefined
                   }
-                  className="pb-btn-primary min-h-[44px] px-3.5 text-xs disabled:opacity-50"
+                  className="flex w-full max-w-md max-h-[90vh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl"
                 >
-                  {dupApproving ? 'Saving...' : 'Save as separate expense'}
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })() : null}
+                  <div className="flex shrink-0 items-center justify-between border-b border-[var(--pb-border)] px-5 py-3.5">
+                    <h3
+                      id="review-dup-modal-title"
+                      className="flex items-center gap-2 text-base font-extrabold"
+                    >
+                      <AlertTriangle className="h-5 w-5 shrink-0 text-[#B45309]" />
+                      {t(lang, 'reviewDupModalTitle')}
+                    </h3>
+                    <button
+                      type="button"
+                      aria-label={t(lang, 'reviewCloseBtn')}
+                      onClick={() => setReviewingDuplicateDraft(null)}
+                      className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--pb-surface-muted)]"
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-3 text-sm">
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs space-y-1 dark:border-amber-800 dark:bg-amber-950/50">
+                      <div className="font-bold text-[#92400E] dark:text-amber-200">
+                        {t(lang, 'reviewDupCurrentLabel')}
+                      </div>
+                      <div className="font-extrabold tabular-nums text-sm">
+                        {formatMoney(reviewingDuplicateDraft.amount, currency)} •{' '}
+                        {reviewingDuplicateDraft.merchant || t(lang, 'reviewUnknownMerchant')}
+                      </div>
+                      <div className="text-[var(--pb-text-secondary)]">
+                        {formatTransactionDateDisplay(reviewingDuplicateDraft.date) ||
+                          t(lang, 'reviewConfirmDateBtn')}{' '}
+                        • {reviewingDuplicateDraft.sourceLabel}
+                      </div>
+                    </div>
 
-      {/* Edit Draft Modal */}
+                    <div className="space-y-2">
+                      <div className="text-xs font-bold uppercase tracking-wide text-[var(--pb-text-secondary)]">
+                        {t(lang, 'reviewDupMatchesLabel')}
+                      </div>
+                      {matches.length === 0 ? (
+                        <p className="text-xs text-[var(--pb-text-secondary)]">
+                          {t(lang, 'reviewDupNoMatches')}
+                        </p>
+                      ) : (
+                        matches.map((m) => (
+                          <div
+                            key={`${m.kind}-${m.id}`}
+                            className="rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] p-3 text-xs space-y-1"
+                          >
+                            <div className="font-bold">
+                              {m.kind === 'existing_expense'
+                                ? t(lang, 'reviewDupKindExpense')
+                                : t(lang, 'reviewDupKindAlert')}
+                            </div>
+                            <div className="font-extrabold tabular-nums text-sm">
+                              {formatMoney(m.amount, currency)} •{' '}
+                              {m.merchant || t(lang, 'reviewUnknownMerchant')}
+                            </div>
+                            <div className="text-[var(--pb-text-secondary)]">
+                              {formatTransactionDateDisplay(m.date) ||
+                                t(lang, 'reviewConfirmDateBtn')}{' '}
+                              • {m.sourceLabel}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    {rowErrors[reviewingDuplicateDraft.id] ? (
+                      <div
+                        role="alert"
+                        className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-[#C2413B] dark:border-red-900 dark:bg-red-950/60 dark:text-red-200"
+                      >
+                        {rowErrors[reviewingDuplicateDraft.id]}
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-[var(--pb-border)] bg-[var(--pb-surface)] px-5 py-3 pb-safe-bottom">
+                    <button
+                      type="button"
+                      onClick={() => handleIgnore(reviewingDuplicateDraft.id)}
+                      className="pb-btn-secondary min-h-[44px] px-3.5 text-xs text-[#C2413B]"
+                    >
+                      {t(lang, 'reviewIgnoreDupBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={dupApproving}
+                      onClick={() =>
+                        void handleApproveOne(reviewingDuplicateDraft, {
+                          confirmSeparateExpense: true,
+                        })
+                      }
+                      className="pb-btn-primary min-h-[44px] px-3.5 text-xs disabled:opacity-50"
+                    >
+                      {dupApproving
+                        ? t(lang, 'reviewSaving')
+                        : t(lang, 'reviewSaveSeparateBtn')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()
+        : null}
+
+      {/* Edit Draft Bottom Sheet (Mobile, keyboard-safe scrollable) / Centered Dialog (Desktop) */}
       {editingDraft ? (
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Edit Suggested Transaction"
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
           onClick={() => setEditingDraft(null)}
         >
           <form
+            ref={editDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="review-edit-modal-title"
+            tabIndex={-1}
             noValidate
             onSubmit={(e) => {
               e.preventDefault();
@@ -886,157 +1037,173 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
               }
             }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-5 shadow-2xl space-y-4"
+            style={
+              editViewport.maxHeightPx
+                ? { maxHeight: `${editViewport.maxHeightPx}px` }
+                : undefined
+            }
+            className="flex w-full max-w-md max-h-[92vh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-extrabold">Edit Suggestion</h3>
+            {/* Sticky Header */}
+            <div className="flex shrink-0 items-center justify-between border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-5 py-3.5">
+              <h3 id="review-edit-modal-title" className="text-lg font-extrabold">
+                {t(lang, 'reviewEditModalTitle')}
+              </h3>
               <button
                 type="button"
-                aria-label="Close"
+                aria-label={t(lang, 'reviewCloseBtn')}
                 onClick={() => setEditingDraft(null)}
-                className="flex h-10 w-10 items-center justify-center rounded-xl hover:bg-[var(--pb-surface-muted)]"
+                className="flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--pb-surface-muted)]"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div>
-              <label htmlFor="review-edit-amount" className="mb-1 block text-xs font-semibold">
-                Amount ({currency === 'USD' ? '$' : '₹'})
-              </label>
-              <AmountCalculatorInput
-                id="review-edit-amount"
-                variant="form"
-                value={editAmount}
-                onChangeValue={setEditAmount}
-                error={editAmountError}
-                onChangeError={setEditAmountError}
-                lang={lang}
-                currency={currency}
-                rawValueRef={editRawAmountRef}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="review-edit-merchant" className="mb-1 block text-xs font-semibold">
-                Merchant / Description (leave blank if unknown)
-              </label>
-              <input
-                id="review-edit-merchant"
-                type="text"
-                value={editMerchant}
-                onChange={(e) => setEditMerchant(e.target.value)}
-                placeholder="e.g. Local Kirana, Swiggy"
-                className="pb-input"
-              />
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
+            {/* Scrollable Body */}
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-4">
               <div>
-                <label htmlFor="review-edit-category" className="mb-1 block text-xs font-semibold">
-                  Category
+                <label htmlFor="review-edit-amount" className="mb-1 block text-xs font-semibold">
+                  {t(lang, 'amountLabel')}
                 </label>
-                <select
-                  id="review-edit-category"
-                  value={editCategory}
-                  onChange={(e) => setEditCategory(e.target.value)}
-                  className="pb-input"
-                >
-                  {data.categories.map((cat) => (
-                    <option key={cat.id} value={cat.name}>
-                      {getCategoryLabel(cat.name, lang)}
-                    </option>
-                  ))}
-                </select>
+                <AmountCalculatorInput
+                  id="review-edit-amount"
+                  variant="form"
+                  value={editAmount}
+                  onChangeValue={setEditAmount}
+                  error={editAmountError}
+                  onChangeError={setEditAmountError}
+                  lang={lang}
+                  currency={currency}
+                  inputRef={editAmountInputRef}
+                  rawValueRef={editRawAmountRef}
+                />
               </div>
-              <div>
-                <label htmlFor="review-edit-method" className="mb-1 block text-xs font-semibold">
-                  Payment Method
-                </label>
-                <select
-                  id="review-edit-method"
-                  value={editMethod}
-                  onChange={(e) => setEditMethod(e.target.value as PaymentMethod)}
-                  className="pb-input"
-                >
-                  {PAYMENT_METHODS.slice(0, 5).map((pm) => (
-                    <option key={pm.id} value={pm.id}>
-                      {getPaymentMethodLabel(pm.id, lang)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <label htmlFor="review-edit-date" className="text-xs font-semibold">
-                    Transaction Date (IST)
+                <label htmlFor="review-edit-merchant" className="mb-1 block text-xs font-semibold">
+                  {t(lang, 'reviewMerchantLabel')}
+                </label>
+                <input
+                  id="review-edit-merchant"
+                  type="text"
+                  value={editMerchant}
+                  onChange={(e) => setEditMerchant(e.target.value)}
+                  placeholder="e.g. Local Kirana, Swiggy"
+                  className="pb-input"
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="review-edit-category" className="mb-1 block text-xs font-semibold">
+                    {t(lang, 'categoryLabel')}
                   </label>
-                  {editingDraft.dateNeedsConfirmation ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditDate(todayIso(INDIA_TIMEZONE));
+                  <select
+                    id="review-edit-category"
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value)}
+                    className="pb-input"
+                  >
+                    {data.categories.map((cat) => (
+                      <option key={cat.id} value={cat.name}>
+                        {getCategoryLabel(cat.name, lang)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="review-edit-method" className="mb-1 block text-xs font-semibold">
+                    {t(lang, 'paymentMethodLabel')}
+                  </label>
+                  <select
+                    id="review-edit-method"
+                    value={editMethod}
+                    onChange={(e) => setEditMethod(e.target.value as PaymentMethod)}
+                    className="pb-input"
+                  >
+                    {PAYMENT_METHODS.slice(0, 5).map((pm) => (
+                      <option key={pm.id} value={pm.id}>
+                        {getPaymentMethodLabel(pm.id, lang)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label htmlFor="review-edit-date" className="text-xs font-semibold">
+                      {t(lang, 'reviewTxDateLabel')}
+                    </label>
+                    {editingDraft.dateNeedsConfirmation ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditDate(todayIso(INDIA_TIMEZONE));
+                          setEditDateError(null);
+                        }}
+                        className="text-[11px] font-bold text-[#087F5B] hover:underline"
+                      >
+                        {t(lang, 'reviewUseTodayIst')}
+                      </button>
+                    ) : null}
+                  </div>
+                  <input
+                    ref={editDateInputRef}
+                    id="review-edit-date"
+                    type="date"
+                    required
+                    aria-invalid={Boolean(editDateError)}
+                    value={editDate}
+                    onChange={(e) => {
+                      setEditDate(e.target.value);
+                      if (editDateError && isValidIsoCalendarDate(e.target.value)) {
                         setEditDateError(null);
-                      }}
-                      className="text-[11px] font-bold text-[#087F5B] hover:underline"
+                      }
+                    }}
+                    className={`pb-input ${editDateError ? 'border-amber-500' : ''}`}
+                  />
+                  {editDateError ? (
+                    <p
+                      role="alert"
+                      className="mt-1 text-[11px] font-semibold text-[#B45309] dark:text-amber-300"
                     >
-                      Use today (IST)
-                    </button>
+                      {editDateError}
+                    </p>
                   ) : null}
                 </div>
-                <input
-                  ref={editDateInputRef}
-                  id="review-edit-date"
-                  type="date"
-                  required
-                  aria-invalid={Boolean(editDateError)}
-                  value={editDate}
-                  onChange={(e) => {
-                    setEditDate(e.target.value);
-                    if (editDateError && isValidIsoCalendarDate(e.target.value)) {
-                      setEditDateError(null);
-                    }
-                  }}
-                  className={`pb-input ${editDateError ? 'border-amber-500' : ''}`}
-                />
-                {editDateError ? (
-                  <p role="alert" className="mt-1 text-[11px] font-semibold text-[#B45309] dark:text-amber-300">
-                    {editDateError}
-                  </p>
-                ) : null}
-              </div>
-              <div>
-                <label htmlFor="review-edit-notes" className="mb-1 block text-xs font-semibold">
-                  Notes (optional)
-                </label>
-                <input
-                  id="review-edit-notes"
-                  type="text"
-                  value={editNotes}
-                  onChange={(e) => setEditNotes(e.target.value)}
-                  placeholder="Optional note"
-                  className="pb-input"
-                />
+                <div>
+                  <label htmlFor="review-edit-notes" className="mb-1 block text-xs font-semibold">
+                    {t(lang, 'reviewNotesLabel')}
+                  </label>
+                  <input
+                    id="review-edit-notes"
+                    type="text"
+                    value={editNotes}
+                    onChange={(e) => setEditNotes(e.target.value)}
+                    placeholder={t(lang, 'reviewNotesPlaceholder')}
+                    className="pb-input"
+                  />
+                </div>
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-1">
+            {/* Sticky Footer */}
+            <div className="flex shrink-0 justify-end gap-2 border-t border-[var(--pb-border)] bg-[var(--pb-surface)] px-5 py-3 pb-safe-bottom">
               <button
                 type="button"
                 onClick={() => setEditingDraft(null)}
-                className="pb-btn-secondary text-sm"
+                className="pb-btn-secondary min-h-[44px] px-4 text-sm"
               >
-                Cancel
+                {t(lang, 'cancelEditBtn')}
               </button>
               <button
                 type="button"
                 onClick={handleSaveEdit}
-                className="pb-btn-primary text-sm"
+                className="pb-btn-primary min-h-[44px] px-4 text-sm"
               >
-                Update Suggestion
+                {t(lang, 'reviewUpdateBtn')}
               </button>
             </div>
           </form>
