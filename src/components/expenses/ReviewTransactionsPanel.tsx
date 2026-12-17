@@ -22,11 +22,12 @@ import {
   isAndroidNotificationBridgeAvailable,
   setAndroidActiveProfileScope,
 } from '@/lib/androidBridge';
-import { formatMoney } from '@/lib/format';
+import { DEFAULT_TIMEZONE, formatIndianDate, formatMoney, todayIso } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel } from '@/lib/i18n';
 import {
   findDuplicateMatchesForDraft,
   flagDraftsAgainstExistingExpenses,
+  isValidIsoCalendarDate,
   parsePastedBankAlertText,
   type ReviewTransactionDraft,
 } from '@/lib/paymentNotificationParser';
@@ -48,18 +49,11 @@ interface ReviewTransactionsPanelProps {
   onPendingCountChange?: (count: number) => void;
 }
 
-function formatAlertTime(iso: string, timeZone = 'Asia/Kolkata'): string {
-  try {
-    return new Date(iso).toLocaleString('en-IN', {
-      day: 'numeric',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone,
-    });
-  } catch {
-    return iso;
-  }
+const INDIA_TIMEZONE = DEFAULT_TIMEZONE; // 'Asia/Kolkata'
+
+function formatTransactionDateDisplay(isoDate: string): string {
+  if (!isValidIsoCalendarDate(isoDate)) return '';
+  return formatIndianDate(isoDate, INDIA_TIMEZONE);
 }
 
 export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = ({
@@ -100,8 +94,11 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
   const [editMerchant, setEditMerchant] = useState('');
   const [editCategory, setEditCategory] = useState('Other');
   const [editDate, setEditDate] = useState('');
+  const [editDateError, setEditDateError] = useState<string | null>(null);
   const [editMethod, setEditMethod] = useState<PaymentMethod>('upi');
   const [editNotes, setEditNotes] = useState('');
+  const editDateInputRef = useRef<HTMLInputElement | null>(null);
+  const shouldFocusEditDateRef = useRef(false);
 
   const syncFromStorageAndBridge = useCallback(() => {
     if (bridgeAvailable) {
@@ -202,6 +199,10 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     draft: ReviewTransactionDraft,
     options?: { confirmSeparateExpense?: boolean },
   ) => {
+    if (draft.dateNeedsConfirmation || !isValidIsoCalendarDate(draft.date)) {
+      openEditModal(draft, { focusDate: true });
+      return;
+    }
     if (draft.possibleDuplicate && !options?.confirmSeparateExpense) {
       setReviewingDuplicateDraft(draft);
       return;
@@ -299,17 +300,29 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
     }
   };
 
-  const openEditModal = (draft: ReviewTransactionDraft) => {
+  const openEditModal = (
+    draft: ReviewTransactionDraft,
+    options?: { focusDate?: boolean },
+  ) => {
     const amtStr = draft.amount.toFixed(2);
     editRawAmountRef.current = amtStr;
     setEditAmount(amtStr);
     setEditAmountError(null);
     setEditMerchant(draft.merchant);
     setEditCategory(draft.category);
-    setEditDate(draft.date);
+    setEditDate(isValidIsoCalendarDate(draft.date) ? draft.date : '');
+    setEditDateError(
+      draft.dateNeedsConfirmation || !isValidIsoCalendarDate(draft.date)
+        ? 'Confirm the actual transaction date (IST) before approving.'
+        : null,
+    );
+    shouldFocusEditDateRef.current = Boolean(options?.focusDate);
     setEditMethod(draft.paymentMethod);
     setEditNotes(draft.notes ?? '');
     setEditingDraft(draft);
+    if (options?.focusDate) {
+      requestAnimationFrame(() => editDateInputRef.current?.focus());
+    }
   };
 
   const handleSaveEdit = () => {
@@ -319,6 +332,12 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
       setEditAmountError(calc.error);
       return;
     }
+    if (!isValidIsoCalendarDate(editDate)) {
+      setEditDateError('Please select a valid transaction date before saving.');
+      editDateInputRef.current?.focus();
+      return;
+    }
+    setEditDateError(null);
     const updated = updateDraftInStore(
       scopeId,
       editingDraft.id,
@@ -326,7 +345,9 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
         amount: calc.value,
         merchant: editMerchant.trim().slice(0, 48),
         category: editCategory,
-        date: editDate || editingDraft.date,
+        date: editDate,
+        dateNeedsConfirmation: false,
+        dateSource: 'user_confirmed',
         paymentMethod: editMethod,
         notes: editNotes.trim() || undefined,
       },
@@ -608,7 +629,15 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                       </div>
                       <div className="text-xs text-[var(--pb-text-secondary)]">
                         {draft.sourceLabel} • {getPaymentMethodLabel(draft.paymentMethod, lang)} •{' '}
-                        {formatAlertTime(draft.occurredAt, tz)}
+                        {draft.dateNeedsConfirmation || !isValidIsoCalendarDate(draft.date) ? (
+                          <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-[#92400E] dark:bg-amber-950/70 dark:text-amber-200">
+                            {isValidIsoCalendarDate(draft.date)
+                              ? `${formatTransactionDateDisplay(draft.date)} — Confirm date`
+                              : 'Confirm date'}
+                          </span>
+                        ) : (
+                          <span>{formatTransactionDateDisplay(draft.date)}</span>
+                        )}
                       </div>
                       {draft.possibleDuplicate ? (
                         <p className="text-[11px] font-medium text-[#B45309] dark:text-amber-300">
@@ -663,7 +692,17 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                     >
                       <X className="h-3.5 w-3.5" /> Ignore
                     </button>
-                    {draft.possibleDuplicate ? (
+                    {draft.dateNeedsConfirmation || !isValidIsoCalendarDate(draft.date) ? (
+                      <button
+                        type="button"
+                        disabled={isApproving || bulkApproving}
+                        onClick={() => openEditModal(draft, { focusDate: true })}
+                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-100 px-3.5 text-xs font-bold text-[#92400E] hover:bg-amber-200 disabled:opacity-50 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        Confirm date
+                      </button>
+                    ) : draft.possibleDuplicate ? (
                       <button
                         type="button"
                         disabled={isApproving || bulkApproving}
@@ -757,7 +796,8 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                     {reviewingDuplicateDraft.merchant || 'Unknown merchant'}
                   </div>
                   <div className="text-[var(--pb-text-secondary)]">
-                    {reviewingDuplicateDraft.date} • {reviewingDuplicateDraft.sourceLabel}
+                    {formatTransactionDateDisplay(reviewingDuplicateDraft.date) || 'Confirm date'} •{' '}
+                    {reviewingDuplicateDraft.sourceLabel}
                   </div>
                 </div>
 
@@ -782,7 +822,7 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
                           {formatMoney(m.amount, currency)} • {m.merchant || 'Unknown merchant'}
                         </div>
                         <div className="text-[var(--pb-text-secondary)]">
-                          {m.date} • {m.sourceLabel}
+                          {formatTransactionDateDisplay(m.date) || 'Confirm date'} • {m.sourceLabel}
                         </div>
                       </div>
                     ))
@@ -930,16 +970,43 @@ export const ReviewTransactionsPanel: React.FC<ReviewTransactionsPanelProps> = (
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label htmlFor="review-edit-date" className="mb-1 block text-xs font-semibold">
-                  Date
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label htmlFor="review-edit-date" className="text-xs font-semibold">
+                    Transaction Date (IST)
+                  </label>
+                  {editingDraft.dateNeedsConfirmation ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditDate(todayIso(INDIA_TIMEZONE));
+                        setEditDateError(null);
+                      }}
+                      className="text-[11px] font-bold text-[#087F5B] hover:underline"
+                    >
+                      Use today (IST)
+                    </button>
+                  ) : null}
+                </div>
                 <input
+                  ref={editDateInputRef}
                   id="review-edit-date"
                   type="date"
+                  required
+                  aria-invalid={Boolean(editDateError)}
                   value={editDate}
-                  onChange={(e) => setEditDate(e.target.value)}
-                  className="pb-input"
+                  onChange={(e) => {
+                    setEditDate(e.target.value);
+                    if (editDateError && isValidIsoCalendarDate(e.target.value)) {
+                      setEditDateError(null);
+                    }
+                  }}
+                  className={`pb-input ${editDateError ? 'border-amber-500' : ''}`}
                 />
+                {editDateError ? (
+                  <p role="alert" className="mt-1 text-[11px] font-semibold text-[#B45309] dark:text-amber-300">
+                    {editDateError}
+                  </p>
+                ) : null}
               </div>
               <div>
                 <label htmlFor="review-edit-notes" className="mb-1 block text-xs font-semibold">

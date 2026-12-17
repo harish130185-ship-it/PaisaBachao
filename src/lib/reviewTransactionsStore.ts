@@ -2,6 +2,7 @@ import type { ExpenseEntry } from '@/types/domain';
 import type { MutationResult } from './expenseSync';
 import {
   flagDraftsAgainstExistingExpenses,
+  isValidIsoCalendarDate,
   mergeOrFlagReviewDraft,
   type MergeDraftOutcome,
   type ReviewTransactionDraft,
@@ -61,10 +62,15 @@ export function saveReviewDrafts(
 
 /**
  * Returns true only when a pending draft is safe to include in Select All / bulk approval.
- * Flagged possible duplicates are strictly excluded from bulk approval both in UI and logic.
+ * Flagged possible duplicates AND drafts with missing/unconfirmed transaction dates are
+ * strictly excluded from bulk approval both in UI and approval logic.
  */
 export function isDraftBulkSelectable(draft: ReviewTransactionDraft): boolean {
-  return !draft.possibleDuplicate;
+  return (
+    !draft.possibleDuplicate &&
+    !draft.dateNeedsConfirmation &&
+    isValidIsoCalendarDate(draft.date)
+  );
 }
 
 export function getBulkSelectableDrafts(drafts: ReviewTransactionDraft[]): ReviewTransactionDraft[] {
@@ -184,7 +190,15 @@ export function updateDraftInStore(
   patch: Partial<
     Pick<
       ReviewTransactionDraft,
-      'amount' | 'merchant' | 'category' | 'date' | 'paymentMethod' | 'notes' | 'duplicateResolution'
+      | 'amount'
+      | 'merchant'
+      | 'category'
+      | 'date'
+      | 'dateNeedsConfirmation'
+      | 'dateSource'
+      | 'paymentMethod'
+      | 'notes'
+      | 'duplicateResolution'
     >
   >,
   storage: Storage | null = getSafeStorage(),
@@ -194,9 +208,17 @@ export function updateDraftInStore(
     if (d.id !== draftId) return d;
     const amountChanged = patch.amount !== undefined && patch.amount !== d.amount;
     const dateChanged = patch.date !== undefined && patch.date !== d.date;
+    const validPatchedDate =
+      patch.date !== undefined && isValidIsoCalendarDate(patch.date);
     return {
       ...d,
       ...patch,
+      ...(validPatchedDate && patch.dateNeedsConfirmation === undefined
+        ? {
+            dateNeedsConfirmation: false,
+            dateSource: patch.dateSource ?? 'user_confirmed',
+          }
+        : {}),
       ...(amountChanged || dateChanged
         ? {
             possibleDuplicate: false,
@@ -231,6 +253,7 @@ export function ignoreDraftInStore(
 export type ApproveDraftErrorCode =
   | 'in_progress'
   | 'duplicate_review_required'
+  | 'date_confirmation_required'
   | 'invalid_amount'
   | 'save_failed';
 
@@ -280,6 +303,16 @@ export async function approveReviewDraft(params: {
       ok: false,
       errorCode: 'in_progress',
       error: 'Approval already in progress.',
+      remainingDrafts: loadReviewDrafts(scopeId, storage),
+    };
+  }
+
+  // Hard guard: transaction date must be confirmed and valid YYYY-MM-DD before saving
+  if (draft.dateNeedsConfirmation || !isValidIsoCalendarDate(draft.date)) {
+    return {
+      ok: false,
+      errorCode: 'date_confirmation_required',
+      error: 'Please confirm the transaction date before approving.',
       remainingDrafts: loadReviewDrafts(scopeId, storage),
     };
   }
@@ -448,7 +481,10 @@ export async function approveBulkReviewDrafts(params: {
       if (res.savedExpense) {
         workingExpenses = [res.savedExpense, ...workingExpenses];
       }
-    } else if (res.errorCode === 'duplicate_review_required') {
+    } else if (
+      res.errorCode === 'duplicate_review_required' ||
+      res.errorCode === 'date_confirmation_required'
+    ) {
       skippedDuplicateIds.push(latest.id);
     } else {
       failed.push({

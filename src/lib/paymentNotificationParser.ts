@@ -94,8 +94,10 @@ export interface ReviewTransactionDraft {
   mergedSources: string[];
   paymentMethod: PaymentMethod;
   category: string;
-  occurredAt: string; // ISO string
-  date: string; // YYYY-MM-DD (Asia/Kolkata)
+  occurredAt: string; // ISO string (alert receive/paste time — NOT used as display transaction date)
+  date: string; // YYYY-MM-DD (Asia/Kolkata), or '' when missing/unclear
+  dateNeedsConfirmation?: boolean;
+  dateSource?: 'alert_text' | 'notification_time' | 'inferred_year' | 'user_confirmed' | 'missing';
   refHash: string | null; // SHA-256 prefix digest of verified UTR/Ref ONLY
   mergedRefHashes: string[];
   possibleDuplicate: boolean;
@@ -432,8 +434,23 @@ export function parsePaymentNotificationAlert(
     typeof input.timestampMs === 'number' && Number.isFinite(input.timestampMs)
       ? input.timestampMs
       : Date.now();
+  const tz = input.timeZone ?? DEFAULT_TIMEZONE;
   const occurredAt = new Date(timestampMs).toISOString();
-  const date = formatDateInTz(timestampMs, input.timeZone ?? DEFAULT_TIMEZONE);
+  const notifDate = formatDateInTz(timestampMs, tz);
+  const extractedDate = extractAlertDateResult(combined, timestampMs, tz);
+  let date = notifDate;
+  let dateNeedsConfirmation = false;
+  let dateSource: ReviewTransactionDraft['dateSource'] = 'notification_time';
+  if (extractedDate.source === 'alert_text' && extractedDate.date) {
+    date = extractedDate.date;
+    dateSource = 'alert_text';
+  } else if (extractedDate.source === 'inferred_year' && extractedDate.date) {
+    date = extractedDate.date;
+    if (extractedDate.date !== notifDate) {
+      dateNeedsConfirmation = true;
+      dateSource = 'inferred_year';
+    }
+  }
   const paymentMethod = extractPaymentMethodFromText(combined, source.defaultMethod);
   const category = suggestCategoryForMerchant(merchant, input.availableCategories);
 
@@ -453,6 +470,8 @@ export function parsePaymentNotificationAlert(
     category,
     occurredAt,
     date,
+    dateNeedsConfirmation,
+    dateSource,
     refHash,
     mergedRefHashes: refHash ? [refHash] : [],
     possibleDuplicate: false,
@@ -520,18 +539,47 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
   );
 }
 
+export function isValidIsoCalendarDate(iso?: string | null): boolean {
+  if (!iso || typeof iso !== 'string') return false;
+  const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return false;
+  return isValidCalendarDate(Number(match[1]), Number(match[2]), Number(match[3]));
+}
+
+export interface ExtractedAlertDateResult {
+  date: string | null;
+  needsConfirmation: boolean;
+  source: 'alert_text' | 'inferred_year' | 'missing';
+}
+
+function getDatePartsInTz(ms: number, timeZone = DEFAULT_TIMEZONE): { year: number; month: number; day: number } {
+  const iso = formatDateInTz(ms, timeZone);
+  const [y, m, d] = iso.split('-').map(Number);
+  return { year: y, month: m, day: d };
+}
+
 /**
- * Extracts common Indian bank SMS dates (e.g. 2026-12-16, 16-Dec-2026, 16 Dec 26, 16/12/2026).
- * Returns null if no unambiguous valid date is found.
+ * Extracts common Indian bank SMS/alert transaction dates using Asia/Kolkata timezone.
+ * - Full dates (2026-12-12, 12-Dec-2026, 12 Dec 26, Dec 12 2026, 12/12/2026) -> confirmed.
+ * - Yearless dates (12 Dec, 12-Dec) -> inferred nearest non-future year, flagged needsConfirmation.
+ * - Missing or invalid dates (32-13-2026, 31-Feb-2026) -> date: null, needsConfirmation: true.
  */
-export function extractAlertDateIso(text: string): string | null {
+export function extractAlertDateResult(
+  text: string,
+  referenceTimestampMs?: number,
+  timeZone = DEFAULT_TIMEZONE,
+): ExtractedAlertDateResult {
   const isoMatch = text.match(/\b(20\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b/);
   if (isoMatch) {
     const y = Number(isoMatch[1]);
     const m = Number(isoMatch[2]);
     const d = Number(isoMatch[3]);
     if (isValidCalendarDate(y, m, d)) {
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      return {
+        date: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        needsConfirmation: false,
+        source: 'alert_text',
+      };
     }
   }
 
@@ -543,7 +591,27 @@ export function extractAlertDateIso(text: string): string | null {
     const m = SMS_MONTH_MAP[alphaMatch[2].toLowerCase()];
     const y = normalizeTwoDigitYear(Number(alphaMatch[3]));
     if (m && isValidCalendarDate(y, m, d)) {
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      return {
+        date: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        needsConfirmation: false,
+        source: 'alert_text',
+      };
+    }
+  }
+
+  const monthFirstMatch = text.match(
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(0?[1-9]|[12]\d|3[01]),?\s+(\d{4})\b/i,
+  );
+  if (monthFirstMatch) {
+    const m = SMS_MONTH_MAP[monthFirstMatch[1].toLowerCase()];
+    const d = Number(monthFirstMatch[2]);
+    const y = Number(monthFirstMatch[3]);
+    if (m && isValidCalendarDate(y, m, d)) {
+      return {
+        date: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        needsConfirmation: false,
+        source: 'alert_text',
+      };
     }
   }
 
@@ -553,11 +621,47 @@ export function extractAlertDateIso(text: string): string | null {
     const m = Number(numericMatch[2]);
     const y = normalizeTwoDigitYear(Number(numericMatch[3]));
     if (isValidCalendarDate(y, m, d)) {
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      return {
+        date: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        needsConfirmation: false,
+        source: 'alert_text',
+      };
     }
   }
 
-  return null;
+  // Yearless Indian bank SMS date like "on 12-Dec." or "12 Dec"
+  const yearlessMatch = text.match(
+    /\b(0?[1-9]|[12]\d|3[01])[\s\-/](jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![\s\-/]\d|\w)/i,
+  );
+  if (yearlessMatch) {
+    const d = Number(yearlessMatch[1]);
+    const m = SMS_MONTH_MAP[yearlessMatch[2].toLowerCase()];
+    const refMs =
+      typeof referenceTimestampMs === 'number' && Number.isFinite(referenceTimestampMs)
+        ? referenceTimestampMs
+        : Date.now();
+    const ref = getDatePartsInTz(refMs, timeZone);
+    const inferredYear =
+      m > ref.month || (m === ref.month && d > ref.day) ? ref.year - 1 : ref.year;
+    if (m && isValidCalendarDate(inferredYear, m, d)) {
+      return {
+        date: `${inferredYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        needsConfirmation: true,
+        source: 'inferred_year',
+      };
+    }
+  }
+
+  return { date: null, needsConfirmation: true, source: 'missing' };
+}
+
+/**
+ * Extracts unambiguous full Indian bank SMS dates (e.g. 2026-12-16, 16-Dec-2026, 16 Dec 26, 16/12/2026).
+ * Returns null if no unambiguous full valid date is found.
+ */
+export function extractAlertDateIso(text: string): string | null {
+  const res = extractAlertDateResult(text);
+  return res.source === 'alert_text' ? res.date : null;
 }
 
 /**
@@ -648,7 +752,11 @@ export function parsePastedBankAlertText(params: {
       ? params.timestampMs
       : Date.now();
   const tz = params.timeZone ?? DEFAULT_TIMEZONE;
-  const date = extractAlertDateIso(combined) ?? formatDateInTz(timestampMs, tz);
+  const extractedDate = extractAlertDateResult(combined, timestampMs, tz);
+  // NEVER substitute paste/receive time when the SMS transaction date is missing or invalid
+  const date = extractedDate.date ?? '';
+  const dateNeedsConfirmation = extractedDate.needsConfirmation || !extractedDate.date;
+  const dateSource: ReviewTransactionDraft['dateSource'] = extractedDate.source;
   const occurredAt = new Date(timestampMs).toISOString();
   const paymentMethod = extractPaymentMethodFromText(combined, 'netbanking');
   const category = suggestCategoryForMerchant(merchant, params.availableCategories);
@@ -670,6 +778,8 @@ export function parsePastedBankAlertText(params: {
       category,
       occurredAt,
       date,
+      dateNeedsConfirmation,
+      dateSource,
       refHash,
       mergedRefHashes: refHash ? [refHash] : [],
       possibleDuplicate: false,
@@ -747,12 +857,25 @@ export function mergeOrFlagReviewDraft(
         new Set([...(target.mergedRefHashes ?? []), ...(incoming.mergedRefHashes ?? [])]),
       );
       const bestMerchant = target.merchant || incoming.merchant || '';
+      const targetHasConfirmedDate =
+        !target.dateNeedsConfirmation && isValidIsoCalendarDate(target.date);
+      const incomingHasConfirmedDate =
+        !incoming.dateNeedsConfirmation && isValidIsoCalendarDate(incoming.date);
+      const adoptIncomingDate =
+        !targetHasConfirmedDate && (incomingHasConfirmedDate || (!target.date && Boolean(incoming.date)));
       const updated: ReviewTransactionDraft = {
         ...target,
         merchant: bestMerchant,
         sourceLabel: mergedSources.join(' + '),
         mergedSources,
         mergedRefHashes,
+        ...(adoptIncomingDate
+          ? {
+              date: incoming.date,
+              dateNeedsConfirmation: Boolean(incoming.dateNeedsConfirmation),
+              dateSource: incoming.dateSource,
+            }
+          : {}),
         // Prefer UPI label/method when merging bank + UPI alert
         paymentMethod: target.paymentMethod === 'upi' || incoming.paymentMethod === 'upi' ? 'upi' : target.paymentMethod,
       };

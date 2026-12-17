@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractAlertDateIso,
+  extractAlertDateResult,
   findDuplicateMatchesForDraft,
   flagDraftsAgainstExistingExpenses,
+  isValidIsoCalendarDate,
   mergeOrFlagReviewDraft,
   parsePastedBankAlertText,
   parsePaymentNotificationAlert,
@@ -19,7 +21,9 @@ import {
   ingestSingleDraftWithOutcome,
   isDraftBulkSelectable,
   loadReviewDrafts,
+  updateDraftInStore,
 } from '@/lib/reviewTransactionsStore';
+import { formatIndianDate } from '@/lib/format';
 import { computeMonthlyFinancialSummary } from '@/lib/finance';
 import { createDefaultAppState } from '@/lib/migrationV1';
 import type { ExpenseEntry } from '@/types/domain';
@@ -735,5 +739,120 @@ describe('payment notification parser & review transactions safety', () => {
       expect(m2.drafts).toHaveLength(2);
       expect(m2.drafts.every((d) => !d.possibleDuplicate)).toBe(true);
     }
+  });
+
+  it('preserves India-timezone transaction date for pasted alerts and requires Confirm date when missing or unclear', async () => {
+    const storage = createMemoryStorage();
+    const pasteTimeDec16 = Date.parse('2026-12-16T12:40:00.000Z'); // 16 Dec 2026 18:10 IST
+
+    // 12 Dec SMS pasted on 16 Dec -> preview date AND saved expense date BOTH 12 Dec 2026
+    const smsDec12 = parsePastedBankAlertText({
+      text: 'Rs. 640.00 debited from A/c XXXX1234 to BigBasket on 12-Dec-2026. UPI Ref 435012121212.',
+      timestampMs: pasteTimeDec16,
+      timeZone: 'Asia/Kolkata',
+    });
+    expect(smsDec12.ok).toBe(true);
+    if (!smsDec12.ok) return;
+    expect(smsDec12.draft.date).toBe('2026-12-12');
+    expect(smsDec12.draft.dateNeedsConfirmation).toBe(false);
+    expect(formatIndianDate(smsDec12.draft.date, 'Asia/Kolkata')).toContain('12 Dec 2026');
+
+    const expenses: ExpenseEntry[] = [];
+    ingestSingleDraftWithOutcome({
+      scopeId: 'guest',
+      incoming: smsDec12.draft,
+      existingExpenses: expenses,
+      storage,
+    });
+    const approvedDec12 = await approveReviewDraft({
+      draft: smsDec12.draft,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense: async (entry) => {
+        const created: ExpenseEntry = { ...entry, id: 'saved-dec12' };
+        expenses.push(created);
+        return { ok: true, createdId: created.id };
+      },
+      inFlightIds: new Set(),
+      storage,
+    });
+    expect(approvedDec12.ok).toBe(true);
+    expect(expenses[0]?.date).toBe('2026-12-12');
+    expect(formatIndianDate(expenses[0]!.date, 'Asia/Kolkata')).toContain('12 Dec 2026');
+
+    // IST timezone rollover check: 15 Dec 2026 20:00 UTC = 16 Dec 2026 01:30 IST
+    const istMidnightRollover = Date.parse('2026-12-15T20:00:00.000Z');
+    const liveNotif = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹80.00 to Metro',
+      text: 'UPI Ref 777788889999',
+      timestampMs: istMidnightRollover,
+      enabledSourceIds: ['gpay'],
+      timeZone: 'Asia/Kolkata',
+    })!;
+    expect(liveNotif.date).toBe('2026-12-16');
+
+    // Yearless "12 Dec" -> infers 2026-12-12 and asks user to confirm year
+    const yearless = extractAlertDateResult('debited on 12 Dec', pasteTimeDec16, 'Asia/Kolkata');
+    expect(yearless).toEqual({
+      date: '2026-12-12',
+      needsConfirmation: true,
+      source: 'inferred_year',
+    });
+    // Yearless in January for December SMS -> infers previous year
+    const janRef = Date.parse('2027-01-02T05:00:00.000Z');
+    expect(extractAlertDateResult('debited on 30 Dec', janRef, 'Asia/Kolkata')).toEqual({
+      date: '2026-12-30',
+      needsConfirmation: true,
+      source: 'inferred_year',
+    });
+    // Month-first full date
+    expect(extractAlertDateIso('Paid on Dec 12, 2026')).toBe('2026-12-12');
+    expect(isValidIsoCalendarDate('2026-02-30')).toBe(false);
+
+    // Missing date in pasted alert -> date is '', NOT paste date, blocked from approval until confirmed
+    const noDateSms = parsePastedBankAlertText({
+      text: 'Rs. 310.00 debited to Zomato. Payment successful.',
+      timestampMs: pasteTimeDec16,
+      timeZone: 'Asia/Kolkata',
+    });
+    expect(noDateSms.ok).toBe(true);
+    if (!noDateSms.ok) return;
+    expect(noDateSms.draft.date).toBe('');
+    expect(noDateSms.draft.dateNeedsConfirmation).toBe(true);
+    expect(noDateSms.draft.dateSource).toBe('missing');
+    expect(isDraftBulkSelectable(noDateSms.draft)).toBe(false);
+
+    ingestSingleDraftWithOutcome({
+      scopeId: 'guest',
+      incoming: noDateSms.draft,
+      existingExpenses: expenses,
+      storage,
+    });
+    const blockedNoDate = await approveReviewDraft({
+      draft: noDateSms.draft,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense: async () => ({ ok: true, createdId: 'should-not-happen' }),
+      inFlightIds: new Set(),
+      storage,
+    });
+    expect(blockedNoDate.ok).toBe(false);
+    expect(blockedNoDate.errorCode).toBe('date_confirmation_required');
+
+    // User confirms date -> now selectable & approvable with confirmed date
+    const afterConfirm = updateDraftInStore(
+      'guest',
+      noDateSms.draft.id,
+      { date: '2026-12-12' },
+      storage,
+      expenses,
+    );
+    const confirmedDraft = afterConfirm.find((d) => d.id === noDateSms.draft.id)!;
+    expect(confirmedDraft.date).toBe('2026-12-12');
+    expect(confirmedDraft.dateNeedsConfirmation).toBe(false);
+    expect(isDraftBulkSelectable(confirmedDraft)).toBe(true);
   });
 });
