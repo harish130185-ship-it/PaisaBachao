@@ -130,7 +130,7 @@ export const WishlistPage: React.FC = () => {
   } = useData();
 
   const lang = data.profile.preferredLanguage;
-  const copy = COPY[lang];
+  const copy = lang === 'gu' ? COPY.en : COPY[lang];
   const currency = data.profile.currency;
 
   const [name, setName] = useState('');

@@ -1,39 +1,83 @@
 import type { LanguageCode, PaymentMethod } from '@/types/domain';
 import { DEFAULT_TIMEZONE } from './format';
 
-type DictEntry = { en: string; hi: string; hg: string };
+type DictEntry = { en: string; hi: string; hg: string; gu?: string };
 
 const DICT = {
   // Brand & Core Navigation
   tagline: {
-    en: 'Har Kharch Mein Bachat',
-    hi: 'हर खर्च में बचत',
-    hg: 'Har Kharch Mein Bachat',
+    en: 'Bas Bolo, Hisaab Ho Gaya!',
+    hi: 'बस बोलो, हिसाब हो गया!',
+    hg: 'Bas Bolo, Hisaab Ho Gaya!',
+    gu: 'બસ બોલો, હિસાબ થઈ ગયો!',
   },
-  homeTab: { en: 'Home', hi: 'होम', hg: 'Home' },
-  expensesTab: { en: 'Expenses', hi: 'खर्च', hg: 'Kharcha' },
-  addTab: { en: 'Add', hi: 'जोड़ें', hg: 'Add' },
-  compareTab: { en: 'Compare', hi: 'तुलना', hg: 'Compare' },
-  moreTab: { en: 'More', hi: 'और', hg: 'More' },
-  groceryTab: { en: 'Grocery', hi: 'राशन', hg: 'Grocery' },
-  allToolsTitle: { en: 'More Features', hi: 'और सुविधाएँ', hg: 'Aur Options' },
-  dashboard: { en: 'Home', hi: 'होम', hg: 'Home' },
-  expenses: { en: 'Expenses', hi: 'खर्च', hg: 'Kharcha' },
-  budget: { en: 'Budget', hi: 'बजट', hg: 'Budget' },
-  goals: { en: 'Saving Goals', hi: 'बचत लक्ष्य', hg: 'Saving Goals' },
-  reports: { en: 'Reports', hi: 'रिपोर्ट', hg: 'Reports' },
-  bills: { en: 'Bills & Reminders', hi: 'बिल और रिमाइंडर', hg: 'Bills & Reminders' },
-  grocery: { en: 'Grocery List', hi: 'राशन लिस्ट', hg: 'Grocery List' },
-  compare: { en: 'Smart Basket', hi: 'स्मार्ट बास्केट', hg: 'Smart Basket' },
-  scanner: { en: 'Scan Bill', hi: 'बिल स्कैन', hg: 'Bill Scan' },
-  recharge: { en: 'Recharge Comparison', hi: 'रिचार्ज तुलना', hg: 'Recharge Compare' },
-  offers: { en: 'Offers & Coupons', hi: 'ऑफर और कूपन', hg: 'Offers & Coupons' },
-  wishlist: { en: 'Wishlist', hi: 'विशलिस्ट', hg: 'Wishlist' },
-  family: { en: 'Family Wallet', hi: 'परिवार वॉलेट', hg: 'Family Wallet' },
-  settings: { en: 'Settings', hi: 'सेटिंग्स', hg: 'Settings' },
-  helpSupport: { en: 'Help & Support', hi: 'सहायता', hg: 'Help & Support' },
-  backBtn: { en: 'Back', hi: 'वापस', hg: 'Wapas' },
-  goHomeBtn: { en: 'Go Home', hi: 'होम पर जाएं', hg: 'Home Par Jaayein' },
+  homeTab: { en: 'Home', hi: 'होम', hg: 'Home', gu: 'હોમ' },
+  expensesTab: { en: 'Transactions', hi: 'लेन-देन', hg: 'Transactions', gu: 'વ્યવહારો' },
+  addTab: { en: 'Voice', hi: 'बोलें', hg: 'Bolkar', gu: 'બોલો' },
+  compareTab: { en: 'Compare', hi: 'तुलना', hg: 'Compare', gu: 'તુલના' },
+  moreTab: { en: 'More', hi: 'और', hg: 'More', gu: 'વધુ' },
+  groceryTab: { en: 'Grocery', hi: 'राशन', hg: 'Grocery', gu: 'કરિયાણું' },
+  allToolsTitle: { en: 'More Features', hi: 'और सुविधाएँ', hg: 'Aur Options', gu: 'વધુ સુવિધાઓ' },
+  dashboard: { en: 'Home', hi: 'होम', hg: 'Home', gu: 'હોમ' },
+  expenses: { en: 'Transactions', hi: 'लेन-देन', hg: 'Transactions', gu: 'વ્યવહારો' },
+  budget: { en: 'Budget', hi: 'बजट', hg: 'Budget', gu: 'બજેટ' },
+  goals: { en: 'Saving Goals', hi: 'बचत लक्ष्य', hg: 'Saving Goals', gu: 'બચત લક્ષ્ય' },
+  reports: { en: 'Reports', hi: 'रिपोर्ट', hg: 'Reports', gu: 'રિપોર્ટ્સ' },
+  bills: { en: 'Bills & Reminders', hi: 'बिल और रिमाइंडर', hg: 'Bills & Reminders', gu: 'બિલ અને રિમાઇન્ડર' },
+  grocery: { en: 'Grocery List', hi: 'राशन लिस्ट', hg: 'Grocery List', gu: 'કરિયાણાની યાદી' },
+  compare: { en: 'Smart Basket', hi: 'स्मार्ट बास्केट', hg: 'Smart Basket', gu: 'સ્માર્ટ બાસ્કેટ' },
+  scanner: { en: 'Scan Bill', hi: 'बिल स्कैन', hg: 'Bill Scan', gu: 'બિલ સ્કેન' },
+  recharge: { en: 'Recharge Comparison', hi: 'रिचार्ज तुलना', hg: 'Recharge Compare', gu: 'રિચાર્જ તુલના' },
+  offers: { en: 'Offers & Coupons', hi: 'ऑफर और कूपन', hg: 'Offers & Coupons', gu: 'ઓફર અને કૂપન' },
+  wishlist: { en: 'Wishlist', hi: 'विशलिस्ट', hg: 'Wishlist', gu: 'વિશલિસ્ટ' },
+  family: { en: 'Family Wallet', hi: 'परिवार वॉलेट', hg: 'Family Wallet', gu: 'પરિવાર વોલેટ' },
+  accountsUdhar: { en: 'Accounts & Udhar', hi: 'खाते और उधार', hg: 'Accounts & Udhar', gu: 'ખાતા અને ઉધાર' },
+  settings: { en: 'Settings', hi: 'सेटिंग्स', hg: 'Settings', gu: 'સેટિંગ્સ' },
+  helpSupport: { en: 'Help & Support', hi: 'सहायता', hg: 'Help & Support', gu: 'મદદ' },
+  backBtn: { en: 'Back', hi: 'वापस', hg: 'Wapas', gu: 'પાછા' },
+  goHomeBtn: { en: 'Go Home', hi: 'होम पर जाएं', hg: 'Home Par Jaayein', gu: 'હોમ પર જાઓ' },
+  voiceHeroTitle: {
+    en: 'Bolkar Entry Karein',
+    hi: 'बोलकर एंट्री करें',
+    hg: 'Bolkar Entry Karein',
+    gu: 'બોલીને એન્ટ્રી કરો',
+  },
+  voiceHeroSub: {
+    en: 'Bas boliye, hisaab ho jayega',
+    hi: 'बस बोलिए, हिसाब हो जाएगा',
+    hg: 'Bas boliye, hisaab ho jayega',
+    gu: 'બસ બોલો, હિસાબ થઈ જશે',
+  },
+  simpleModeLabel: { en: 'Simple Mode', hi: 'सरल मोड', hg: 'Simple Mode', gu: 'સરળ મોડ' },
+  advancedModeLabel: { en: 'Advanced Mode', hi: 'एडवांस मोड', hg: 'Advanced Mode', gu: 'એડવાન્સ મોડ' },
+  totalBalanceLabel: { en: 'Total Balance', hi: 'कुल बैलेंस', hg: 'Total Balance', gu: 'કુલ બેલેન્સ' },
+  savingsLabel: { en: 'Savings', hi: 'बचत', hg: 'Savings', gu: 'બચત' },
+  personalLabel: { en: 'Personal', hi: 'पर्सनल', hg: 'Personal', gu: 'પર્સનલ' },
+  familyLabel: { en: 'Family', hi: 'परिवार', hg: 'Family', gu: 'પરિવાર' },
+  pendingApprovalsLabel: {
+    en: 'Pending Approvals',
+    hi: 'मंज़ूरी बाकी',
+    hg: 'Pending Approvals',
+    gu: 'બાકી મંજૂરીઓ',
+  },
+  quickCategoriesLabel: {
+    en: 'Quick Expense Categories',
+    hi: 'तेज़ खर्च श्रेणियाँ',
+    hg: 'Quick Categories',
+    gu: 'ઝડપી ખર્ચ શ્રેણીઓ',
+  },
+  customizeHomeLabel: {
+    en: 'Customize Home',
+    hi: 'होम सजाएं',
+    hg: 'Customize Home',
+    gu: 'હોમ કસ્ટમાઇઝ',
+  },
+  backupRestoreLabel: {
+    en: 'Backup & Restore',
+    hi: 'बैकअप और रीस्टोर',
+    hg: 'Backup & Restore',
+    gu: 'બેકઅપ અને રીસ્ટોર',
+  },
 
   // More Drawer Groups
   groupMyMoney: { en: 'MY MONEY', hi: 'मेरा पैसा', hg: 'MERA PAISA' },
@@ -473,7 +517,9 @@ const DICT = {
 export type TranslationKey = keyof typeof DICT;
 
 export function t(lang: LanguageCode, key: TranslationKey): string {
-  return DICT[key][lang] ?? DICT[key].en;
+  const entry = DICT[key] as DictEntry;
+  if (lang === 'gu') return entry.gu ?? entry.en;
+  return entry[lang] ?? entry.en;
 }
 
 export function getTimeGreeting(
@@ -505,6 +551,15 @@ export function getTimeGreeting(
     };
   }
 
+  if (lang === 'gu') {
+    const greet =
+      hour < 12 ? `સુપ્રભાત ${firstName}` : hour < 17 ? `નમસ્તે ${firstName}` : `શુભ સંધ્યા ${firstName}`;
+    return {
+      title: `${greet} 👋`,
+      subtitle: 'બસ બોલો, હિસાબ થઈ ગયો!',
+    };
+  }
+
   if (lang === 'hg') {
     return {
       title: `Namaste ${firstName} 👋`,
@@ -521,39 +576,46 @@ export function getTimeGreeting(
 }
 
 const CATEGORY_TRANSLATIONS: Record<string, DictEntry> = {
-  Grocery: { en: 'Grocery', hi: 'राशन', hg: 'Grocery' },
-  Food: { en: 'Food', hi: 'खाना', hg: 'Khana' },
-  Petrol: { en: 'Petrol', hi: 'पेट्रोल', hg: 'Petrol' },
-  Travel: { en: 'Travel', hi: 'यात्रा', hg: 'Travel' },
-  Shopping: { en: 'Shopping', hi: 'खरीदारी', hg: 'Shopping' },
-  Electricity: { en: 'Electricity', hi: 'बिजली', hg: 'Bijli' },
-  Mobile: { en: 'Mobile', hi: 'मोबाइल', hg: 'Mobile' },
-  Medicine: { en: 'Medicine', hi: 'दवाई', hg: 'Dawai' },
-  Education: { en: 'Education', hi: 'पढ़ाई', hg: 'Padhai' },
-  Rent: { en: 'Rent', hi: 'किराया', hg: 'Kiraya' },
-  Entertainment: { en: 'Entertainment', hi: 'मनोरंजन', hg: 'Entertainment' },
-  Health: { en: 'Health', hi: 'सेहत', hg: 'Health' },
-  EMI: { en: 'EMI', hi: 'ईएमआई (EMI)', hg: 'EMI' },
-  Other: { en: 'Other', hi: 'अन्य', hg: 'Other' },
+  Grocery: { en: 'Grocery', hi: 'राशन', hg: 'Grocery', gu: 'કરિયાણું' },
+  Food: { en: 'Food', hi: 'खाना', hg: 'Khana', gu: 'ખાવાનું' },
+  Petrol: { en: 'Petrol', hi: 'पेट्रोल', hg: 'Petrol', gu: 'પેટ્રોલ' },
+  Fuel: { en: 'Fuel', hi: 'ईंधन', hg: 'Fuel', gu: 'બળતણ' },
+  Travel: { en: 'Travel', hi: 'यात्रा', hg: 'Travel', gu: 'મુસાફરી' },
+  Shopping: { en: 'Shopping', hi: 'खरीदारी', hg: 'Shopping', gu: 'ખરીદી' },
+  Electricity: { en: 'Electricity', hi: 'बिजली', hg: 'Bijli', gu: 'વીજળી' },
+  Mobile: { en: 'Mobile', hi: 'मोबाइल', hg: 'Mobile', gu: 'મોબાઇલ' },
+  Medicine: { en: 'Medicine', hi: 'दवाई', hg: 'Dawai', gu: 'દવા' },
+  Education: { en: 'Education', hi: 'पढ़ाई', hg: 'Padhai', gu: 'શિક્ષણ' },
+  Rent: { en: 'Rent', hi: 'किराया', hg: 'Kiraya', gu: 'ભાડું' },
+  Entertainment: { en: 'Entertainment', hi: 'मनोरंजन', hg: 'Entertainment', gu: 'મનોરંજન' },
+  Health: { en: 'Health', hi: 'सेहत', hg: 'Health', gu: 'આરોગ્ય' },
+  EMI: { en: 'EMI', hi: 'ईएमआई (EMI)', hg: 'EMI', gu: 'EMI' },
+  Salary: { en: 'Salary', hi: 'वेतन', hg: 'Salary', gu: 'પગાર' },
+  Other: { en: 'Other', hi: 'अन्य', hg: 'Other', gu: 'અન્ય' },
 };
 
 export function getCategoryLabel(category: string, lang: LanguageCode): string {
   const entry = CATEGORY_TRANSLATIONS[category];
-  return entry ? entry[lang] : category;
+  if (!entry) return category;
+  if (lang === 'gu') return entry.gu ?? entry.en;
+  return entry[lang] ?? entry.en;
 }
 
 const PAYMENT_LABELS: Record<PaymentMethod, DictEntry> = {
-  upi: { en: 'UPI', hi: 'यूपीआई', hg: 'UPI' },
-  cash: { en: 'Cash', hi: 'नकद', hg: 'Cash' },
-  card: { en: 'Card', hi: 'कार्ड', hg: 'Card' },
-  netbanking: { en: 'Bank', hi: 'बैंक', hg: 'Bank' },
-  wallet: { en: 'Wallet', hi: 'वॉलेट', hg: 'Wallet' },
-  other: { en: 'Other', hi: 'अन्य', hg: 'Other' },
+  upi: { en: 'UPI', hi: 'यूपीआई', hg: 'UPI', gu: 'UPI' },
+  cash: { en: 'Cash', hi: 'नकद', hg: 'Cash', gu: 'રોકડ' },
+  card: { en: 'Card', hi: 'कार्ड', hg: 'Card', gu: 'કાર્ડ' },
+  netbanking: { en: 'Bank', hi: 'बैंक', hg: 'Bank', gu: 'બેંક' },
+  wallet: { en: 'Wallet', hi: 'वॉलेट', hg: 'Wallet', gu: 'વોલેટ' },
+  other: { en: 'Other', hi: 'अन्य', hg: 'Other', gu: 'અન્ય' },
 };
 
 export function getPaymentMethodLabel(method: PaymentMethod | undefined, lang: LanguageCode): string {
   if (!method) return '';
-  return PAYMENT_LABELS[method]?.[lang] ?? method;
+  const entry = PAYMENT_LABELS[method];
+  if (!entry) return method;
+  if (lang === 'gu') return entry.gu ?? entry.en;
+  return entry[lang] ?? method;
 }
 
 const PASTE_REJECT_MESSAGES: Record<
@@ -614,7 +676,9 @@ export function getPastedAlertRejectMessage(
   lang: LanguageCode,
 ): string {
   const entry = PASTE_REJECT_MESSAGES[reason];
-  return entry ? entry[lang] : PASTE_REJECT_MESSAGES.not_outgoing[lang];
+  if (!entry) return PASTE_REJECT_MESSAGES.not_outgoing.en;
+  if (lang === 'gu') return entry.gu ?? entry.en;
+  return entry[lang] ?? entry.en;
 }
 
 export function getApproveErrorMessage(

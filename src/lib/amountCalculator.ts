@@ -35,28 +35,36 @@ export function getCalcErrorMessage(code: AmountCalcErrorCode, lang: LanguageCod
     case 'empty':
       return lang === 'hi'
         ? 'कृपया राशि दर्ज करें।'
-        : lang === 'hg'
-          ? 'Please amount enter karein.'
-          : 'Please enter an amount.';
+        : lang === 'gu'
+          ? 'કૃપા કરીને રકમ દાખલ કરો.'
+          : lang === 'hg'
+            ? 'Please amount enter karein.'
+            : 'Please enter an amount.';
     case 'divide_by_zero':
       return lang === 'hi'
         ? 'शून्य (0) से भाग नहीं दिया जा सकता। फ़ॉर्मूला सुधारें।'
-        : lang === 'hg'
-          ? '0 se divide nahi kar sakte. Formula theek karein.'
-          : 'Cannot divide by zero. Please fix the formula.';
+        : lang === 'gu'
+          ? 'શૂન્ય (0) વડે ભાગાકાર કરી શકાતો નથી.'
+          : lang === 'hg'
+            ? '0 se divide nahi kar sakte. Formula theek karein.'
+            : 'Cannot divide by zero. Please fix the formula.';
     case 'non_positive':
       return lang === 'hi'
         ? 'राशि ₹0 से बड़ी होनी चाहिए। फ़ॉर्मूला सुधारें।'
-        : lang === 'hg'
-          ? 'Amount ₹0 se bada hona chahiye. Formula theek karein.'
-          : 'Amount must be greater than ₹0.';
+        : lang === 'gu'
+          ? 'રકમ ₹0 કરતાં વધારે હોવી જોઈએ.'
+          : lang === 'hg'
+            ? 'Amount ₹0 se bada hona chahiye. Formula theek karein.'
+            : 'Amount must be greater than ₹0.';
     case 'invalid_formula':
     default:
       return lang === 'hi'
         ? 'अमान्य फ़ॉर्मूला। सिर्फ़ नंबर, + − × ÷, दशमलव और ( ) का उपयोग करें।'
-        : lang === 'hg'
-          ? 'Invalid formula. Sirf numbers, + − × ÷, decimal aur ( ) use karein.'
-          : 'Invalid formula. Use only numbers, + - × ÷, decimals, and brackets.';
+        : lang === 'gu'
+          ? 'અમાન્ય ફોર્મ્યુલા. ફક્ત નંબર, + − × ÷, દશાંશ અને ( ) વાપરો.'
+          : lang === 'hg'
+            ? 'Invalid formula. Sirf numbers, + − × ÷, decimal aur ( ) use karein.'
+            : 'Invalid formula. Use only numbers, + - × ÷, decimals, and brackets.';
   }
 }
 

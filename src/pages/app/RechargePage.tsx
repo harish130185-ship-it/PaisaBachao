@@ -137,7 +137,7 @@ const COPY = {
 export const RechargePage: React.FC = () => {
   const { data, addRechargePlan, deleteRechargePlan, pushToast } = useData();
   const lang = data.profile.preferredLanguage;
-  const copy = COPY[lang];
+  const copy = lang === 'gu' ? COPY.en : COPY[lang];
   const currency = data.profile.currency;
 
   const [operators, setOperators] = useState<OperatorInfo[]>(FALLBACK_OPERATORS);

@@ -143,8 +143,9 @@ export const ExpensesPage: React.FC = () => {
   };
 
   const filteredExpenses = useMemo(() => {
-    const now = new Date();
-    const weekAgo = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000).toLocaleDateString('en-CA');
+    const dt = new Date(`${today}T12:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() - 6);
+    const weekAgo = dt.toISOString().slice(0, 10);
     const yearPrefix = today.slice(0, 4);
 
     return data.expenses

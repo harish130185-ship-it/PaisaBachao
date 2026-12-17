@@ -165,7 +165,7 @@ export const OnboardingPage: React.FC = () => {
                           : 'border-[var(--pb-border)]'
                       }`}
                     >
-                      <span>{opt[language]}</span>
+                      <span>{language === 'gu' ? opt.en : opt[language]}</span>
                       {active ? <Check className="h-5 w-5 text-[#087F5B]" /> : null}
                     </button>
                   );

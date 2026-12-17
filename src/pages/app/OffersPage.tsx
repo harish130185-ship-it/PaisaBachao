@@ -107,7 +107,7 @@ const COPY = {
 export const OffersPage: React.FC = () => {
   const { data, addOffer, deleteOffer, pushToast } = useData();
   const lang = data.profile.preferredLanguage;
-  const copy = COPY[lang];
+  const copy = lang === 'gu' ? COPY.en : COPY[lang];
   const today = todayIso();
 
   const [publicOffers, setPublicOffers] = useState<OfferEntry[]>([]);

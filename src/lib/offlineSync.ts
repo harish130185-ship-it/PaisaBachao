@@ -275,6 +275,11 @@ export async function flushExpenseOutbox(params: {
           next_due_date: exp.nextDueDate ?? null,
           bill_storage_path: exp.billStoragePath ?? null,
           notes: exp.notes ?? null,
+          payment_method: exp.paymentMethod ?? 'other',
+          transaction_type: exp.transactionType ?? 'expense',
+          deal_saved_amount: exp.dealSavedAmount ?? 0,
+          bill_hash: exp.billHash ?? null,
+          client_mutation_id: item.clientMutationId,
         });
 
         if (res.error || !res.id) {
@@ -298,6 +303,9 @@ export async function flushExpenseOutbox(params: {
           ...(item.patch.memberLabel !== undefined ? { member_label: item.patch.memberLabel } : {}),
           ...(item.patch.date !== undefined ? { expense_date: item.patch.date } : {}),
           ...(item.patch.visibility !== undefined ? { visibility: item.patch.visibility } : {}),
+          ...(item.patch.paymentMethod !== undefined ? { payment_method: item.patch.paymentMethod } : {}),
+          ...(item.patch.transactionType !== undefined ? { transaction_type: item.patch.transactionType } : {}),
+          ...(item.patch.notes !== undefined ? { notes: item.patch.notes } : {}),
           updated_at: new Date().toISOString(),
         });
         if (res.error || !res.updated) {
