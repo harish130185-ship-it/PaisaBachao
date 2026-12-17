@@ -26,6 +26,13 @@ import {
   getSpeechLocaleTag,
   getVoiceEngineAvailability,
 } from '@/lib/voiceSpeech';
+import {
+  executeVoiceBatchSave,
+  executeVoiceBatchUndo,
+  VoiceSessionGuard,
+  type BatchItemState,
+  type SavedVoiceRecord,
+} from '@/lib/voiceBatchManager';
 import { formatMoneyClean, todayIso, DEFAULT_TIMEZONE } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel } from '@/lib/i18n';
 import type { LanguageCode, PaymentMethod } from '@/types/domain';
@@ -124,9 +131,9 @@ const COPY: Record<LanguageCode, {
     totalPreview: 'Total selected',
     quickSaveHint: 'Quick Save ON (high-confidence single expenses save automatically with Undo)',
     manualOnlyHint: 'Voice mic is unavailable on this browser — type below in EN / HI / HG / GU.',
-    nativeHint: 'Using Android speech recognition (on-device preferred).',
-    webHint: 'Using browser speech recognition.',
-    privacyNote: 'Mic activates only when tapped. No raw audio is stored.',
+    nativeHint: 'Using Android speech recognition (on-device preferred, not guaranteed — audio may go to your device speech provider if offline pack is unavailable).',
+    webHint: 'Using browser speech recognition (audio may be processed by your browser speech service).',
+    privacyNote: 'Mic activates only when tapped. PaisaBachao does not store raw audio.',
   },
   hi: {
     title: 'बोलकर एंट्री करें',
@@ -154,8 +161,8 @@ const COPY: Record<LanguageCode, {
     totalPreview: 'कुल चुनी राशि',
     quickSaveHint: 'त्वरित सेव चालू है (पक्की एकल एंट्री तुरंत सेव + Undo)',
     manualOnlyHint: 'इस ब्राउज़र में माइक उपलब्ध नहीं है — नीचे लिखकर एंट्री करें।',
-    nativeHint: 'Android वॉइस पहचान चालू है (ऑफलाइन प्राथमिकता)।',
-    webHint: 'ब्राउज़र वॉइस पहचान उपयोग हो रही है।',
+    nativeHint: 'Android वॉइस पहचान चालू है (ऑफलाइन प्राथमिकता, गारंटी नहीं — ऑफलाइन पैक न होने पर ऑडियो आपके डिवाइस के स्पीच प्रोवाइडर को जा सकता है)।',
+    webHint: 'ब्राउज़र वॉइस पहचान उपयोग हो रही है (ऑडियो आपके ब्राउज़र की स्पीच सेवा को जा सकता है)।',
     privacyNote: 'माइक सिर्फ दबाने पर चलता है। कोई ऑडियो सेव नहीं होता।',
   },
   hg: {
@@ -184,8 +191,8 @@ const COPY: Record<LanguageCode, {
     totalPreview: 'Total selected',
     quickSaveHint: 'Quick Save ON (high-confidence single expense auto-save + Undo)',
     manualOnlyHint: 'Is browser mein mic available nahi hai — neeche type karein.',
-    nativeHint: 'Android speech recognition active (on-device preferred).',
-    webHint: 'Browser speech recognition use ho raha hai.',
+    nativeHint: 'Android speech recognition active (on-device preferred, guarantee nahi — offline pack na ho toh audio device speech provider ko ja sakta hai).',
+    webHint: 'Browser speech recognition use ho raha hai (audio browser speech service par process ho sakta hai).',
     privacyNote: 'Mic sirf tap par on hota hai. Raw audio save nahi hota.',
   },
   gu: {
@@ -214,8 +221,8 @@ const COPY: Record<LanguageCode, {
     totalPreview: 'કુલ પસંદ કરેલ',
     quickSaveHint: 'ઝડપી સેવ ચાલુ છે (Undo સાથે)',
     manualOnlyHint: 'આ બ્રાઉઝરમાં માઇક ઉપલબ્ધ નથી — નીચે લખો.',
-    nativeHint: 'Android વૉઇસ ઓળખ સક્રિય છે.',
-    webHint: 'બ્રાઉઝર વૉઇસ ઓળખ વપરાય છે.',
+    nativeHint: 'Android વૉઇસ ઓળખ સક્રિય છે (ઓફલાઇન પ્રાથમિકતા, ગેરંટી નથી — ઓફલાઇન પેક ન હોય તો ઓડિયો ઉપકરણની સ્પીચ સેવા પર જઈ શકે છે).',
+    webHint: 'બ્રાઉઝર વૉઇસ ઓળખ વપરાય છે (ઓડિયો બ્રાઉઝરની સ્પીચ સેવા પર જઈ શકે છે).',
     privacyNote: 'માઇક ફક્ત દબાવવાથી ચાલુ થાય છે. ઓડિયો સેવ થતો નથી.',
   },
 };
@@ -240,6 +247,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     addExpense,
     addIncome,
     deleteExpense,
+    deleteIncome,
     addUdharEntry,
     recordUdharRepayment,
     deleteUdharEntry,
@@ -257,17 +265,60 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const sessionGuardRef = useRef<VoiceSessionGuard>(new VoiceSessionGuard());
+  const savingRef = useRef<boolean>(false);
 
   const [uiState, setUiState] = useState<VoiceUiState>('ready');
   const [transcript, setTranscript] = useState('');
   const [interimText, setInterimText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [drafts, setDrafts] = useState<VoiceTransactionDraft[]>([]);
+  const [batchStates, setBatchStates] = useState<Record<string, BatchItemState>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
   const [commandResult, setCommandResult] = useState<Extract<VoiceCommandResult, { matched: true }> | null>(null);
   const [savedSummary, setSavedSummary] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const localizedVoiceErr = useCallback(
+    (code: 'denied' | 'no_speech' | 'start_fail' | 'other', raw?: string): string => {
+      if (code === 'denied') {
+        return lang === 'hi'
+          ? 'माइक की अनुमति नहीं मिली। अनुमति दें या नीचे लिखकर एंट्री करें।'
+          : lang === 'gu'
+            ? 'માઇકની પરવાનગી નથી મળી. પરવાનગી આપો અથવા નીચે લખીને એન્ટ્રી કરો.'
+            : lang === 'hg'
+              ? 'Mic permission deny hui. Permission allow karein ya neeche type karke entry karein.'
+              : 'Microphone permission denied. Allow mic access or type your entry below.';
+      }
+      if (code === 'no_speech') {
+        return lang === 'hi'
+          ? 'आवाज़ सुनाई नहीं दी। कृपया फिर से बोलें या नीचे लिखें।'
+          : lang === 'gu'
+            ? 'અવાજ સંભળાયો નહીં. ફરી બોલો અથવા નીચે લખો.'
+            : lang === 'hg'
+              ? 'Awaaz detect nahi hui. Phir bolein ya neeche type karein.'
+              : 'No speech detected. Tap and speak clearly or type below.';
+      }
+      if (code === 'start_fail') {
+        return lang === 'hi'
+          ? 'वॉइस सेवा शुरू नहीं हो सकी। नीचे लिखकर एंट्री करें।'
+          : lang === 'gu'
+            ? 'વૉઇસ સેવા શરૂ થઈ શકી નહીં. નીચે લખો.'
+            : lang === 'hg'
+              ? 'Voice recognition start nahi hua. Neeche type karein.'
+              : 'Could not start speech recognition. Please type below instead.';
+      }
+      return lang === 'hi'
+        ? `वॉइस त्रुटि${raw ? ` (${raw})` : ''}। नीचे लिखकर एंट्री करें।`
+        : lang === 'gu'
+          ? `વૉઇસ ભૂલ${raw ? ` (${raw})` : ''}. નીચે લખો.`
+          : lang === 'hg'
+            ? `Voice error${raw ? ` (${raw})` : ''}. Neeche type karke entry karein.`
+            : `Voice input error${raw ? ` (${raw})` : ''}. You can type below instead.`;
+    },
+    [lang],
+  );
 
   const engineKind = useMemo(() => getVoiceEngineAvailability(), [open]);
 
@@ -286,6 +337,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   }, []);
 
   const handleClose = useCallback(() => {
+    // Invalidate active session token so late speech callbacks NEVER preview or trigger Quick Save
+    sessionGuardRef.current.cancelSession();
     stopAnyRecognition();
     onClose();
   }, [onClose, stopAnyRecognition]);
@@ -305,204 +358,298 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     return names;
   }, [data.categories]);
 
+  const triggerUndoWithRetry = useCallback(
+    (recordsToUndo: SavedVoiceRecord[]) => {
+      void (async () => {
+        const res = await executeVoiceBatchUndo({
+          records: recordsToUndo,
+          deleteRecord: async (rec) => {
+            if (rec.kind === 'income') return deleteIncome(rec.createdId);
+            if (rec.kind === 'udhar') return deleteUdharEntry(rec.createdId);
+            if (rec.kind === 'recurring') return deleteRecurringRule(rec.createdId);
+            if (rec.kind === 'udhar_repayment' && rec.previousUdharId) {
+              return {
+                ok: false,
+                error: 'Partial Udhar repayment must be adjusted manually inside Udhar Khata.',
+              };
+            }
+            return deleteExpense(rec.createdId);
+          },
+        });
+        if (res.failedRecords.length === 0) {
+          pushToast(`Undo complete — reversed ${res.undoneCount} entry(s).`, 'info');
+        } else {
+          pushToast(
+            `Undid ${res.undoneCount}, failed ${res.failedRecords.length}: ${res.errors.join('; ')}`,
+            'error',
+            {
+              label: 'Retry Undo',
+              onClick: () => triggerUndoWithRetry(res.failedRecords),
+            },
+          );
+        }
+      })();
+    },
+    [deleteExpense, deleteIncome, deleteRecurringRule, deleteUdharEntry, pushToast],
+  );
+
   const saveDraftList = useCallback(
     async (items: VoiceTransactionDraft[]) => {
-      if (items.length === 0 || saving) return;
+      if (items.length === 0 || savingRef.current) return;
+      savingRef.current = true;
       setSaving(true);
       setErrorMsg('');
-      const savedExpenseIds: string[] = [];
-      const savedIncomeIds: string[] = [];
-      const specialUndos: Array<() => Promise<void>> = [];
-      let failedMsg = '';
 
-      for (const draft of items) {
-        if (
-          draft.kind === 'loan_given' ||
-          draft.kind === 'loan_received' ||
-          draft.kind === 'loan_repayment' ||
-          draft.kind === 'recurring'
-        ) {
-          if (onSaveSpecialDraft) {
-            const special = await onSaveSpecialDraft(draft);
-            if (!special.ok) {
-              failedMsg = special.error || 'Could not save entry.';
-              break;
-            }
-            if (special.undo) specialUndos.push(special.undo);
-            continue;
-          }
-          if (draft.kind === 'loan_given' || draft.kind === 'loan_received') {
-            const res = addUdharEntry({
-              personName: draft.personName || draft.description,
-              direction: draft.kind === 'loan_given' ? 'given' : 'received',
-              principalAmount: draft.amount,
-              entryDate: draft.date,
-              accountId: draft.accountId ?? null,
-              paymentMethod: draft.paymentMethod,
-              notes: draft.notes || 'Voice entry',
-            });
-            if (!res.ok) {
-              failedMsg = res.error || 'Could not save Udhar entry.';
-              break;
-            }
-            if (res.createdId) {
-              const cid = res.createdId;
-              specialUndos.push(async () => {
-                deleteUdharEntry(cid);
-              });
-            }
-            continue;
-          }
-          if (draft.kind === 'loan_repayment') {
-            if (draft.matchedUdharId) {
-              const res = recordUdharRepayment(
-                draft.matchedUdharId,
-                draft.amount,
-                draft.notes || 'Voice repayment',
-                draft.date,
-              );
-              if (!res.ok) {
-                failedMsg = res.error || 'Could not record repayment.';
-                break;
+      const result = await executeVoiceBatchSave({
+        drafts: items,
+        previousStates: batchStates,
+        handlers: {
+          saveDraft: async (draft, clientMutationId) => {
+            if (
+              draft.kind === 'loan_given' ||
+              draft.kind === 'loan_received' ||
+              draft.kind === 'loan_repayment' ||
+              draft.kind === 'recurring'
+            ) {
+              if (onSaveSpecialDraft) {
+                const special = await onSaveSpecialDraft(draft);
+                if (!special.ok) return { ok: false, error: special.error };
+                return {
+                  ok: true,
+                  record: {
+                    draftId: draft.id,
+                    clientMutationId,
+                    kind: draft.kind === 'recurring' ? 'recurring' : 'udhar',
+                    createdId: draft.id,
+                    amount: draft.amount,
+                    label: draft.description,
+                  },
+                };
               }
-              continue;
+              if (draft.kind === 'loan_given' || draft.kind === 'loan_received') {
+                const res = await addUdharEntry({
+                  personName: draft.personName || draft.description,
+                  direction: draft.kind === 'loan_given' ? 'given' : 'received',
+                  principalAmount: draft.amount,
+                  entryDate: draft.date,
+                  accountId: draft.accountId ?? null,
+                  paymentMethod: draft.paymentMethod,
+                  notes: draft.notes || 'Voice entry',
+                  clientMutationId,
+                });
+                if (!res.ok || !res.createdId) {
+                  return { ok: false, error: res.error || 'Could not save Udhar entry.' };
+                }
+                return {
+                  ok: true,
+                  record: {
+                    draftId: draft.id,
+                    clientMutationId,
+                    kind: 'udhar',
+                    createdId: res.createdId,
+                    amount: draft.amount,
+                    label: draft.description,
+                  },
+                };
+              }
+              if (draft.kind === 'loan_repayment') {
+                if (draft.matchedUdharId) {
+                  const res = await recordUdharRepayment(
+                    draft.matchedUdharId,
+                    draft.amount,
+                    draft.notes || 'Voice repayment',
+                    draft.date,
+                  );
+                  if (!res.ok) return { ok: false, error: res.error || 'Could not record repayment.' };
+                  return {
+                    ok: true,
+                    record: {
+                      draftId: draft.id,
+                      clientMutationId,
+                      kind: 'udhar_repayment',
+                      createdId: res.createdId || draft.matchedUdharId,
+                      previousUdharId: draft.matchedUdharId,
+                      amount: draft.amount,
+                      label: draft.description,
+                    },
+                  };
+                }
+                const res = await addExpense({
+                  date: draft.date,
+                  category: 'Udhar',
+                  description: draft.description,
+                  amount: draft.amount,
+                  paymentMethod: draft.paymentMethod,
+                  memberLabel: data.profile.name || 'Self',
+                  visibility: 'private',
+                  isRecurring: false,
+                  transactionType: 'loan_repayment',
+                  personName: draft.personName,
+                  entrySource: 'voice',
+                  notes: draft.notes,
+                  clientMutationId,
+                });
+                if (!res.ok || !res.createdId) {
+                  return { ok: false, error: res.error || 'Could not save repayment.' };
+                }
+                return {
+                  ok: true,
+                  record: {
+                    draftId: draft.id,
+                    clientMutationId,
+                    kind: 'expense',
+                    createdId: res.createdId,
+                    amount: draft.amount,
+                    label: draft.description,
+                  },
+                };
+              }
+              if (draft.kind === 'recurring') {
+                const res = await addRecurringRule({
+                  description: draft.description,
+                  amount: draft.amount,
+                  category: draft.category || 'Other',
+                  transactionType: 'expense',
+                  paymentMethod: draft.paymentMethod,
+                  accountId: draft.accountId ?? null,
+                  frequency: draft.recurrenceFrequency ?? 'monthly',
+                  dayOfMonth: draft.recurrenceDayOfMonth ?? null,
+                  nextDueDate: draft.date,
+                  active: true,
+                  notes: 'Added via Voice Entry',
+                  clientMutationId,
+                });
+                if (!res.ok || !res.createdId) {
+                  return { ok: false, error: res.error || 'Could not save recurring rule.' };
+                }
+                return {
+                  ok: true,
+                  record: {
+                    draftId: draft.id,
+                    clientMutationId,
+                    kind: 'recurring',
+                    createdId: res.createdId,
+                    amount: draft.amount,
+                    label: draft.description,
+                  },
+                };
+              }
             }
-            // No matching open Udhar found — save as ledger repayment entry without distorting expense totals
+
+            if (draft.kind === 'income') {
+              const res = await addIncome({
+                source: draft.description || 'Salary',
+                amount: draft.amount,
+                frequency: 'one-time',
+                receivedDate: draft.date,
+                notes: `Voice entry${draft.notes ? `: ${draft.notes}` : ''}`,
+              });
+              if (!res.ok || !res.createdId) {
+                return { ok: false, error: res.error || 'Could not save income.' };
+              }
+              return {
+                ok: true,
+                record: {
+                  draftId: draft.id,
+                  clientMutationId,
+                  kind: 'income',
+                  createdId: res.createdId,
+                  amount: draft.amount,
+                  label: draft.description || 'Salary',
+                },
+              };
+            }
+
+            const txType = draft.kind === 'transfer' ? 'transfer' : 'expense';
             const res = await addExpense({
               date: draft.date,
-              category: 'Udhar',
-              description: draft.description,
+              category: draft.category || 'Other',
+              description: draft.description || draft.category,
               amount: draft.amount,
               paymentMethod: draft.paymentMethod,
               memberLabel: data.profile.name || 'Self',
               visibility: 'private',
               isRecurring: false,
-              transactionType: 'loan_repayment',
-              personName: draft.personName,
-              entrySource: 'voice',
-              notes: draft.notes,
-            });
-            if (!res.ok) {
-              failedMsg = res.error || 'Could not save repayment.';
-              break;
-            }
-            if (res.createdId) savedExpenseIds.push(res.createdId);
-            continue;
-          }
-          if (draft.kind === 'recurring') {
-            const res = addRecurringRule({
-              description: draft.description,
-              amount: draft.amount,
-              category: draft.category || 'Other',
-              transactionType: 'expense',
-              paymentMethod: draft.paymentMethod,
+              recurrenceInterval: null,
+              notes: [
+                draft.notes,
+                draft.personName ? `Person: ${draft.personName}` : '',
+                draft.accountHint && draft.toAccountHint
+                  ? `${draft.accountHint} → ${draft.toAccountHint}`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' • '),
+              transactionType: txType,
               accountId: draft.accountId ?? null,
-              frequency: draft.recurrenceFrequency ?? 'monthly',
-              dayOfMonth: draft.recurrenceDayOfMonth ?? null,
-              nextDueDate: draft.date,
-              active: true,
-              notes: 'Added via Voice Entry',
+              toAccountId: draft.toAccountId ?? null,
+              merchant: draft.merchant ?? undefined,
+              personName: draft.personName ?? undefined,
+              entrySource: 'voice',
+              confidenceScore: draft.confidence,
+              udharEntryId: draft.matchedUdharId ?? null,
+              time: draft.time ?? undefined,
+              clientMutationId,
             });
-            if (!res.ok) {
-              failedMsg = res.error || 'Could not save recurring rule.';
-              break;
+            if (!res.ok || !res.createdId) {
+              return { ok: false, error: res.error || 'Could not save entry.' };
             }
-            if (res.createdId) {
-              const cid = res.createdId;
-              specialUndos.push(async () => {
-                deleteRecurringRule(cid);
-              });
-            }
-            continue;
-          }
-        }
+            return {
+              ok: true,
+              record: {
+                draftId: draft.id,
+                clientMutationId,
+                kind: 'expense',
+                createdId: res.createdId,
+                amount: draft.amount,
+                label: draft.description || draft.category,
+              },
+            };
+          },
+        },
+      });
 
-        if (draft.kind === 'income') {
-          const res = await addIncome({
-            source: draft.description || 'Salary',
-            amount: draft.amount,
-            frequency: 'one-time',
-            receivedDate: draft.date,
-            notes: `Voice entry${draft.notes ? `: ${draft.notes}` : ''}`,
-          });
-          if (!res.ok) {
-            failedMsg = res.error || 'Could not save income.';
-            break;
-          }
-          if (res.createdId) savedIncomeIds.push(res.createdId);
-          continue;
-        }
-
-        const txType = draft.kind === 'transfer' ? 'transfer' : 'expense';
-
-        const res = await addExpense({
-          date: draft.date,
-          category: draft.category || 'Other',
-          description: draft.description || draft.category,
-          amount: draft.amount,
-          paymentMethod: draft.paymentMethod,
-          memberLabel: data.profile.name || 'Self',
-          visibility: 'private',
-          isRecurring: false,
-          recurrenceInterval: null,
-          notes: [
-            draft.notes,
-            draft.personName ? `Person: ${draft.personName}` : '',
-            draft.accountHint && draft.toAccountHint
-              ? `${draft.accountHint} → ${draft.toAccountHint}`
-              : '',
-          ]
-            .filter(Boolean)
-            .join(' • '),
-          transactionType: txType,
-          accountId: draft.accountId ?? null,
-          toAccountId: draft.toAccountId ?? null,
-          merchant: draft.merchant ?? undefined,
-          personName: draft.personName ?? undefined,
-          entrySource: 'voice',
-          confidenceScore: draft.confidence,
-          udharEntryId: draft.matchedUdharId ?? null,
-          time: draft.time ?? undefined,
-        });
-        if (!res.ok) {
-          failedMsg = res.error || 'Could not save entry.';
-          break;
-        }
-        if (res.createdId) savedExpenseIds.push(res.createdId);
-      }
-
+      setBatchStates(result.itemStates);
+      savingRef.current = false;
       setSaving(false);
 
-      if (failedMsg) {
-        setErrorMsg(failedMsg);
-        setUiState('error');
+      if (result.failedCount > 0) {
+        const failedNames = result.failedDrafts.map((d) => d.description).join(', ');
+        setErrorMsg(
+          `Saved ${result.savedCount} entry(s); ${result.failedCount} failed (${failedNames}). Tap Save Selected to retry ONLY unsaved items.`,
+        );
+        setUiState('review');
+        // Keep ONLY failed items selected so Retry never touches already-saved items
+        setSelectedIds(new Set(result.failedDrafts.map((d) => d.id)));
+        if (result.savedRecords.length > 0) {
+          pushToast(
+            `Partially saved ${result.savedRecords.length} entry(s). Retry remaining ${result.failedCount}.`,
+            'error',
+            {
+              label: 'Undo saved',
+              onClick: () => triggerUndoWithRetry(result.savedRecords),
+            },
+          );
+        }
         return;
       }
 
-      const totalSaved = items.reduce((s, d) => s + Math.round(d.amount * 100), 0) / 100;
-      const summary = `${items.length} ${items.length === 1 ? 'entry' : 'entries'} (${formatMoneyClean(totalSaved, currency)})`;
+      const totalSaved =
+        result.savedRecords.reduce((s, r) => s + Math.round(r.amount * 100), 0) / 100;
+      const summary = `${result.savedRecords.length} ${result.savedRecords.length === 1 ? 'entry' : 'entries'} (${formatMoneyClean(totalSaved, currency)})`;
       setSavedSummary(summary);
       setUiState('saved');
       setDrafts([]);
       setSelectedIds(new Set());
+      setBatchStates({});
 
-      const canUndo = savedExpenseIds.length > 0 || specialUndos.length > 0;
       pushToast(
         `${copy.savedTitle} ${summary}`,
         'success',
-        canUndo
+        result.savedRecords.length > 0
           ? {
               label: 'Undo',
-              onClick: () => {
-                void (async () => {
-                  for (const id of savedExpenseIds) {
-                    await deleteExpense(id);
-                  }
-                  for (const undoFn of specialUndos) {
-                    await undoFn();
-                  }
-                })();
-              },
+              onClick: () => triggerUndoWithRetry(result.savedRecords),
             }
           : undefined,
       );
@@ -512,16 +659,14 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       addIncome,
       addRecurringRule,
       addUdharEntry,
+      batchStates,
       copy.savedTitle,
       currency,
       data.profile.name,
-      deleteExpense,
-      deleteRecurringRule,
-      deleteUdharEntry,
       onSaveSpecialDraft,
       pushToast,
       recordUdharRepayment,
-      saving,
+      triggerUndoWithRetry,
     ],
   );
 
@@ -609,10 +754,12 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     [currency, data, drafts.length, pushToast, saveDraftList, tz],
   );
 
-  // Listen for native Android SpeechRecognizer result event
+  // Listen for native Android SpeechRecognizer result event (strictly session-guarded!)
   useEffect(() => {
     if (!open) return;
+    const activeToken = sessionGuardRef.current.capture();
     const onNativeResult = (ev: Event) => {
+      if (!sessionGuardRef.current.isActive(activeToken)) return;
       const detail = (ev as CustomEvent<{ ok?: boolean; transcript?: string; error?: string }>).detail;
       if (!detail) return;
       if (detail.ok && detail.transcript) {
@@ -621,7 +768,13 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
         void processTranscript(detail.transcript);
       } else {
         setInterimText('');
-        setErrorMsg(detail.error || 'Could not capture speech. Try typing below.');
+        setErrorMsg(
+          detail.error && /denied/i.test(detail.error)
+            ? localizedVoiceErr('denied')
+            : detail.error && /no speech/i.test(detail.error)
+              ? localizedVoiceErr('no_speech')
+              : detail.error || localizedVoiceErr('start_fail'),
+        );
         setUiState('error');
       }
     };
@@ -629,12 +782,13 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     return () => {
       window.removeEventListener('paisabachao-android-voice-result', onNativeResult);
     };
-  }, [open, processTranscript]);
+  }, [localizedVoiceErr, open, processTranscript]);
 
   const startListening = useCallback(() => {
     setErrorMsg('');
     setInterimText('');
     setCommandResult(null);
+    const activeToken = sessionGuardRef.current.capture();
 
     const locale = getSpeechLocaleTag(lang);
     const nativeBridge = getNativeVoiceBridge();
@@ -646,13 +800,15 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       setUiState('listening');
       try {
         const started = nativeBridge.startVoiceRecognition?.(locale);
-        if (!started) {
-          setErrorMsg('Android speech recognition could not start. Type below instead.');
+        if (!started && sessionGuardRef.current.isActive(activeToken)) {
+          setErrorMsg(localizedVoiceErr('start_fail'));
           setUiState('error');
         }
       } catch {
-        setErrorMsg('Could not access native microphone. Please check permission.');
-        setUiState('error');
+        if (sessionGuardRef.current.isActive(activeToken)) {
+          setErrorMsg(localizedVoiceErr('denied'));
+          setUiState('error');
+        }
       }
       return;
     }
@@ -678,6 +834,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       let latestFinal = '';
 
       rec.onresult = (ev) => {
+        if (!sessionGuardRef.current.isActive(activeToken)) return;
         let interim = '';
         let finalTxt = '';
         for (let i = 0; i < ev.results.length; i += 1) {
@@ -695,19 +852,21 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       };
 
       rec.onerror = (ev) => {
+        if (!sessionGuardRef.current.isActive(activeToken)) return;
         setInterimText('');
         recognitionRef.current = null;
         if (ev.error === 'not-allowed' || ev.error === 'permission-denied') {
-          setErrorMsg('Microphone permission denied. Allow mic access or type below.');
+          setErrorMsg(localizedVoiceErr('denied'));
         } else if (ev.error === 'no-speech') {
-          setErrorMsg('No speech detected. Please tap and speak clearly.');
+          setErrorMsg(localizedVoiceErr('no_speech'));
         } else {
-          setErrorMsg(`Voice input error (${ev.error}). You can type below instead.`);
+          setErrorMsg(localizedVoiceErr('other', ev.error));
         }
         setUiState('error');
       };
 
       rec.onend = () => {
+        if (!sessionGuardRef.current.isActive(activeToken)) return;
         recognitionRef.current = null;
         setInterimText('');
         if (latestFinal.trim()) {
@@ -721,21 +880,30 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       setUiState('listening');
       rec.start();
     } catch {
-      setErrorMsg('Could not start browser speech recognition. Type below instead.');
-      setUiState('error');
+      if (sessionGuardRef.current.isActive(activeToken)) {
+        setErrorMsg(localizedVoiceErr('start_fail'));
+        setUiState('error');
+      }
     }
-  }, [copy.manualOnlyHint, lang, processTranscript, stopAnyRecognition]);
+  }, [copy.manualOnlyHint, lang, localizedVoiceErr, processTranscript, stopAnyRecognition]);
 
   const startListeningRef = useRef(startListening);
   startListeningRef.current = startListening;
 
-  // Reset ONLY when sheet opens (never wipe active drafts on state/callback updates!)
+  // Reset ONLY when sheet opens/closes (never wipe active drafts on state updates!)
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      sessionGuardRef.current.cancelSession();
+      stopAnyRecognition();
+      return undefined;
+    }
+    sessionGuardRef.current.openSession();
+    savingRef.current = false;
     setTranscript('');
     setInterimText('');
     setErrorMsg('');
     setDrafts([]);
+    setBatchStates({});
     setSelectedIds(new Set());
     setEditingId(null);
     setCommandResult(null);
@@ -1048,6 +1216,9 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                 {drafts.map((d) => {
                   const isSelected = selectedIds.has(d.id);
                   const isEditing = editingId === d.id;
+                  const batchItem = batchStates[d.id];
+                  const isItemSaved = batchItem?.status === 'saved';
+                  const isItemFailed = batchItem?.status === 'failed';
                   const kindBadge =
                     d.kind === 'income'
                       ? 'Income'
@@ -1066,17 +1237,22 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                     <div
                       key={d.id}
                       className={`rounded-2xl border p-3.5 transition-colors ${
-                        isSelected
-                          ? 'border-[#087F5B] bg-emerald-50/40 dark:bg-emerald-950/25'
-                          : 'border-[var(--pb-border)] bg-[var(--pb-surface)] opacity-70'
+                        isItemSaved
+                          ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/35'
+                          : isItemFailed
+                            ? 'border-rose-400 bg-rose-50/50 dark:bg-rose-950/25'
+                            : isSelected
+                              ? 'border-[#087F5B] bg-emerald-50/40 dark:bg-emerald-950/25'
+                              : 'border-[var(--pb-border)] bg-[var(--pb-surface)] opacity-70'
                       }`}
                     >
                       <div className="flex items-start gap-2.5">
                         {drafts.length > 1 ? (
-                          <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl hover:bg-[var(--pb-surface-muted)]">
+                          <label className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${isItemSaved ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:bg-[var(--pb-surface-muted)]'}`}>
                             <input
                               type="checkbox"
-                              checked={isSelected}
+                              checked={isItemSaved || isSelected}
+                              disabled={isItemSaved}
                               onChange={() => toggleSelect(d.id)}
                               className="h-5 w-5 accent-[#087F5B]"
                               aria-label={`Select ${d.description}`}
@@ -1087,8 +1263,19 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                         <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <div className="truncate text-sm font-extrabold">
-                                {d.description}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-sm font-extrabold">
+                                  {d.description}
+                                </span>
+                                {isItemSaved ? (
+                                  <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
+                                    Saved
+                                  </span>
+                                ) : isItemFailed ? (
+                                  <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[11px] font-bold text-rose-800 dark:bg-rose-900/60 dark:text-rose-200">
+                                    Failed — Retry
+                                  </span>
+                                ) : null}
                               </div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--pb-text-secondary)]">
                                 <span className="rounded-md bg-[var(--pb-surface-muted)] px-1.5 py-0.5 font-semibold">
@@ -1105,6 +1292,12 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                               {formatMoneyClean(d.amount, currency)}
                             </div>
                           </div>
+
+                          {isItemFailed && batchItem?.error ? (
+                            <div className="rounded-xl bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-800 dark:bg-rose-950/50 dark:text-rose-200">
+                              {batchItem.error}
+                            </div>
+                          ) : null}
 
                           {d.requiresConfirmation || d.ambiguityReason ? (
                             <div className="flex items-start gap-1.5 rounded-xl bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
@@ -1190,15 +1383,17 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                           ) : null}
 
                           <div className="flex flex-wrap gap-2 pt-1">
-                            <button
-                              type="button"
-                              onClick={() => setEditingId(isEditing ? null : d.id)}
-                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--pb-border)] px-3 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                              {isEditing ? copy.doneEdit : copy.edit}
-                            </button>
-                            {drafts.length > 1 ? (
+                            {!isItemSaved ? (
+                              <button
+                                type="button"
+                                onClick={() => setEditingId(isEditing ? null : d.id)}
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--pb-border)] px-3 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                                {isEditing ? copy.doneEdit : copy.edit}
+                              </button>
+                            ) : null}
+                            {drafts.length > 1 && !isItemSaved ? (
                               <button
                                 type="button"
                                 onClick={() => {
