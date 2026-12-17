@@ -19,6 +19,8 @@ data class SanitizedSuggestionDraft(
     val category: String,
     val occurredAt: String,
     val date: String,
+    val dateNeedsConfirmation: Boolean = false,
+    val dateSource: String = "notification_time",
     val refHash: String?,
     val mergedRefHashes: List<String>,
     val possibleDuplicate: Boolean,
@@ -176,6 +178,103 @@ object PaymentNotificationParser {
         return "Other"
     }
 
+    private val MONTH_MAP: Map<String, Int> = mapOf(
+        "jan" to 1, "january" to 1,
+        "feb" to 2, "february" to 2,
+        "mar" to 3, "march" to 3,
+        "apr" to 4, "april" to 4,
+        "may" to 5,
+        "jun" to 6, "june" to 6,
+        "jul" to 7, "july" to 7,
+        "aug" to 8, "august" to 8,
+        "sep" to 9, "sept" to 9, "september" to 9,
+        "oct" to 10, "october" to 10,
+        "nov" to 11, "november" to 11,
+        "dec" to 12, "december" to 12,
+    )
+    private val ISO_DATE_RE = Regex("""\b(20\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b""")
+    private val ALPHA_DATE_RE = Regex(
+        """\b(0?[1-9]|[12]\d|3[01])[\s\-/](jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s\-/](\d{2,4})\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val NUMERIC_DATE_RE = Regex("""\b(0?[1-9]|[12]\d|3[01])[/-](0?[1-9]|1[0-2])[/-](\d{2,4})\b""")
+    private val YEARLESS_ALPHA_DATE_RE = Regex(
+        """\b(0?[1-9]|[12]\d|3[01])[\s\-/](jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![\s\-/]\d|\w)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isValidCalendarDate(year: Int, month: Int, day: Int): Boolean {
+        if (year !in 2000..2100 || month !in 1..12 || day !in 1..31) return false
+        val cal = java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        cal.isLenient = false
+        return try {
+            cal.set(year, month - 1, day, 12, 0, 0)
+            cal.get(java.util.Calendar.YEAR) == year &&
+                cal.get(java.util.Calendar.MONTH) == month - 1 &&
+                cal.get(java.util.Calendar.DAY_OF_MONTH) == day
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun formatIsoDate(year: Int, month: Int, day: Int): String =
+        String.format(Locale.US, "%04d-%02d-%02d", year, month, day)
+
+    private fun extractTransactionDate(combined: String, timestampMs: Long): Triple<String, Boolean, String> {
+        val notifDate = formatDateIst(timestampMs)
+
+        ISO_DATE_RE.find(combined)?.let { m ->
+            val y = m.groupValues[1].toInt()
+            val mo = m.groupValues[2].toInt()
+            val d = m.groupValues[3].toInt()
+            if (isValidCalendarDate(y, mo, d)) {
+                return Triple(formatIsoDate(y, mo, d), false, "alert_text")
+            }
+        }
+
+        ALPHA_DATE_RE.find(combined)?.let { m ->
+            val d = m.groupValues[1].toInt()
+            val mo = MONTH_MAP[m.groupValues[2].lowercase(Locale.US)] ?: 0
+            val rawY = m.groupValues[3].toInt()
+            val y = if (rawY < 100) 2000 + rawY else rawY
+            if (isValidCalendarDate(y, mo, d)) {
+                return Triple(formatIsoDate(y, mo, d), false, "alert_text")
+            }
+        }
+
+        NUMERIC_DATE_RE.find(combined)?.let { m ->
+            val d = m.groupValues[1].toInt()
+            val mo = m.groupValues[2].toInt()
+            val rawY = m.groupValues[3].toInt()
+            val y = if (rawY < 100) 2000 + rawY else rawY
+            if (isValidCalendarDate(y, mo, d)) {
+                return Triple(formatIsoDate(y, mo, d), false, "alert_text")
+            }
+        }
+
+        YEARLESS_ALPHA_DATE_RE.find(combined)?.let { m ->
+            val d = m.groupValues[1].toInt()
+            val mo = MONTH_MAP[m.groupValues[2].lowercase(Locale.US)] ?: 0
+            val parts = notifDate.split("-").mapNotNull { it.toIntOrNull() }
+            if (parts.size == 3 && mo in 1..12) {
+                val refY = parts[0]
+                val refMo = parts[1]
+                val refD = parts[2]
+                val inferredY = if (mo > refMo || (mo == refMo && d > refD)) refY - 1 else refY
+                if (isValidCalendarDate(inferredY, mo, d)) {
+                    val candidate = formatIsoDate(inferredY, mo, d)
+                    return if (candidate == notifDate) {
+                        Triple(candidate, false, "notification_time")
+                    } else {
+                        Triple(candidate, true, "inferred_year")
+                    }
+                }
+            }
+        }
+
+        return Triple(notifDate, false, "notification_time")
+    }
+
     private fun formatIsoUtc(timestampMs: Long): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
         fmt.timeZone = TimeZone.getTimeZone("UTC")
@@ -243,6 +342,8 @@ object PaymentNotificationParser {
             "rev-${source.id}-${sha256HexPrefix("${source.id}|$paise|${timestampMs / 1000L}|$merchant", 16)}"
         }
 
+        val (txDate, dateNeedsConfirmation, dateSource) = extractTransactionDate(combined, timestampMs)
+
         return SanitizedSuggestionDraft(
             id = id,
             amount = paise / 100.0,
@@ -253,7 +354,9 @@ object PaymentNotificationParser {
             paymentMethod = paymentMethod,
             category = suggestCategory(merchant),
             occurredAt = formatIsoUtc(timestampMs),
-            date = formatDateIst(timestampMs),
+            date = txDate,
+            dateNeedsConfirmation = dateNeedsConfirmation,
+            dateSource = dateSource,
             refHash = refHash,
             mergedRefHashes = if (refHash != null) listOf(refHash) else emptyList(),
             possibleDuplicate = false,
@@ -280,11 +383,16 @@ object PaymentNotificationParser {
                 val target = existing[idx]
                 val mergedSources = (target.mergedSources + incoming.mergedSources).distinct()
                 val mergedRefs = (target.mergedRefHashes + incoming.mergedRefHashes).distinct()
+                val adoptIncomingDate =
+                    target.dateNeedsConfirmation && !incoming.dateNeedsConfirmation && incoming.date.isNotBlank()
                 val updated = target.copy(
                     merchant = target.merchant.ifEmpty { incoming.merchant },
                     sourceLabel = mergedSources.joinToString(" + "),
                     mergedSources = mergedSources,
                     mergedRefHashes = mergedRefs,
+                    date = if (adoptIncomingDate) incoming.date else target.date,
+                    dateNeedsConfirmation = if (adoptIncomingDate) false else target.dateNeedsConfirmation,
+                    dateSource = if (adoptIncomingDate) incoming.dateSource else target.dateSource,
                     paymentMethod = if (target.paymentMethod == "upi" || incoming.paymentMethod == "upi") "upi" else target.paymentMethod,
                 )
                 val mutable = existing.toMutableList()

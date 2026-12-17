@@ -66,3 +66,13 @@ File: `android/app/src/main/AndroidManifest.xml`
    - Receiving a payment alert → appearing in **Expenses → Review Transactions** (not yet in budget/reports)
    - User tapping **Approve** (or **Ignore**) and toggling feature OFF / revoking access.
 5. Re-confirm final Play Console answers directly against the release APK/AAB binary before publishing (note: `android/app/build.gradle.kts` currently has `targetSdk = 35` and `compileSdk = 36`; check the latest Play target API requirement at submission time).
+
+---
+
+## 5. Android App Link Auth Return Prerequisites (Before Release APK)
+Google OAuth, email verification, and password reset in the Android wrapper **never** redirect to `appassets.androidplatform.net`. They use the system browser + hosted HTTPS callback + verified Android App Links (`android:autoVerify="true"` on `/auth/callback` and `/reset-password`):
+
+1. Configure `APP_LINK_HOST` (Gradle property, defaults to `paisabachao.railplus.in`) and optionally `VITE_PUBLIC_APP_URL` to match your live HTTPS web origin.
+2. Host `https://<APP_LINK_HOST>/.well-known/assetlinks.json` (`Content-Type: application/json`) using the **real** release keystore / Play App Signing SHA-256 fingerprint for package `in.paisabachao.app`. Do **not** commit placeholder fingerprints.
+3. Add `https://<APP_LINK_HOST>/auth/callback` and `https://<APP_LINK_HOST>/reset-password` to **Supabase → Authentication → URL Configuration → Redirect URLs**.
+4. Verify App Link association on a real Android phone via `adb shell pm get-app-links in.paisabachao.app`.

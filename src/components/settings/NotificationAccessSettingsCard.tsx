@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { BellOff, CheckCircle2, ExternalLink, ShieldAlert, ShieldCheck, Smartphone, Trash2 } from 'lucide-react';
+import { BellOff, CheckCircle2, ExternalLink, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import {
@@ -8,6 +9,7 @@ import {
   getAndroidBridgeStatus,
   isAndroidNotificationBridgeAvailable,
   openAndroidNotificationAccessSettings,
+  resolveNativeCaptureScope,
   setAndroidActiveProfileScope,
   setAndroidDisclosureConsented,
   setAndroidListenerEnabled,
@@ -18,9 +20,10 @@ import { SUPPORTED_PAYMENT_SOURCES } from '@/lib/paymentNotificationParser';
 import { clearReviewDataForScope, loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 
 export const NotificationAccessSettingsCard: React.FC = () => {
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const { pushToast } = useData();
   const scopeId = user?.id ?? 'guest';
+  const nativeScope = resolveNativeCaptureScope(user?.id ?? null, isGuest);
 
   const bridgeAvailable = isAndroidNotificationBridgeAvailable();
   const [status, setStatus] = useState<AndroidBridgeStatus | null>(() =>
@@ -30,20 +33,28 @@ export const NotificationAccessSettingsCard: React.FC = () => {
     () => status?.selectedSourceIds ?? [],
   );
   const [disclosureOpen, setDisclosureOpen] = useState(false);
+  const disclosureDialogRef = useRef<HTMLDivElement | null>(null);
+  const disclosureTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const disclosureViewport = useAccessibleDialog({
+    open: disclosureOpen,
+    dialogRef: disclosureDialogRef,
+    returnFocusRef: disclosureTriggerRef,
+    onClose: () => setDisclosureOpen(false),
+  });
   const [pendingCount, setPendingCount] = useState<number>(
     () => loadReviewDrafts(scopeId).length + (status?.pendingCount ?? 0),
   );
 
   const refreshStatus = useCallback(() => {
     if (!bridgeAvailable) return;
-    setAndroidActiveProfileScope(scopeId);
+    setAndroidActiveProfileScope(nativeScope);
     const next = getAndroidBridgeStatus();
     setStatus(next);
     if (next) {
       setSelectedSources(next.selectedSourceIds);
       setPendingCount(loadReviewDrafts(scopeId).length + next.pendingCount);
     }
-  }, [bridgeAvailable, scopeId]);
+  }, [bridgeAvailable, nativeScope, scopeId]);
 
   useEffect(() => {
     refreshStatus();
@@ -54,10 +65,12 @@ export const NotificationAccessSettingsCard: React.FC = () => {
     };
     window.addEventListener('focus', onFocus);
     window.addEventListener('paisabachao-android-resume', onFocus);
+    window.addEventListener('paisabachao-android-pending-updated', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('paisabachao-android-resume', onFocus);
+      window.removeEventListener('paisabachao-android-pending-updated', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [bridgeAvailable, refreshStatus]);
@@ -72,9 +85,13 @@ export const NotificationAccessSettingsCard: React.FC = () => {
   };
 
   const handleAgreeDisclosureAndOpenSettings = () => {
+    if (!nativeScope) {
+      pushToast('Please sign in or enable Guest Mode before turning on payment alert detection.', 'error');
+      return;
+    }
     // Affirmative user consent recorded ONLY on explicit button tap
     setDisclosureOpen(false);
-    setAndroidActiveProfileScope(scopeId);
+    setAndroidActiveProfileScope(nativeScope);
     setAndroidDisclosureConsented(true);
     setAndroidSelectedSources(selectedSources);
     setAndroidListenerEnabled(true);
@@ -107,32 +124,8 @@ export const NotificationAccessSettingsCard: React.FC = () => {
   };
 
   if (!bridgeAvailable) {
-    return (
-      <div className="pb-card p-6 space-y-3">
-        <div className="flex items-start gap-3">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--pb-surface-muted)] text-[var(--pb-text-secondary)]">
-            <Smartphone className="h-5 w-5" />
-          </span>
-          <div className="space-y-1">
-            <h2 className="pb-heading-section">Payment Notification Detection (Android App Only)</h2>
-            <p className="text-sm text-[var(--pb-text-secondary)]">
-              Automatic payment alert detection uses Android&apos;s <code className="text-xs">NotificationListenerService</code> and is <strong>not available in a web browser or PWA</strong>. Your browser cannot access payment notifications, and no fake access is shown here.
-            </p>
-            <p className="text-xs text-[var(--pb-text-secondary)]">
-              To review optional payment suggestions on Android, install the PaisaBachao Android app and opt in from Settings after reading the privacy disclosure.{' '}
-              <Link to="/privacy" className="font-semibold text-[#087F5B] hover:underline">
-                Privacy Policy
-              </Link>
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2 pt-1">
-          <Link to="/app/expenses?tab=review" className="pb-btn-secondary min-h-[44px] text-xs">
-            Open Review Transactions
-          </Link>
-        </div>
-      </div>
-    );
+    // Hide Android-only NotificationListenerService settings on Web / PWA
+    return null;
   }
 
   const isGranted = Boolean(status?.notificationAccessGranted);
@@ -233,6 +226,7 @@ export const NotificationAccessSettingsCard: React.FC = () => {
       <div className="flex flex-wrap gap-2.5 border-t border-[var(--pb-border)] pt-4">
         {!isActive ? (
           <button
+            ref={disclosureTriggerRef}
             type="button"
             onClick={() => setDisclosureOpen(true)}
             className="pb-btn-primary text-xs sm:text-sm"
@@ -276,12 +270,23 @@ export const NotificationAccessSettingsCard: React.FC = () => {
       {/* Prominent In-App Disclosure Dialog (Google Play User Data Policy 10144311) */}
       {disclosureOpen ? (
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="nls-disclosure-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
+          onClick={() => setDisclosureOpen(false)}
         >
-          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-6 shadow-2xl space-y-4">
+          <div
+            ref={disclosureDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="nls-disclosure-title"
+            tabIndex={-1}
+            onClick={(e) => e.stopPropagation()}
+            style={
+              disclosureViewport.maxHeightPx
+                ? { maxHeight: `${disclosureViewport.maxHeightPx}px` }
+                : undefined
+            }
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-6 shadow-2xl space-y-4"
+          >
             <div className="flex items-start gap-3">
               <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#E8F8F0] text-[#087F5B] dark:bg-emerald-950 dark:text-emerald-300">
                 <ShieldCheck className="h-6 w-6" />

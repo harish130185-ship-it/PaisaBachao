@@ -1,0 +1,1284 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Edit3,
+  Loader2,
+  Mic,
+  MicOff,
+  RotateCcw,
+  Send,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useData } from '@/context/DataContext';
+import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
+import {
+  parseVoiceUtterance,
+  type VoiceTransactionDraft,
+} from '@/lib/voiceParser';
+import { runVoiceCommand, type VoiceCommandResult } from '@/lib/voiceCommands';
+import {
+  getNativeVoiceBridge,
+  getSpeechLocaleTag,
+  getVoiceEngineAvailability,
+} from '@/lib/voiceSpeech';
+import { formatMoneyClean, todayIso, DEFAULT_TIMEZONE } from '@/lib/format';
+import { getCategoryLabel, getPaymentMethodLabel } from '@/lib/i18n';
+import type { LanguageCode, PaymentMethod } from '@/types/domain';
+
+export type VoiceUiState = 'ready' | 'listening' | 'processing' | 'review' | 'saved' | 'error';
+
+interface VoiceEntrySheetProps {
+  open: boolean;
+  onClose: () => void;
+  autoStartListening?: boolean;
+  onSaveSpecialDraft?: (draft: VoiceTransactionDraft) => Promise<{ ok: boolean; error?: string; undo?: () => Promise<void> }>;
+}
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  0: SpeechRecognitionAlternativeLike;
+  isFinal: boolean;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  continuous: boolean;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+const COPY: Record<LanguageCode, {
+  title: string;
+  subtitle: string;
+  tapSpeak: string;
+  stopListening: string;
+  listening: string;
+  processing: string;
+  reviewTitle: string;
+  savedTitle: string;
+  errorTitle: string;
+  typeFallback: string;
+  placeholder: string;
+  parseBtn: string;
+  save: string;
+  saveSelected: string;
+  selectAll: string;
+  speakAgain: string;
+  cancel: string;
+  edit: string;
+  doneEdit: string;
+  confirmDelete: string;
+  openExpense: string;
+  confirmRequired: string;
+  totalPreview: string;
+  quickSaveHint: string;
+  manualOnlyHint: string;
+  nativeHint: string;
+  webHint: string;
+  privacyNote: string;
+}> = {
+  en: {
+    title: 'Bolkar Entry Karein',
+    subtitle: 'Bas boliye, hisaab ho jayega',
+    tapSpeak: 'Tap to Speak',
+    stopListening: 'Stop Listening',
+    listening: 'Listening… speak naturally',
+    processing: 'Understanding your entry…',
+    reviewTitle: 'Review & Confirm',
+    savedTitle: 'Saved successfully!',
+    errorTitle: 'Could not complete',
+    typeFallback: 'Or type what you spent / earned',
+    placeholder: 'e.g. Aaj petrol 500, Chai 20 aur samosa 30',
+    parseBtn: 'Check',
+    save: 'Save',
+    saveSelected: 'Save Selected',
+    selectAll: 'Select All',
+    speakAgain: 'Speak Again',
+    cancel: 'Cancel',
+    edit: 'Edit',
+    doneEdit: 'Done',
+    confirmDelete: 'Confirm Delete',
+    openExpense: 'Open in Transactions',
+    confirmRequired: 'Please confirm before saving',
+    totalPreview: 'Total selected',
+    quickSaveHint: 'Quick Save ON (high-confidence single expenses save automatically with Undo)',
+    manualOnlyHint: 'Voice mic is unavailable on this browser — type below in EN / HI / HG / GU.',
+    nativeHint: 'Using Android speech recognition (on-device preferred).',
+    webHint: 'Using browser speech recognition.',
+    privacyNote: 'Mic activates only when tapped. No raw audio is stored.',
+  },
+  hi: {
+    title: 'बोलकर एंट्री करें',
+    subtitle: 'बस बोलिए, हिसाब हो जाएगा',
+    tapSpeak: 'बोलने के लिए दबाएं',
+    stopListening: 'सुनना बंद करें',
+    listening: 'सुन रहे हैं… आराम से बोलिए',
+    processing: 'आपकी एंट्री समझ रहे हैं…',
+    reviewTitle: 'जांचें और सेव करें',
+    savedTitle: 'सेव हो गया!',
+    errorTitle: 'समझ नहीं आया',
+    typeFallback: 'या यहाँ लिखकर एंट्री करें',
+    placeholder: 'जैसे: आज पेट्रोल 500, चाय 20 और समोसा 30',
+    parseBtn: 'जांचें',
+    save: 'सेव करें',
+    saveSelected: 'चुने हुए सेव करें',
+    selectAll: 'सभी चुनें',
+    speakAgain: 'फिर बोलें',
+    cancel: 'रद्द करें',
+    edit: 'बदलें',
+    doneEdit: 'ठीक है',
+    confirmDelete: 'हटाने की पुष्टि करें',
+    openExpense: 'लेनदेन में खोलें',
+    confirmRequired: 'सेव से पहले पुष्टि जरूरी है',
+    totalPreview: 'कुल चुनी राशि',
+    quickSaveHint: 'त्वरित सेव चालू है (पक्की एकल एंट्री तुरंत सेव + Undo)',
+    manualOnlyHint: 'इस ब्राउज़र में माइक उपलब्ध नहीं है — नीचे लिखकर एंट्री करें।',
+    nativeHint: 'Android वॉइस पहचान चालू है (ऑफलाइन प्राथमिकता)।',
+    webHint: 'ब्राउज़र वॉइस पहचान उपयोग हो रही है।',
+    privacyNote: 'माइक सिर्फ दबाने पर चलता है। कोई ऑडियो सेव नहीं होता।',
+  },
+  hg: {
+    title: 'Bolkar Entry Karein',
+    subtitle: 'Bas boliye, hisaab ho jayega',
+    tapSpeak: 'Bolne ke liye tap karein',
+    stopListening: 'Sunna band karein',
+    listening: 'Sun rahe hain… aaram se boliye',
+    processing: 'Entry samajh rahe hain…',
+    reviewTitle: 'Check aur Save karein',
+    savedTitle: 'Save ho gaya!',
+    errorTitle: 'Samajh nahi aaya',
+    typeFallback: 'Ya neeche type karke entry karein',
+    placeholder: 'Jaise: Aaj petrol 500, Chai 20 aur samosa 30',
+    parseBtn: 'Check karein',
+    save: 'Save',
+    saveSelected: 'Selected Save',
+    selectAll: 'Select All',
+    speakAgain: 'Phir Bolein',
+    cancel: 'Cancel',
+    edit: 'Edit',
+    doneEdit: 'Done',
+    confirmDelete: 'Delete Confirm Karein',
+    openExpense: 'Transactions mein kholein',
+    confirmRequired: 'Save se pehle confirm karein',
+    totalPreview: 'Total selected',
+    quickSaveHint: 'Quick Save ON (high-confidence single expense auto-save + Undo)',
+    manualOnlyHint: 'Is browser mein mic available nahi hai — neeche type karein.',
+    nativeHint: 'Android speech recognition active (on-device preferred).',
+    webHint: 'Browser speech recognition use ho raha hai.',
+    privacyNote: 'Mic sirf tap par on hota hai. Raw audio save nahi hota.',
+  },
+  gu: {
+    title: 'બોલીને એન્ટ્રી કરો',
+    subtitle: 'બસ બોલો, હિસાબ થઈ જશે',
+    tapSpeak: 'બોલવા માટે દબાવો',
+    stopListening: 'સાંભળવાનું બંધ કરો',
+    listening: 'સાંભળી રહ્યા છીએ… આરામથી બોલો',
+    processing: 'એન્ટ્રી સમજી રહ્યા છીએ…',
+    reviewTitle: 'તપાસો અને સેવ કરો',
+    savedTitle: 'સેવ થઈ ગયું!',
+    errorTitle: 'સમજાયું નહીં',
+    typeFallback: 'અથવા નીચે લખીને એન્ટ્રી કરો',
+    placeholder: 'જેમ કે: દૂધના સાઠ રૂપિયા, આજે પેટ્રોલ 500',
+    parseBtn: 'તપાસો',
+    save: 'સેવ કરો',
+    saveSelected: 'પસંદ કરેલ સેવ કરો',
+    selectAll: 'બધા પસંદ કરો',
+    speakAgain: 'ફરી બોલો',
+    cancel: 'રદ કરો',
+    edit: 'બદલો',
+    doneEdit: 'થઈ ગયું',
+    confirmDelete: 'કાઢવાની ખાતરી કરો',
+    openExpense: 'વ્યવહારોમાં ખોલો',
+    confirmRequired: 'સેવ પહેલાં ખાતરી જરૂરી છે',
+    totalPreview: 'કુલ પસંદ કરેલ',
+    quickSaveHint: 'ઝડપી સેવ ચાલુ છે (Undo સાથે)',
+    manualOnlyHint: 'આ બ્રાઉઝરમાં માઇક ઉપલબ્ધ નથી — નીચે લખો.',
+    nativeHint: 'Android વૉઇસ ઓળખ સક્રિય છે.',
+    webHint: 'બ્રાઉઝર વૉઇસ ઓળખ વપરાય છે.',
+    privacyNote: 'માઇક ફક્ત દબાવવાથી ચાલુ થાય છે. ઓડિયો સેવ થતો નથી.',
+  },
+};
+
+const QUICK_EXAMPLES = [
+  'Aaj petrol mein 500 rupaye gaye',
+  'Chai 20 aur samosa 30',
+  'Kal sabji 150 ki li thi',
+  'Ramesh ko 2000 udhar diye',
+  'ATM se 3000 nikale',
+  'Aaj kitna kharcha hua?',
+];
+
+export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
+  open,
+  onClose,
+  autoStartListening = false,
+  onSaveSpecialDraft,
+}) => {
+  const {
+    data,
+    addExpense,
+    addIncome,
+    deleteExpense,
+    addUdharEntry,
+    recordUdharRepayment,
+    deleteUdharEntry,
+    addRecurringRule,
+    deleteRecurringRule,
+    pushToast,
+  } = useData();
+  const navigate = useNavigate();
+
+  const lang = data.profile.preferredLanguage;
+  const copy = COPY[lang] ?? COPY.en;
+  const currency = data.profile.currency;
+  const tz = data.profile.timezone || DEFAULT_TIMEZONE;
+
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  const [uiState, setUiState] = useState<VoiceUiState>('ready');
+  const [transcript, setTranscript] = useState('');
+  const [interimText, setInterimText] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [drafts, setDrafts] = useState<VoiceTransactionDraft[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [commandResult, setCommandResult] = useState<Extract<VoiceCommandResult, { matched: true }> | null>(null);
+  const [savedSummary, setSavedSummary] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const engineKind = useMemo(() => getVoiceEngineAvailability(), [open]);
+
+  const stopAnyRecognition = useCallback(() => {
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore stop errors
+    }
+    recognitionRef.current = null;
+    try {
+      getNativeVoiceBridge()?.stopVoiceRecognition?.();
+    } catch {
+      // ignore native stop errors
+    }
+  }, []);
+
+  const handleClose = useCallback(() => {
+    stopAnyRecognition();
+    onClose();
+  }, [onClose, stopAnyRecognition]);
+
+  const { maxHeightPx } = useAccessibleDialog({
+    open,
+    dialogRef,
+    initialFocusRef: inputRef,
+    onClose: handleClose,
+  });
+
+  const categoryOptions = useMemo(() => {
+    const names = data.categories.map((c) => c.name);
+    for (const fallback of ['Food', 'Grocery', 'Fuel', 'Electricity', 'Medicine', 'Travel', 'Mobile', 'Education', 'Rent', 'Shopping', 'Entertainment', 'Salary', 'Udhar', 'Transfer', 'Other']) {
+      if (!names.includes(fallback)) names.push(fallback);
+    }
+    return names;
+  }, [data.categories]);
+
+  const saveDraftList = useCallback(
+    async (items: VoiceTransactionDraft[]) => {
+      if (items.length === 0 || saving) return;
+      setSaving(true);
+      setErrorMsg('');
+      const savedExpenseIds: string[] = [];
+      const savedIncomeIds: string[] = [];
+      const specialUndos: Array<() => Promise<void>> = [];
+      let failedMsg = '';
+
+      for (const draft of items) {
+        if (
+          draft.kind === 'loan_given' ||
+          draft.kind === 'loan_received' ||
+          draft.kind === 'loan_repayment' ||
+          draft.kind === 'recurring'
+        ) {
+          if (onSaveSpecialDraft) {
+            const special = await onSaveSpecialDraft(draft);
+            if (!special.ok) {
+              failedMsg = special.error || 'Could not save entry.';
+              break;
+            }
+            if (special.undo) specialUndos.push(special.undo);
+            continue;
+          }
+          if (draft.kind === 'loan_given' || draft.kind === 'loan_received') {
+            const res = addUdharEntry({
+              personName: draft.personName || draft.description,
+              direction: draft.kind === 'loan_given' ? 'given' : 'received',
+              principalAmount: draft.amount,
+              entryDate: draft.date,
+              accountId: draft.accountId ?? null,
+              paymentMethod: draft.paymentMethod,
+              notes: draft.notes || 'Voice entry',
+            });
+            if (!res.ok) {
+              failedMsg = res.error || 'Could not save Udhar entry.';
+              break;
+            }
+            if (res.createdId) {
+              const cid = res.createdId;
+              specialUndos.push(async () => {
+                deleteUdharEntry(cid);
+              });
+            }
+            continue;
+          }
+          if (draft.kind === 'loan_repayment') {
+            if (draft.matchedUdharId) {
+              const res = recordUdharRepayment(
+                draft.matchedUdharId,
+                draft.amount,
+                draft.notes || 'Voice repayment',
+                draft.date,
+              );
+              if (!res.ok) {
+                failedMsg = res.error || 'Could not record repayment.';
+                break;
+              }
+              continue;
+            }
+            // No matching open Udhar found — save as ledger repayment entry without distorting expense totals
+            const res = await addExpense({
+              date: draft.date,
+              category: 'Udhar',
+              description: draft.description,
+              amount: draft.amount,
+              paymentMethod: draft.paymentMethod,
+              memberLabel: data.profile.name || 'Self',
+              visibility: 'private',
+              isRecurring: false,
+              transactionType: 'loan_repayment',
+              personName: draft.personName,
+              entrySource: 'voice',
+              notes: draft.notes,
+            });
+            if (!res.ok) {
+              failedMsg = res.error || 'Could not save repayment.';
+              break;
+            }
+            if (res.createdId) savedExpenseIds.push(res.createdId);
+            continue;
+          }
+          if (draft.kind === 'recurring') {
+            const res = addRecurringRule({
+              description: draft.description,
+              amount: draft.amount,
+              category: draft.category || 'Other',
+              transactionType: 'expense',
+              paymentMethod: draft.paymentMethod,
+              accountId: draft.accountId ?? null,
+              frequency: draft.recurrenceFrequency ?? 'monthly',
+              dayOfMonth: draft.recurrenceDayOfMonth ?? null,
+              nextDueDate: draft.date,
+              active: true,
+              notes: 'Added via Voice Entry',
+            });
+            if (!res.ok) {
+              failedMsg = res.error || 'Could not save recurring rule.';
+              break;
+            }
+            if (res.createdId) {
+              const cid = res.createdId;
+              specialUndos.push(async () => {
+                deleteRecurringRule(cid);
+              });
+            }
+            continue;
+          }
+        }
+
+        if (draft.kind === 'income') {
+          const res = await addIncome({
+            source: draft.description || 'Salary',
+            amount: draft.amount,
+            frequency: 'one-time',
+            receivedDate: draft.date,
+            notes: `Voice entry${draft.notes ? `: ${draft.notes}` : ''}`,
+          });
+          if (!res.ok) {
+            failedMsg = res.error || 'Could not save income.';
+            break;
+          }
+          if (res.createdId) savedIncomeIds.push(res.createdId);
+          continue;
+        }
+
+        const txType = draft.kind === 'transfer' ? 'transfer' : 'expense';
+
+        const res = await addExpense({
+          date: draft.date,
+          category: draft.category || 'Other',
+          description: draft.description || draft.category,
+          amount: draft.amount,
+          paymentMethod: draft.paymentMethod,
+          memberLabel: data.profile.name || 'Self',
+          visibility: 'private',
+          isRecurring: false,
+          recurrenceInterval: null,
+          notes: [
+            draft.notes,
+            draft.personName ? `Person: ${draft.personName}` : '',
+            draft.accountHint && draft.toAccountHint
+              ? `${draft.accountHint} → ${draft.toAccountHint}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' • '),
+          transactionType: txType,
+          accountId: draft.accountId ?? null,
+          toAccountId: draft.toAccountId ?? null,
+          merchant: draft.merchant ?? undefined,
+          personName: draft.personName ?? undefined,
+          entrySource: 'voice',
+          confidenceScore: draft.confidence,
+          udharEntryId: draft.matchedUdharId ?? null,
+          time: draft.time ?? undefined,
+        });
+        if (!res.ok) {
+          failedMsg = res.error || 'Could not save entry.';
+          break;
+        }
+        if (res.createdId) savedExpenseIds.push(res.createdId);
+      }
+
+      setSaving(false);
+
+      if (failedMsg) {
+        setErrorMsg(failedMsg);
+        setUiState('error');
+        return;
+      }
+
+      const totalSaved = items.reduce((s, d) => s + Math.round(d.amount * 100), 0) / 100;
+      const summary = `${items.length} ${items.length === 1 ? 'entry' : 'entries'} (${formatMoneyClean(totalSaved, currency)})`;
+      setSavedSummary(summary);
+      setUiState('saved');
+      setDrafts([]);
+      setSelectedIds(new Set());
+
+      const canUndo = savedExpenseIds.length > 0 || specialUndos.length > 0;
+      pushToast(
+        `${copy.savedTitle} ${summary}`,
+        'success',
+        canUndo
+          ? {
+              label: 'Undo',
+              onClick: () => {
+                void (async () => {
+                  for (const id of savedExpenseIds) {
+                    await deleteExpense(id);
+                  }
+                  for (const undoFn of specialUndos) {
+                    await undoFn();
+                  }
+                })();
+              },
+            }
+          : undefined,
+      );
+    },
+    [
+      addExpense,
+      addIncome,
+      addRecurringRule,
+      addUdharEntry,
+      copy.savedTitle,
+      currency,
+      data.profile.name,
+      deleteExpense,
+      deleteRecurringRule,
+      deleteUdharEntry,
+      onSaveSpecialDraft,
+      pushToast,
+      recordUdharRepayment,
+      saving,
+    ],
+  );
+
+  const processTranscript = useCallback(
+    async (rawText: string) => {
+      const cleaned = rawText.trim();
+      if (!cleaned) {
+        setErrorMsg('Please speak or type an entry first.');
+        setUiState('error');
+        return;
+      }
+
+      setUiState('processing');
+      setErrorMsg('');
+      setCommandResult(null);
+
+      // 1. Check natural language questions & commands first
+      const cmd = runVoiceCommand(cleaned, data, todayIso(tz));
+      if (cmd.matched) {
+        setCommandResult(cmd);
+        setDrafts([]);
+        setUiState('review');
+        return;
+      }
+
+      // 2. Parse transaction(s) or active draft correction
+      const parsed = parseVoiceUtterance({
+        transcript: cleaned,
+        referenceToday: todayIso(tz),
+        accounts: data.accounts,
+        udharEntries: data.udharEntries,
+        merchantCategoryRules: data.merchantCategoryRules,
+      });
+
+      if (parsed.status === 'empty') {
+        setErrorMsg('Could not detect any text. Please try again.');
+        setUiState('error');
+        return;
+      }
+
+      if (parsed.status === 'correction') {
+        if (drafts.length > 0) {
+          setDrafts((prev) =>
+            prev.map((d, idx) =>
+              (parsed.oldAmount !== null && Math.abs(d.amount - parsed.oldAmount) < 0.01) ||
+              (parsed.oldAmount === null && idx === 0)
+                ? { ...d, amount: parsed.newAmount }
+                : d,
+            ),
+          );
+          setUiState('review');
+          pushToast(`Updated amount to ${formatMoneyClean(parsed.newAmount, currency)}`, 'info');
+          return;
+        }
+        setErrorMsg(
+          `Detected amount correction (${formatMoneyClean(parsed.newAmount, currency)}), but there is no active draft. Please say the full entry first.`,
+        );
+        setUiState('error');
+        return;
+      }
+
+      if (parsed.status === 'needs_clarification') {
+        setErrorMsg(parsed.prompt);
+        setUiState('error');
+        return;
+      }
+
+      // Optional Quick Save mode (only single, high-confidence, non-confirmation expense)
+      if (
+        data.profile.quickVoiceSave &&
+        parsed.drafts.length === 1 &&
+        parsed.drafts[0]!.kind === 'expense' &&
+        parsed.drafts[0]!.confidence >= 0.9 &&
+        !parsed.drafts[0]!.requiresConfirmation
+      ) {
+        await saveDraftList(parsed.drafts);
+        return;
+      }
+
+      setDrafts(parsed.drafts);
+      setSelectedIds(new Set(parsed.drafts.map((d) => d.id)));
+      setEditingId(null);
+      setUiState('review');
+    },
+    [currency, data, drafts.length, pushToast, saveDraftList, tz],
+  );
+
+  // Listen for native Android SpeechRecognizer result event
+  useEffect(() => {
+    if (!open) return;
+    const onNativeResult = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ ok?: boolean; transcript?: string; error?: string }>).detail;
+      if (!detail) return;
+      if (detail.ok && detail.transcript) {
+        setTranscript(detail.transcript);
+        setInterimText('');
+        void processTranscript(detail.transcript);
+      } else {
+        setInterimText('');
+        setErrorMsg(detail.error || 'Could not capture speech. Try typing below.');
+        setUiState('error');
+      }
+    };
+    window.addEventListener('paisabachao-android-voice-result', onNativeResult);
+    return () => {
+      window.removeEventListener('paisabachao-android-voice-result', onNativeResult);
+    };
+  }, [open, processTranscript]);
+
+  const startListening = useCallback(() => {
+    setErrorMsg('');
+    setInterimText('');
+    setCommandResult(null);
+
+    const locale = getSpeechLocaleTag(lang);
+    const nativeBridge = getNativeVoiceBridge();
+    if (
+      nativeBridge &&
+      (typeof nativeBridge.isNativeVoiceAvailable !== 'function' ||
+        nativeBridge.isNativeVoiceAvailable())
+    ) {
+      setUiState('listening');
+      try {
+        const started = nativeBridge.startVoiceRecognition?.(locale);
+        if (!started) {
+          setErrorMsg('Android speech recognition could not start. Type below instead.');
+          setUiState('error');
+        }
+      } catch {
+        setErrorMsg('Could not access native microphone. Please check permission.');
+        setUiState('error');
+      }
+      return;
+    }
+
+    const w = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Ctor) {
+      setErrorMsg(copy.manualOnlyHint);
+      setUiState('error');
+      return;
+    }
+
+    stopAnyRecognition();
+    try {
+      const rec = new Ctor();
+      rec.lang = locale;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.continuous = false;
+      let latestFinal = '';
+
+      rec.onresult = (ev) => {
+        let interim = '';
+        let finalTxt = '';
+        for (let i = 0; i < ev.results.length; i += 1) {
+          const item = ev.results[i];
+          if (!item) continue;
+          const piece = item[0]?.transcript || '';
+          if (item.isFinal) finalTxt += `${piece} `;
+          else interim += piece;
+        }
+        if (finalTxt.trim()) {
+          latestFinal = finalTxt.trim();
+          setTranscript(latestFinal);
+        }
+        setInterimText(interim.trim());
+      };
+
+      rec.onerror = (ev) => {
+        setInterimText('');
+        recognitionRef.current = null;
+        if (ev.error === 'not-allowed' || ev.error === 'permission-denied') {
+          setErrorMsg('Microphone permission denied. Allow mic access or type below.');
+        } else if (ev.error === 'no-speech') {
+          setErrorMsg('No speech detected. Please tap and speak clearly.');
+        } else {
+          setErrorMsg(`Voice input error (${ev.error}). You can type below instead.`);
+        }
+        setUiState('error');
+      };
+
+      rec.onend = () => {
+        recognitionRef.current = null;
+        setInterimText('');
+        if (latestFinal.trim()) {
+          void processTranscript(latestFinal.trim());
+        } else {
+          setUiState((prev) => (prev === 'listening' ? 'ready' : prev));
+        }
+      };
+
+      recognitionRef.current = rec;
+      setUiState('listening');
+      rec.start();
+    } catch {
+      setErrorMsg('Could not start browser speech recognition. Type below instead.');
+      setUiState('error');
+    }
+  }, [copy.manualOnlyHint, lang, processTranscript, stopAnyRecognition]);
+
+  const startListeningRef = useRef(startListening);
+  startListeningRef.current = startListening;
+
+  // Reset ONLY when sheet opens (never wipe active drafts on state/callback updates!)
+  useEffect(() => {
+    if (!open) return;
+    setTranscript('');
+    setInterimText('');
+    setErrorMsg('');
+    setDrafts([]);
+    setSelectedIds(new Set());
+    setEditingId(null);
+    setCommandResult(null);
+    setSavedSummary('');
+    setUiState('ready');
+    if (autoStartListening && getVoiceEngineAvailability() !== 'manual_only') {
+      const id = window.setTimeout(() => startListeningRef.current(), 180);
+      return () => window.clearTimeout(id);
+    }
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  if (!open) return null;
+
+  const selectedDrafts = drafts.filter((d) => selectedIds.has(d.id));
+  const selectedTotal =
+    selectedDrafts.reduce((s, d) => s + Math.round(d.amount * 100), 0) / 100;
+  const allSelected = drafts.length > 0 && selectedDrafts.length === drafts.length;
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (allSelected) setSelectedIds(new Set());
+    else setSelectedIds(new Set(drafts.map((d) => d.id)));
+  };
+
+  const patchDraft = (id: string, patch: Partial<VoiceTransactionDraft>) => {
+    setDrafts((prev) => prev.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+  };
+
+  const handleConfirmDeleteCommand = async () => {
+    if (!commandResult?.targetExpense) return;
+    const res = await deleteExpense(commandResult.targetExpense.id);
+    if (res.ok) {
+      pushToast(`Deleted "${commandResult.targetExpense.description}"`, 'info');
+      setCommandResult(null);
+      setSavedSummary(`Deleted ${commandResult.targetExpense.description}`);
+      setUiState('saved');
+    } else {
+      setErrorMsg(res.error || 'Could not delete entry.');
+      setUiState('error');
+    }
+  };
+
+  return (
+    <div
+      className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/65 p-0 sm:items-center sm:p-4"
+      onClick={handleClose}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pb-voice-sheet-title"
+        tabIndex={-1}
+        style={maxHeightPx ? { maxHeight: `${maxHeightPx}px` } : undefined}
+        className="flex w-full max-w-xl flex-col overflow-hidden rounded-t-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text)] shadow-2xl sm:rounded-3xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--pb-border)] px-5 py-3.5">
+          <div className="min-w-0">
+            <h2 id="pb-voice-sheet-title" className="text-lg font-extrabold leading-tight">
+              {copy.title}
+            </h2>
+            <p className="text-xs font-medium text-[var(--pb-text-secondary)]">
+              {copy.subtitle}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleClose}
+            aria-label="Close voice entry"
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[var(--pb-border)] hover:bg-[var(--pb-surface-muted)]"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Scrollable body */}
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-4">
+          {/* Mic hero control + state indicator */}
+          <div className="flex flex-col items-center justify-center gap-3 rounded-2xl bg-[var(--pb-surface-muted)] px-4 py-5 text-center">
+            <button
+              type="button"
+              onClick={uiState === 'listening' ? stopAnyRecognition : startListening}
+              aria-label={uiState === 'listening' ? copy.stopListening : copy.tapSpeak}
+              className={`relative flex h-20 w-20 items-center justify-center rounded-full text-white shadow-lg transition-transform active:scale-95 ${
+                uiState === 'listening'
+                  ? 'bg-rose-600 ring-8 ring-rose-500/20'
+                  : 'bg-[var(--pb-mic-accent,#E65100)] hover:opacity-95 ring-4 ring-orange-500/15'
+              }`}
+            >
+              {uiState === 'listening' ? (
+                <MicOff className="h-8 w-8" />
+              ) : uiState === 'processing' ? (
+                <Loader2 className="h-8 w-8 animate-spin" />
+              ) : (
+                <Mic className="h-8 w-8" />
+              )}
+            </button>
+
+            {/* Subtle animated waveform ONLY while listening */}
+            {uiState === 'listening' ? (
+              <div className="flex h-6 items-end justify-center gap-1" aria-hidden="true">
+                {[0, 1, 2, 3, 4].map((bar) => (
+                  <span
+                    key={bar}
+                    className="w-1.5 rounded-full bg-rose-600 animate-pulse"
+                    style={{
+                      height: `${10 + ((bar * 7) % 14)}px`,
+                      animationDelay: `${bar * 120}ms`,
+                      animationDuration: '700ms',
+                    }}
+                  />
+                ))}
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-bold uppercase tracking-wider">
+              <span
+                className={`rounded-full px-3 py-1 ${
+                  uiState === 'listening'
+                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200'
+                    : uiState === 'saved'
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200'
+                      : uiState === 'error'
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200'
+                        : 'bg-[var(--pb-surface)] text-[var(--pb-text-secondary)] border border-[var(--pb-border)]'
+                }`}
+              >
+                {uiState === 'ready'
+                  ? 'Ready'
+                  : uiState === 'listening'
+                    ? 'Listening'
+                    : uiState === 'processing'
+                      ? 'Processing'
+                      : uiState === 'review'
+                        ? 'Review'
+                        : uiState === 'saved'
+                          ? 'Saved'
+                          : 'Error'}
+              </span>
+            </div>
+
+            <p className="text-sm font-semibold">
+              {uiState === 'listening'
+                ? interimText || copy.listening
+                : uiState === 'processing'
+                  ? copy.processing
+                  : uiState === 'saved'
+                    ? `${copy.savedTitle} ${savedSummary}`
+                    : uiState === 'error'
+                      ? errorMsg || copy.errorTitle
+                      : copy.tapSpeak}
+            </p>
+
+            <p className="text-[11px] text-[var(--pb-text-secondary)]">
+              {engineKind === 'native_android'
+                ? copy.nativeHint
+                : engineKind === 'web_speech'
+                  ? copy.webHint
+                  : copy.manualOnlyHint}
+              {' '}
+              {copy.privacyNote}
+            </p>
+            {data.profile.quickVoiceSave ? (
+              <p className="text-[11px] font-semibold text-[#087F5B] dark:text-emerald-300">
+                <Sparkles className="mr-1 inline h-3 w-3" />
+                {copy.quickSaveHint}
+              </p>
+            ) : null}
+          </div>
+
+          {/* Text / manual fallback input (also editable after speech) */}
+          <div className="space-y-2">
+            <label
+              htmlFor="pb-voice-text-input"
+              className="block text-xs font-bold text-[var(--pb-text-secondary)]"
+            >
+              {copy.typeFallback}
+            </label>
+            <div className="flex gap-2">
+              <textarea
+                id="pb-voice-text-input"
+                ref={inputRef}
+                rows={2}
+                value={transcript}
+                onChange={(e) => setTranscript(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void processTranscript(transcript);
+                  }
+                }}
+                placeholder={copy.placeholder}
+                className="pb-input min-h-[56px] flex-1 resize-none text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => void processTranscript(transcript)}
+                disabled={uiState === 'processing' || !transcript.trim()}
+                className="pb-btn-primary min-h-[56px] shrink-0 px-4 text-sm"
+              >
+                <Send className="h-4 w-4" />
+                <span>{copy.parseBtn}</span>
+              </button>
+            </div>
+            {uiState === 'ready' || uiState === 'error' ? (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {QUICK_EXAMPLES.map((ex) => (
+                  <button
+                    key={ex}
+                    type="button"
+                    onClick={() => {
+                      setTranscript(ex);
+                      void processTranscript(ex);
+                    }}
+                    className="rounded-full border border-[var(--pb-border)] bg-[var(--pb-surface)] px-3 py-1.5 text-xs font-medium hover:border-[#087F5B] hover:text-[#087F5B]"
+                  >
+                    {ex}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          {/* Voice Query / Command result */}
+          {commandResult ? (
+            <div className="rounded-2xl border border-[#087F5B]/30 bg-emerald-50/70 p-4 dark:border-emerald-800 dark:bg-emerald-950/40 space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#087F5B] dark:text-emerald-300" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-bold">{commandResult.answer}</p>
+                  <p className="mt-1 text-xs text-[var(--pb-text-secondary)]">
+                    {commandResult.sourceNote}
+                  </p>
+                </div>
+              </div>
+              {commandResult.action === 'delete' && commandResult.targetExpense ? (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmDeleteCommand()}
+                    className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-rose-600 px-4 text-sm font-bold text-white hover:bg-rose-700"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    {copy.confirmDelete}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCommandResult(null);
+                      setUiState('ready');
+                    }}
+                    className="pb-btn-secondary min-h-[48px] px-4 text-sm"
+                  >
+                    {copy.cancel}
+                  </button>
+                </div>
+              ) : commandResult.action === 'edit' || commandResult.action === 'show' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleClose();
+                    navigate('/app/expenses');
+                  }}
+                  className="pb-btn-secondary min-h-[48px] px-4 text-sm"
+                >
+                  {copy.openExpense}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* Review editable transaction draft cards */}
+          {drafts.length > 0 ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-extrabold">{copy.reviewTitle}</h3>
+                {drafts.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={toggleSelectAll}
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[var(--pb-border)] px-3 text-xs font-bold"
+                  >
+                    <span
+                      className={`flex h-4 w-4 items-center justify-center rounded border ${
+                        allSelected
+                          ? 'border-[#087F5B] bg-[#087F5B] text-white'
+                          : 'border-[var(--pb-text-secondary)]'
+                      }`}
+                    >
+                      {allSelected ? <Check className="h-3 w-3" /> : null}
+                    </span>
+                    {copy.selectAll} ({selectedDrafts.length}/{drafts.length})
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="space-y-2.5">
+                {drafts.map((d) => {
+                  const isSelected = selectedIds.has(d.id);
+                  const isEditing = editingId === d.id;
+                  const kindBadge =
+                    d.kind === 'income'
+                      ? 'Income'
+                      : d.kind === 'transfer'
+                        ? 'Transfer (Not Expense)'
+                        : d.kind === 'loan_given'
+                          ? 'Udhar Given'
+                          : d.kind === 'loan_received'
+                            ? 'Udhar Received'
+                            : d.kind === 'loan_repayment'
+                              ? 'Udhar Repayment'
+                              : d.kind === 'recurring'
+                                ? `Recurring (Monthly day ${d.recurrenceDayOfMonth ?? 1})`
+                                : 'Expense';
+                  return (
+                    <div
+                      key={d.id}
+                      className={`rounded-2xl border p-3.5 transition-colors ${
+                        isSelected
+                          ? 'border-[#087F5B] bg-emerald-50/40 dark:bg-emerald-950/25'
+                          : 'border-[var(--pb-border)] bg-[var(--pb-surface)] opacity-70'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5">
+                        {drafts.length > 1 ? (
+                          <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl hover:bg-[var(--pb-surface-muted)]">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelect(d.id)}
+                              className="h-5 w-5 accent-[#087F5B]"
+                              aria-label={`Select ${d.description}`}
+                            />
+                          </label>
+                        ) : null}
+
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-extrabold">
+                                {d.description}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--pb-text-secondary)]">
+                                <span className="rounded-md bg-[var(--pb-surface-muted)] px-1.5 py-0.5 font-semibold">
+                                  {kindBadge}
+                                </span>
+                                <span>{d.date}</span>
+                                <span>•</span>
+                                <span>{getCategoryLabel(d.category, lang)}</span>
+                                <span>•</span>
+                                <span>{getPaymentMethodLabel(d.paymentMethod, lang)}</span>
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right text-base font-extrabold tabular-nums">
+                              {formatMoneyClean(d.amount, currency)}
+                            </div>
+                          </div>
+
+                          {d.requiresConfirmation || d.ambiguityReason ? (
+                            <div className="flex items-start gap-1.5 rounded-xl bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                              <span>{d.ambiguityReason || copy.confirmRequired}</span>
+                            </div>
+                          ) : null}
+
+                          {isEditing ? (
+                            <div className="grid gap-2 pt-2 sm:grid-cols-2">
+                              <label className="text-xs font-semibold">
+                                Description
+                                <input
+                                  type="text"
+                                  value={d.description}
+                                  onChange={(e) => patchDraft(d.id, { description: e.target.value })}
+                                  className="pb-input mt-1 min-h-[44px] w-full text-sm"
+                                />
+                              </label>
+                              <label className="text-xs font-semibold">
+                                Amount
+                                <input
+                                  type="number"
+                                  min="0.01"
+                                  step="0.01"
+                                  value={d.amount}
+                                  onChange={(e) => {
+                                    const val = Number(e.target.value);
+                                    if (Number.isFinite(val) && val >= 0) {
+                                      patchDraft(d.id, { amount: val });
+                                    }
+                                  }}
+                                  className="pb-input mt-1 min-h-[44px] w-full text-sm"
+                                />
+                              </label>
+                              <label className="text-xs font-semibold">
+                                Category
+                                <select
+                                  value={d.category}
+                                  onChange={(e) => patchDraft(d.id, { category: e.target.value })}
+                                  className="pb-input mt-1 min-h-[44px] w-full text-sm"
+                                >
+                                  {categoryOptions.map((c) => (
+                                    <option key={c} value={c}>
+                                      {getCategoryLabel(c, lang)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="text-xs font-semibold">
+                                Date
+                                <input
+                                  type="date"
+                                  value={d.date}
+                                  onChange={(e) =>
+                                    patchDraft(d.id, {
+                                      date: e.target.value,
+                                      ambiguityReason: undefined,
+                                    })
+                                  }
+                                  className="pb-input mt-1 min-h-[44px] w-full text-sm"
+                                />
+                              </label>
+                              <label className="text-xs font-semibold sm:col-span-2">
+                                Payment Method
+                                <select
+                                  value={d.paymentMethod}
+                                  onChange={(e) =>
+                                    patchDraft(d.id, {
+                                      paymentMethod: e.target.value as PaymentMethod,
+                                    })
+                                  }
+                                  className="pb-input mt-1 min-h-[44px] w-full text-sm"
+                                >
+                                  {(['cash', 'upi', 'card', 'netbanking', 'wallet', 'other'] as PaymentMethod[]).map((pm) => (
+                                    <option key={pm} value={pm}>
+                                      {getPaymentMethodLabel(pm, lang)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            </div>
+                          ) : null}
+
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(isEditing ? null : d.id)}
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--pb-border)] px-3 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                              {isEditing ? copy.doneEdit : copy.edit}
+                            </button>
+                            {drafts.length > 1 ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDrafts((prev) => prev.filter((x) => x.id !== d.id));
+                                  setSelectedIds((prev) => {
+                                    const next = new Set(prev);
+                                    next.delete(d.id);
+                                    return next;
+                                  });
+                                }}
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--pb-border)] px-3 text-xs font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Remove
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {drafts.length > 1 ? (
+                <div className="flex items-center justify-between rounded-xl bg-[var(--pb-surface-muted)] px-3.5 py-2.5 text-sm font-bold">
+                  <span>{copy.totalPreview}</span>
+                  <span className="tabular-nums text-[#087F5B] dark:text-emerald-300">
+                    {formatMoneyClean(selectedTotal, currency)}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        {/* Sticky footer actions */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--pb-border)] px-5 py-3 pb-safe-bottom">
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTranscript('');
+                setDrafts([]);
+                setCommandResult(null);
+                setErrorMsg('');
+                setSavedSummary('');
+                if (engineKind !== 'manual_only') startListening();
+                else setUiState('ready');
+              }}
+              className="pb-btn-secondary min-h-[48px] px-3.5 text-sm"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>{copy.speakAgain}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleClose}
+              className="pb-btn-secondary min-h-[48px] px-3.5 text-sm"
+            >
+              {copy.cancel}
+            </button>
+          </div>
+          {drafts.length > 0 ? (
+            <button
+              type="button"
+              disabled={selectedDrafts.length === 0 || saving}
+              onClick={() => void saveDraftList(selectedDrafts)}
+              className="pb-btn-primary min-h-[48px] px-5 text-sm"
+            >
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+              <span>
+                {drafts.length > 1
+                  ? `${copy.saveSelected} (${selectedDrafts.length})`
+                  : copy.save}
+              </span>
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+};

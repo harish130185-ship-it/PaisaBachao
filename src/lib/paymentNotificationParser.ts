@@ -83,6 +83,15 @@ export const SUPPORTED_PAYMENT_SOURCES: SupportedPaymentSource[] = [
     ],
     defaultMethod: 'netbanking',
   },
+  {
+    id: 'bob',
+    label: 'Bank of Baroda',
+    packageNames: [
+      'com.bankofbaroda.mconnect',
+      'com.bob.bobworld',
+    ],
+    defaultMethod: 'netbanking',
+  },
 ];
 
 export interface ReviewTransactionDraft {
@@ -94,16 +103,29 @@ export interface ReviewTransactionDraft {
   mergedSources: string[];
   paymentMethod: PaymentMethod;
   category: string;
-  occurredAt: string; // ISO string
-  date: string; // YYYY-MM-DD (Asia/Kolkata)
+  occurredAt: string; // ISO string (alert receive/paste time — NOT used as display transaction date)
+  date: string; // YYYY-MM-DD (Asia/Kolkata), or '' when missing/unclear
+  dateNeedsConfirmation?: boolean;
+  dateSource?: 'alert_text' | 'notification_time' | 'inferred_year' | 'user_confirmed' | 'missing';
   refHash: string | null; // SHA-256 prefix digest of verified UTR/Ref ONLY
   mergedRefHashes: string[];
   possibleDuplicate: boolean;
   duplicateGroupId: string | null;
   duplicateReason: 'pending_match' | 'existing_expense' | null;
+  duplicateResolution?: 'separate' | null;
   approvalClientMutationId: string;
   notes?: string;
   status: 'pending';
+}
+
+export interface DuplicateComparisonItem {
+  kind: 'pending_alert' | 'existing_expense';
+  id: string;
+  amount: number;
+  date: string;
+  merchant: string;
+  sourceLabel: string;
+  paymentMethod?: PaymentMethod;
 }
 
 export interface NotificationAlertInput {
@@ -421,8 +443,23 @@ export function parsePaymentNotificationAlert(
     typeof input.timestampMs === 'number' && Number.isFinite(input.timestampMs)
       ? input.timestampMs
       : Date.now();
+  const tz = input.timeZone ?? DEFAULT_TIMEZONE;
   const occurredAt = new Date(timestampMs).toISOString();
-  const date = formatDateInTz(timestampMs, input.timeZone ?? DEFAULT_TIMEZONE);
+  const notifDate = formatDateInTz(timestampMs, tz);
+  const extractedDate = extractAlertDateResult(combined, timestampMs, tz);
+  let date = notifDate;
+  let dateNeedsConfirmation = false;
+  let dateSource: ReviewTransactionDraft['dateSource'] = 'notification_time';
+  if (extractedDate.source === 'alert_text' && extractedDate.date) {
+    date = extractedDate.date;
+    dateSource = 'alert_text';
+  } else if (extractedDate.source === 'inferred_year' && extractedDate.date) {
+    date = extractedDate.date;
+    if (extractedDate.date !== notifDate) {
+      dateNeedsConfirmation = true;
+      dateSource = 'inferred_year';
+    }
+  }
   const paymentMethod = extractPaymentMethodFromText(combined, source.defaultMethod);
   const category = suggestCategoryForMerchant(merchant, input.availableCategories);
 
@@ -442,6 +479,8 @@ export function parsePaymentNotificationAlert(
     category,
     occurredAt,
     date,
+    dateNeedsConfirmation,
+    dateSource,
     refHash,
     mergedRefHashes: refHash ? [refHash] : [],
     possibleDuplicate: false,
@@ -509,18 +548,47 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
   );
 }
 
+export function isValidIsoCalendarDate(iso?: string | null): boolean {
+  if (!iso || typeof iso !== 'string') return false;
+  const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return false;
+  return isValidCalendarDate(Number(match[1]), Number(match[2]), Number(match[3]));
+}
+
+export interface ExtractedAlertDateResult {
+  date: string | null;
+  needsConfirmation: boolean;
+  source: 'alert_text' | 'inferred_year' | 'missing';
+}
+
+function getDatePartsInTz(ms: number, timeZone = DEFAULT_TIMEZONE): { year: number; month: number; day: number } {
+  const iso = formatDateInTz(ms, timeZone);
+  const [y, m, d] = iso.split('-').map(Number);
+  return { year: y, month: m, day: d };
+}
+
 /**
- * Extracts common Indian bank SMS dates (e.g. 2026-12-16, 16-Dec-2026, 16 Dec 26, 16/12/2026).
- * Returns null if no unambiguous valid date is found.
+ * Extracts common Indian bank SMS/alert transaction dates using Asia/Kolkata timezone.
+ * - Full dates (2026-12-12, 12-Dec-2026, 12 Dec 26, Dec 12 2026, 12/12/2026) -> confirmed.
+ * - Yearless dates (12 Dec, 12-Dec) -> inferred nearest non-future year, flagged needsConfirmation.
+ * - Missing or invalid dates (32-13-2026, 31-Feb-2026) -> date: null, needsConfirmation: true.
  */
-export function extractAlertDateIso(text: string): string | null {
+export function extractAlertDateResult(
+  text: string,
+  referenceTimestampMs?: number,
+  timeZone = DEFAULT_TIMEZONE,
+): ExtractedAlertDateResult {
   const isoMatch = text.match(/\b(20\d{2})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b/);
   if (isoMatch) {
     const y = Number(isoMatch[1]);
     const m = Number(isoMatch[2]);
     const d = Number(isoMatch[3]);
     if (isValidCalendarDate(y, m, d)) {
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      return {
+        date: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        needsConfirmation: false,
+        source: 'alert_text',
+      };
     }
   }
 
@@ -532,7 +600,27 @@ export function extractAlertDateIso(text: string): string | null {
     const m = SMS_MONTH_MAP[alphaMatch[2].toLowerCase()];
     const y = normalizeTwoDigitYear(Number(alphaMatch[3]));
     if (m && isValidCalendarDate(y, m, d)) {
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      return {
+        date: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        needsConfirmation: false,
+        source: 'alert_text',
+      };
+    }
+  }
+
+  const monthFirstMatch = text.match(
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(0?[1-9]|[12]\d|3[01]),?\s+(\d{4})\b/i,
+  );
+  if (monthFirstMatch) {
+    const m = SMS_MONTH_MAP[monthFirstMatch[1].toLowerCase()];
+    const d = Number(monthFirstMatch[2]);
+    const y = Number(monthFirstMatch[3]);
+    if (m && isValidCalendarDate(y, m, d)) {
+      return {
+        date: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        needsConfirmation: false,
+        source: 'alert_text',
+      };
     }
   }
 
@@ -542,11 +630,47 @@ export function extractAlertDateIso(text: string): string | null {
     const m = Number(numericMatch[2]);
     const y = normalizeTwoDigitYear(Number(numericMatch[3]));
     if (isValidCalendarDate(y, m, d)) {
-      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      return {
+        date: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        needsConfirmation: false,
+        source: 'alert_text',
+      };
     }
   }
 
-  return null;
+  // Yearless Indian bank SMS date like "on 12-Dec." or "12 Dec"
+  const yearlessMatch = text.match(
+    /\b(0?[1-9]|[12]\d|3[01])[\s\-/](jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![\s\-/]\d|\w)/i,
+  );
+  if (yearlessMatch) {
+    const d = Number(yearlessMatch[1]);
+    const m = SMS_MONTH_MAP[yearlessMatch[2].toLowerCase()];
+    const refMs =
+      typeof referenceTimestampMs === 'number' && Number.isFinite(referenceTimestampMs)
+        ? referenceTimestampMs
+        : Date.now();
+    const ref = getDatePartsInTz(refMs, timeZone);
+    const inferredYear =
+      m > ref.month || (m === ref.month && d > ref.day) ? ref.year - 1 : ref.year;
+    if (m && isValidCalendarDate(inferredYear, m, d)) {
+      return {
+        date: `${inferredYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        needsConfirmation: true,
+        source: 'inferred_year',
+      };
+    }
+  }
+
+  return { date: null, needsConfirmation: true, source: 'missing' };
+}
+
+/**
+ * Extracts unambiguous full Indian bank SMS dates (e.g. 2026-12-16, 16-Dec-2026, 16 Dec 26, 16/12/2026).
+ * Returns null if no unambiguous full valid date is found.
+ */
+export function extractAlertDateIso(text: string): string | null {
+  const res = extractAlertDateResult(text);
+  return res.source === 'alert_text' ? res.date : null;
 }
 
 /**
@@ -637,7 +761,11 @@ export function parsePastedBankAlertText(params: {
       ? params.timestampMs
       : Date.now();
   const tz = params.timeZone ?? DEFAULT_TIMEZONE;
-  const date = extractAlertDateIso(combined) ?? formatDateInTz(timestampMs, tz);
+  const extractedDate = extractAlertDateResult(combined, timestampMs, tz);
+  // NEVER substitute paste/receive time when the SMS transaction date is missing or invalid
+  const date = extractedDate.date ?? '';
+  const dateNeedsConfirmation = extractedDate.needsConfirmation || !extractedDate.date;
+  const dateSource: ReviewTransactionDraft['dateSource'] = extractedDate.source;
   const occurredAt = new Date(timestampMs).toISOString();
   const paymentMethod = extractPaymentMethodFromText(combined, 'netbanking');
   const category = suggestCategoryForMerchant(merchant, params.availableCategories);
@@ -659,6 +787,8 @@ export function parsePastedBankAlertText(params: {
       category,
       occurredAt,
       date,
+      dateNeedsConfirmation,
+      dateSource,
       refHash,
       mergedRefHashes: refHash ? [refHash] : [],
       possibleDuplicate: false,
@@ -676,10 +806,38 @@ export type MergeDraftOutcome =
   | 'merged_verified_ref'
   | 'already_approved';
 
+function isLikelySameWindowDuplicate(
+  existing: ReviewTransactionDraft,
+  incoming: ReviewTransactionDraft,
+  duplicateWindowMs: number,
+): boolean {
+  if (toPaise(existing.amount) !== toPaise(incoming.amount)) return false;
+
+  // Two distinct verified references prove two separate transactions
+  if (existing.refHash && incoming.refHash && existing.refHash !== incoming.refHash) {
+    return false;
+  }
+
+  // Pasted alerts are often pasted back-to-back on a later day, so compare transaction dates
+  // rather than paste timestamps when both dates are known.
+  if (existing.sourceAppId === 'manual_alert' || incoming.sourceAppId === 'manual_alert') {
+    if (existing.date && incoming.date) {
+      return existing.date === incoming.date;
+    }
+  }
+
+  const incomingMs = Date.parse(incoming.occurredAt);
+  const existingMs = Date.parse(existing.occurredAt);
+  if (Number.isFinite(incomingMs) && Number.isFinite(existingMs)) {
+    return Math.abs(incomingMs - existingMs) <= duplicateWindowMs;
+  }
+  return Boolean(existing.date && incoming.date && existing.date === incoming.date);
+}
+
 /**
  * Merges UPI + bank alerts ONLY on exact verified reference hash match.
  * Without a matching reference, keeps entries separate and flags possible duplicate
- * when amount + time window match. Two distinct verified refs are treated as distinct payments.
+ * when amount + time window/date match. Two distinct verified refs are treated as distinct payments.
  */
 export function mergeOrFlagReviewDraft(
   existingDrafts: ReviewTransactionDraft[],
@@ -708,12 +866,25 @@ export function mergeOrFlagReviewDraft(
         new Set([...(target.mergedRefHashes ?? []), ...(incoming.mergedRefHashes ?? [])]),
       );
       const bestMerchant = target.merchant || incoming.merchant || '';
+      const targetHasConfirmedDate =
+        !target.dateNeedsConfirmation && isValidIsoCalendarDate(target.date);
+      const incomingHasConfirmedDate =
+        !incoming.dateNeedsConfirmation && isValidIsoCalendarDate(incoming.date);
+      const adoptIncomingDate =
+        !targetHasConfirmedDate && (incomingHasConfirmedDate || (!target.date && Boolean(incoming.date)));
       const updated: ReviewTransactionDraft = {
         ...target,
         merchant: bestMerchant,
         sourceLabel: mergedSources.join(' + '),
         mergedSources,
         mergedRefHashes,
+        ...(adoptIncomingDate
+          ? {
+              date: incoming.date,
+              dateNeedsConfirmation: Boolean(incoming.dateNeedsConfirmation),
+              dateSource: incoming.dateSource,
+            }
+          : {}),
         // Prefer UPI label/method when merging bank + UPI alert
         paymentMethod: target.paymentMethod === 'upi' || incoming.paymentMethod === 'upi' ? 'upi' : target.paymentMethod,
       };
@@ -728,23 +899,10 @@ export function mergeOrFlagReviewDraft(
     return { drafts: existingDrafts, outcome: 'merged_verified_ref' };
   }
 
-  // Check for possible duplicate (NO merging!): same paise amount within window unless BOTH have different verified refs
-  const incomingPaise = toPaise(incoming.amount);
-  const incomingMs = Date.parse(incoming.occurredAt);
-  const potentialMatchIdx = existingDrafts.findIndex((d) => {
-    if (toPaise(d.amount) !== incomingPaise) return false;
-    const existingMs = Date.parse(d.occurredAt);
-    if (Number.isFinite(incomingMs) && Number.isFinite(existingMs)) {
-      if (Math.abs(incomingMs - existingMs) > duplicateWindowMs) return false;
-    } else if (d.date !== incoming.date) {
-      return false;
-    }
-    // Two distinct verified references prove two separate transactions
-    if (d.refHash && incoming.refHash && d.refHash !== incoming.refHash) {
-      return false;
-    }
-    return true;
-  });
+  // Check for possible duplicate (NO merging!): same paise amount within window/date unless BOTH have different verified refs
+  const potentialMatchIdx = existingDrafts.findIndex((d) =>
+    isLikelySameWindowDuplicate(d, incoming, duplicateWindowMs),
+  );
 
   if (potentialMatchIdx !== -1) {
     const existing = existingDrafts[potentialMatchIdx];
@@ -754,12 +912,14 @@ export function mergeOrFlagReviewDraft(
       possibleDuplicate: true,
       duplicateGroupId: groupId,
       duplicateReason: 'pending_match',
+      duplicateResolution: null,
     };
     const flaggedExisting: ReviewTransactionDraft = {
       ...existing,
       possibleDuplicate: true,
       duplicateGroupId: groupId,
       duplicateReason: existing.duplicateReason ?? 'pending_match',
+      duplicateResolution: existing.duplicateResolution === 'separate' ? null : existing.duplicateResolution,
     };
     const copy = [...existingDrafts];
     copy[potentialMatchIdx] = flaggedExisting;
@@ -774,29 +934,137 @@ export function mergeOrFlagReviewDraft(
 
 /**
  * Flags pending drafts that match an already-saved expense (same date + exact paise amount,
- * different mutation id) so users can double-check before approving. Never auto-merges or removes.
+ * different mutation id) or another pending alert in the same duplicate group.
+ * Clears stale flags when a matching expense/sibling no longer exists.
+ * Never auto-merges or removes drafts; respects explicit 'separate' resolution.
  */
 export function flagDraftsAgainstExistingExpenses(
   drafts: ReviewTransactionDraft[],
   expenses: ExpenseEntry[],
+  duplicateWindowMs = DUPLICATE_WINDOW_MS,
 ): ReviewTransactionDraft[] {
+  const groupCounts = new Map<string, number>();
+  for (const d of drafts) {
+    if (d.duplicateGroupId) {
+      groupCounts.set(d.duplicateGroupId, (groupCounts.get(d.duplicateGroupId) ?? 0) + 1);
+    }
+  }
+
   return drafts.map((d) => {
+    // User explicitly marked this row as a separate expense
+    if (d.duplicateResolution === 'separate') {
+      return {
+        ...d,
+        possibleDuplicate: false,
+        duplicateReason: null,
+      };
+    }
+
     const paise = toPaise(d.amount);
-    const matchesExisting = expenses.some(
-      (e) =>
-        e.clientMutationId !== d.approvalClientMutationId &&
-        (e.transactionType ?? 'expense') === 'expense' &&
-        e.date === d.date &&
-        toPaise(e.amount) === paise,
-    );
-    if (matchesExisting && !d.possibleDuplicate) {
+    const matchesExisting =
+      Boolean(d.date) &&
+      expenses.some(
+        (e) =>
+          e.clientMutationId !== d.approvalClientMutationId &&
+          (e.transactionType ?? 'expense') === 'expense' &&
+          e.date === d.date &&
+          toPaise(e.amount) === paise,
+      );
+
+    const hasPendingSibling =
+      drafts.some(
+        (other) =>
+          other.id !== d.id &&
+          ((Boolean(d.duplicateGroupId) &&
+            other.duplicateGroupId === d.duplicateGroupId &&
+            toPaise(other.amount) === paise &&
+            !(d.refHash && other.refHash && d.refHash !== other.refHash)) ||
+            isLikelySameWindowDuplicate(d, other, duplicateWindowMs)),
+      ) && (d.possibleDuplicate || (d.duplicateGroupId !== null && (groupCounts.get(d.duplicateGroupId) ?? 0) > 1));
+
+    if (matchesExisting) {
       return {
         ...d,
         possibleDuplicate: true,
         duplicateGroupId: d.duplicateGroupId ?? `exp-${d.date}-${paise}`,
-        duplicateReason: 'existing_expense',
+        duplicateReason: d.duplicateReason === 'pending_match' && hasPendingSibling ? 'pending_match' : 'existing_expense',
       };
     }
+
+    if (hasPendingSibling) {
+      return {
+        ...d,
+        possibleDuplicate: true,
+        duplicateReason: d.duplicateReason ?? 'pending_match',
+      };
+    }
+
+    // Clear stale duplicate warning when no matching pending alert or existing expense remains
+    if (d.possibleDuplicate || d.duplicateReason || d.duplicateGroupId) {
+      return {
+        ...d,
+        possibleDuplicate: false,
+        duplicateGroupId: null,
+        duplicateReason: null,
+      };
+    }
+
     return d;
   });
+}
+
+/**
+ * Returns sanitized comparison entries for the "Review duplicate" dialog:
+ * related pending alerts and/or already-saved expenses matching this draft.
+ */
+export function findDuplicateMatchesForDraft(
+  draft: ReviewTransactionDraft,
+  allDrafts: ReviewTransactionDraft[],
+  expenses: ExpenseEntry[],
+  duplicateWindowMs = DUPLICATE_WINDOW_MS,
+): DuplicateComparisonItem[] {
+  const paise = toPaise(draft.amount);
+  const items: DuplicateComparisonItem[] = [];
+
+  for (const other of allDrafts) {
+    if (other.id === draft.id) continue;
+    const sameGroup =
+      Boolean(draft.duplicateGroupId) &&
+      other.duplicateGroupId === draft.duplicateGroupId &&
+      toPaise(other.amount) === paise &&
+      !(draft.refHash && other.refHash && draft.refHash !== other.refHash);
+    if (sameGroup || isLikelySameWindowDuplicate(draft, other, duplicateWindowMs)) {
+      items.push({
+        kind: 'pending_alert',
+        id: other.id,
+        amount: other.amount,
+        date: other.date,
+        merchant: other.merchant,
+        sourceLabel: other.sourceLabel,
+        paymentMethod: other.paymentMethod,
+      });
+    }
+  }
+
+  if (draft.date) {
+    for (const exp of expenses) {
+      if (exp.clientMutationId === draft.approvalClientMutationId) continue;
+      if ((exp.transactionType ?? 'expense') !== 'expense') continue;
+      if (exp.date === draft.date && toPaise(exp.amount) === paise) {
+        items.push({
+          kind: 'existing_expense',
+          id: exp.id,
+          amount: exp.amount,
+          date: exp.date,
+          merchant: exp.description,
+          sourceLabel: exp.notes?.startsWith('Detected from ')
+            ? exp.notes.split(' • ')[0].replace(/^Detected from\s+/, '')
+            : 'Saved expense',
+          paymentMethod: exp.paymentMethod,
+        });
+      }
+    }
+  }
+
+  return items;
 }

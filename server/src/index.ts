@@ -5,6 +5,7 @@ import cors from 'cors';
 import express from 'express';
 import { env } from './env.js';
 import { accountRouter } from './routes/account.js';
+import { backupRouter } from './routes/backup.js';
 import { basketRouter } from './routes/basket.js';
 import { contactRouter } from './routes/contact.js';
 import { healthRouter } from './routes/health.js';
@@ -35,6 +36,7 @@ app.use('/api/recharge', rechargeRouter);
 app.use('/api/offers', offersRouter);
 app.use('/api/contact', contactRouter);
 app.use('/api/account', accountRouter);
+app.use('/api/backup', backupRouter);
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 // In compiled output: dist-server/server/src -> project root is ../../../

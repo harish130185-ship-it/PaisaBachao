@@ -30,6 +30,17 @@ export interface LocalUiPrefs {
   monthlyBudgets: Record<string, number>;
   primaryGoals: string[];
   dismissedInsights: string[];
+  simpleMode?: boolean;
+  quickVoiceSave?: boolean;
+  voiceModeConsent?: boolean;
+  favoriteCategories?: string[];
+  dashboardSections?: AppDataState['profile']['dashboardSections'];
+  accounts?: AppDataState['accounts'];
+  udharEntries?: AppDataState['udharEntries'];
+  recurringRules?: AppDataState['recurringRules'];
+  merchantCategoryRules?: AppDataState['merchantCategoryRules'];
+  backupSettings?: AppDataState['backupSettings'];
+  backupHistory?: AppDataState['backupHistory'];
   billReminders: AppDataState['billReminders'];
   billHistory: AppDataState['billHistory'];
   savedComparisons: AppDataState['savedComparisons'];
@@ -275,6 +286,11 @@ export async function flushExpenseOutbox(params: {
           next_due_date: exp.nextDueDate ?? null,
           bill_storage_path: exp.billStoragePath ?? null,
           notes: exp.notes ?? null,
+          payment_method: exp.paymentMethod ?? 'other',
+          transaction_type: exp.transactionType ?? 'expense',
+          deal_saved_amount: exp.dealSavedAmount ?? 0,
+          bill_hash: exp.billHash ?? null,
+          client_mutation_id: item.clientMutationId,
         });
 
         if (res.error || !res.id) {
@@ -298,6 +314,9 @@ export async function flushExpenseOutbox(params: {
           ...(item.patch.memberLabel !== undefined ? { member_label: item.patch.memberLabel } : {}),
           ...(item.patch.date !== undefined ? { expense_date: item.patch.date } : {}),
           ...(item.patch.visibility !== undefined ? { visibility: item.patch.visibility } : {}),
+          ...(item.patch.paymentMethod !== undefined ? { payment_method: item.patch.paymentMethod } : {}),
+          ...(item.patch.transactionType !== undefined ? { transaction_type: item.patch.transactionType } : {}),
+          ...(item.patch.notes !== undefined ? { notes: item.patch.notes } : {}),
           updated_at: new Date().toISOString(),
         });
         if (res.error || !res.updated) {

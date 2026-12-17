@@ -82,6 +82,15 @@ object SupportedPaymentSources {
             ),
             defaultMethod = "netbanking",
         ),
+        SupportedPaymentSource(
+            id = "bob",
+            label = "Bank of Baroda",
+            packageNames = setOf(
+                "com.bankofbaroda.mconnect",
+                "com.bob.bobworld",
+            ),
+            defaultMethod = "netbanking",
+        ),
     )
 
     val VALID_IDS: Set<String> = ALL.map { it.id }.toSet()

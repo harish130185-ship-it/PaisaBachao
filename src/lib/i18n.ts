@@ -1,39 +1,83 @@
 import type { LanguageCode, PaymentMethod } from '@/types/domain';
 import { DEFAULT_TIMEZONE } from './format';
 
-type DictEntry = { en: string; hi: string; hg: string };
+type DictEntry = { en: string; hi: string; hg: string; gu?: string };
 
 const DICT = {
   // Brand & Core Navigation
   tagline: {
-    en: 'Har Kharch Mein Bachat',
-    hi: 'हर खर्च में बचत',
-    hg: 'Har Kharch Mein Bachat',
+    en: 'Bas Bolo, Hisaab Ho Gaya!',
+    hi: 'बस बोलो, हिसाब हो गया!',
+    hg: 'Bas Bolo, Hisaab Ho Gaya!',
+    gu: 'બસ બોલો, હિસાબ થઈ ગયો!',
   },
-  homeTab: { en: 'Home', hi: 'होम', hg: 'Home' },
-  expensesTab: { en: 'Expenses', hi: 'खर्च', hg: 'Kharcha' },
-  addTab: { en: 'Add', hi: 'जोड़ें', hg: 'Add' },
-  compareTab: { en: 'Compare', hi: 'तुलना', hg: 'Compare' },
-  moreTab: { en: 'More', hi: 'और', hg: 'More' },
-  groceryTab: { en: 'Grocery', hi: 'राशन', hg: 'Grocery' },
-  allToolsTitle: { en: 'More Features', hi: 'और सुविधाएँ', hg: 'Aur Options' },
-  dashboard: { en: 'Home', hi: 'होम', hg: 'Home' },
-  expenses: { en: 'Expenses', hi: 'खर्च', hg: 'Kharcha' },
-  budget: { en: 'Budget', hi: 'बजट', hg: 'Budget' },
-  goals: { en: 'Saving Goals', hi: 'बचत लक्ष्य', hg: 'Saving Goals' },
-  reports: { en: 'Reports', hi: 'रिपोर्ट', hg: 'Reports' },
-  bills: { en: 'Bills & Reminders', hi: 'बिल और रिमाइंडर', hg: 'Bills & Reminders' },
-  grocery: { en: 'Grocery List', hi: 'राशन लिस्ट', hg: 'Grocery List' },
-  compare: { en: 'Smart Basket', hi: 'स्मार्ट बास्केट', hg: 'Smart Basket' },
-  scanner: { en: 'Scan Bill', hi: 'बिल स्कैन', hg: 'Bill Scan' },
-  recharge: { en: 'Recharge Comparison', hi: 'रिचार्ज तुलना', hg: 'Recharge Compare' },
-  offers: { en: 'Offers & Coupons', hi: 'ऑफर और कूपन', hg: 'Offers & Coupons' },
-  wishlist: { en: 'Wishlist', hi: 'विशलिस्ट', hg: 'Wishlist' },
-  family: { en: 'Family Wallet', hi: 'परिवार वॉलेट', hg: 'Family Wallet' },
-  settings: { en: 'Settings', hi: 'सेटिंग्स', hg: 'Settings' },
-  helpSupport: { en: 'Help & Support', hi: 'सहायता', hg: 'Help & Support' },
-  backBtn: { en: 'Back', hi: 'वापस', hg: 'Wapas' },
-  goHomeBtn: { en: 'Go Home', hi: 'होम पर जाएं', hg: 'Home Par Jaayein' },
+  homeTab: { en: 'Home', hi: 'होम', hg: 'Home', gu: 'હોમ' },
+  expensesTab: { en: 'Transactions', hi: 'लेन-देन', hg: 'Transactions', gu: 'વ્યવહારો' },
+  addTab: { en: 'Voice', hi: 'बोलें', hg: 'Bolkar', gu: 'બોલો' },
+  compareTab: { en: 'Compare', hi: 'तुलना', hg: 'Compare', gu: 'તુલના' },
+  moreTab: { en: 'More', hi: 'और', hg: 'More', gu: 'વધુ' },
+  groceryTab: { en: 'Grocery', hi: 'राशन', hg: 'Grocery', gu: 'કરિયાણું' },
+  allToolsTitle: { en: 'More Features', hi: 'और सुविधाएँ', hg: 'Aur Options', gu: 'વધુ સુવિધાઓ' },
+  dashboard: { en: 'Home', hi: 'होम', hg: 'Home', gu: 'હોમ' },
+  expenses: { en: 'Transactions', hi: 'लेन-देन', hg: 'Transactions', gu: 'વ્યવહારો' },
+  budget: { en: 'Budget', hi: 'बजट', hg: 'Budget', gu: 'બજેટ' },
+  goals: { en: 'Saving Goals', hi: 'बचत लक्ष्य', hg: 'Saving Goals', gu: 'બચત લક્ષ્ય' },
+  reports: { en: 'Reports', hi: 'रिपोर्ट', hg: 'Reports', gu: 'રિપોર્ટ્સ' },
+  bills: { en: 'Bills & Reminders', hi: 'बिल और रिमाइंडर', hg: 'Bills & Reminders', gu: 'બિલ અને રિમાઇન્ડર' },
+  grocery: { en: 'Grocery List', hi: 'राशन लिस्ट', hg: 'Grocery List', gu: 'કરિયાણાની યાદી' },
+  compare: { en: 'Smart Basket', hi: 'स्मार्ट बास्केट', hg: 'Smart Basket', gu: 'સ્માર્ટ બાસ્કેટ' },
+  scanner: { en: 'Scan Bill', hi: 'बिल स्कैन', hg: 'Bill Scan', gu: 'બિલ સ્કેન' },
+  recharge: { en: 'Recharge Comparison', hi: 'रिचार्ज तुलना', hg: 'Recharge Compare', gu: 'રિચાર્જ તુલના' },
+  offers: { en: 'Offers & Coupons', hi: 'ऑफर और कूपन', hg: 'Offers & Coupons', gu: 'ઓફર અને કૂપન' },
+  wishlist: { en: 'Wishlist', hi: 'विशलिस्ट', hg: 'Wishlist', gu: 'વિશલિસ્ટ' },
+  family: { en: 'Family Wallet', hi: 'परिवार वॉलेट', hg: 'Family Wallet', gu: 'પરિવાર વોલેટ' },
+  accountsUdhar: { en: 'Accounts & Udhar', hi: 'खाते और उधार', hg: 'Accounts & Udhar', gu: 'ખાતા અને ઉધાર' },
+  settings: { en: 'Settings', hi: 'सेटिंग्स', hg: 'Settings', gu: 'સેટિંગ્સ' },
+  helpSupport: { en: 'Help & Support', hi: 'सहायता', hg: 'Help & Support', gu: 'મદદ' },
+  backBtn: { en: 'Back', hi: 'वापस', hg: 'Wapas', gu: 'પાછા' },
+  goHomeBtn: { en: 'Go Home', hi: 'होम पर जाएं', hg: 'Home Par Jaayein', gu: 'હોમ પર જાઓ' },
+  voiceHeroTitle: {
+    en: 'Bolkar Entry Karein',
+    hi: 'बोलकर एंट्री करें',
+    hg: 'Bolkar Entry Karein',
+    gu: 'બોલીને એન્ટ્રી કરો',
+  },
+  voiceHeroSub: {
+    en: 'Bas boliye, hisaab ho jayega',
+    hi: 'बस बोलिए, हिसाब हो जाएगा',
+    hg: 'Bas boliye, hisaab ho jayega',
+    gu: 'બસ બોલો, હિસાબ થઈ જશે',
+  },
+  simpleModeLabel: { en: 'Simple Mode', hi: 'सरल मोड', hg: 'Simple Mode', gu: 'સરળ મોડ' },
+  advancedModeLabel: { en: 'Advanced Mode', hi: 'एडवांस मोड', hg: 'Advanced Mode', gu: 'એડવાન્સ મોડ' },
+  totalBalanceLabel: { en: 'Total Balance', hi: 'कुल बैलेंस', hg: 'Total Balance', gu: 'કુલ બેલેન્સ' },
+  savingsLabel: { en: 'Savings', hi: 'बचत', hg: 'Savings', gu: 'બચત' },
+  personalLabel: { en: 'Personal', hi: 'पर्सनल', hg: 'Personal', gu: 'પર્સનલ' },
+  familyLabel: { en: 'Family', hi: 'परिवार', hg: 'Family', gu: 'પરિવાર' },
+  pendingApprovalsLabel: {
+    en: 'Pending Approvals',
+    hi: 'मंज़ूरी बाकी',
+    hg: 'Pending Approvals',
+    gu: 'બાકી મંજૂરીઓ',
+  },
+  quickCategoriesLabel: {
+    en: 'Quick Expense Categories',
+    hi: 'तेज़ खर्च श्रेणियाँ',
+    hg: 'Quick Categories',
+    gu: 'ઝડપી ખર્ચ શ્રેણીઓ',
+  },
+  customizeHomeLabel: {
+    en: 'Customize Home',
+    hi: 'होम सजाएं',
+    hg: 'Customize Home',
+    gu: 'હોમ કસ્ટમાઇઝ',
+  },
+  backupRestoreLabel: {
+    en: 'Backup & Restore',
+    hi: 'बैकअप और रीस्टोर',
+    hg: 'Backup & Restore',
+    gu: 'બેકઅપ અને રીસ્ટોર',
+  },
 
   // More Drawer Groups
   groupMyMoney: { en: 'MY MONEY', hi: 'मेरा पैसा', hg: 'MERA PAISA' },
@@ -236,12 +280,246 @@ const DICT = {
     hi: 'केवल मैनुअल एंट्री (लाइव API नहीं)',
     hg: 'Manual entry only (Live API nahi)',
   },
+
+  // Review Transactions & Paste Alert
+  reviewTabLabel: {
+    en: 'Review Transactions',
+    hi: 'लेन-देन जांचें',
+    hg: 'Alert Review',
+  },
+  reviewStatusTitle: {
+    en: 'Nothing here affects your budget, reports, or Supabase until you approve it.',
+    hi: 'जब तक आप मंज़ूरी (Approve) नहीं देते, तब तक यहाँ की कोई एंट्री बजट, रिपोर्ट या Supabase में नहीं जुड़ती।',
+    hg: 'Jab tak aap Approve nahi karte, yahan ki koi entry budget, reports ya Supabase mein add nahi hoti.',
+  },
+  reviewStatusDeviceLocal: {
+    en: 'Drafts stay strictly on this device for your current profile.',
+    hi: 'ये सुझाव सिर्फ़ इसी डिवाइस पर आपकी मौजूदा प्रोफ़ाइल में रहते हैं।',
+    hg: 'Ye suggestions sirf isi device par aapke current profile mein rehte hain.',
+  },
+  reviewStatusSignedIn: {
+    en: 'Signed-in account',
+    hi: 'लॉग-इन अकाउंट',
+    hg: 'Signed-in account',
+  },
+  reviewStatusGuest: {
+    en: 'Guest profile',
+    hi: 'गेस्ट प्रोफ़ाइल',
+    hg: 'Guest profile',
+  },
+  reviewStatusWebNote: {
+    en: 'On web, paste your bank or UPI alert below to check and add it as an expense.',
+    hi: 'वेब पर अपना बैंक या UPI अलर्ट नीचे पेस्ट करके जांचें और खर्च जोड़ें।',
+    hg: 'Web par apna bank ya UPI alert neeche paste karke check aur add karein.',
+  },
+  reviewStatusAndroidOn: {
+    en: 'Android payment notification detection is active for your selected apps only.',
+    hi: 'चुने हुए ऐप्स के लिए Android पेमेंट नोटिफिकेशन डिटेक्शन चालू है।',
+    hg: 'Selected apps ke liye Android payment notification detection ON hai.',
+  },
+  reviewStatusAndroidOff: {
+    en: 'Android payment notification detection is currently OFF or permission is not granted.',
+    hi: 'Android पेमेंट नोटिफिकेशन डिटेक्शन अभी बंद है या परमिशन नहीं मिली है।',
+    hg: 'Android payment notification detection abhi OFF hai ya permission nahi mili hai.',
+  },
+  reviewRefreshBtn: { en: 'Refresh', hi: 'रिफ़्रेश', hg: 'Refresh' },
+  reviewNotifSettingsBtn: {
+    en: 'Notification Settings',
+    hi: 'नोटिफिकेशन सेटिंग्स',
+    hg: 'Notification Settings',
+  },
+  reviewFlowStep1: { en: '1. Paste alert', hi: '1. अलर्ट पेस्ट करें', hg: '1. Alert paste karein' },
+  reviewFlowStep2: { en: '2. Check', hi: '2. जांचें', hg: '2. Check karein' },
+  reviewFlowStep3: { en: '3. Add expense', hi: '3. खर्च जोड़ें', hg: '3. Expense add karein' },
+  reviewPasteHeading: {
+    en: 'Paste Bank SMS / Payment Alert (No SMS Permission Needed)',
+    hi: 'बैंक SMS / पेमेंट अलर्ट पेस्ट करें (कोई परमिशन नहीं)',
+    hg: 'Bank SMS / Alert Paste Karein (Zero SMS Permission)',
+  },
+  reviewPasteDesc: {
+    en: 'Parsed strictly on your device. Raw SMS text, OTPs, account/card numbers, and full UPI IDs are discarded immediately and never stored or uploaded.',
+    hi: 'टेक्स्ट सिर्फ़ इसी डिवाइस पर पढ़ा जाता है। OTP, अकाउंट/कार्ड नंबर, पूरा UPI ID और कच्चा SMS टेक्स्ट तुरंत हटा दिया जाता है — कभी सेव या अपलोड नहीं होता।',
+    hg: 'Text sirf isi device par check hota hai. Raw SMS, OTP, account/card number aur full UPI ID turant clear ho jaate hain — store ya upload nahi hote.',
+  },
+  reviewPasteInputLabel: {
+    en: 'Bank SMS or payment alert text',
+    hi: 'बैंक SMS या पेमेंट अलर्ट टेक्स्ट',
+    hg: 'Bank SMS ya payment alert text',
+  },
+  reviewCheckBtn: { en: 'Check alert', hi: 'अलर्ट जांचें', hg: 'Alert check karein' },
+  reviewClearTextBtn: { en: 'Clear text', hi: 'टेक्स्ट हटाएं', hg: 'Text clear karein' },
+  reviewSelectAllLabel: { en: 'Select all', hi: 'सभी चुनें', hg: 'Select all' },
+  reviewSelectApproveBtn: {
+    en: 'Approve selected',
+    hi: 'चुने हुए मंज़ूर करें',
+    hg: 'Selected Approve karein',
+  },
+  reviewApproving: { en: 'Approving...', hi: 'सेव हो रहा है...', hg: 'Save ho raha hai...' },
+  reviewClearAllBtn: { en: 'Clear all', hi: 'सभी हटाएं', hg: 'Sab clear karein' },
+  reviewEmptyTitle: {
+    en: 'No pending transactions to review',
+    hi: 'जांच के लिए कोई पेंडिंग लेन-देन नहीं है',
+    hg: 'Review ke liye koi pending transaction nahi hai',
+  },
+  reviewEmptyDescWeb: {
+    en: 'Paste a bank debit SMS or payment alert above and tap Check alert to preview it before adding an expense.',
+    hi: 'ऊपर कोई बैंक डेबिट SMS या पेमेंट अलर्ट पेस्ट करें और खर्च जोड़ने से पहले जांचने के लिए "अलर्ट जांचें" दबाएं।',
+    hg: 'Upar bank debit SMS ya payment alert paste karein aur expense add karne se pehle "Alert check karein" dabayein.',
+  },
+  reviewEmptyDescAndroid: {
+    en: 'Paste an alert above, or when a clear outgoing payment alert arrives from one of your selected apps, it will appear here for review.',
+    hi: 'ऊपर अलर्ट पेस्ट करें, या जब चुने हुए ऐप्स से किसी सफल भुगतान का अलर्ट आएगा तो वह जांच के लिए यहाँ दिखेगा।',
+    hg: 'Upar alert paste karein, ya selected apps se clear outgoing payment alert aane par wo yahan review ke liye dikhega.',
+  },
+  reviewUnknownMerchant: {
+    en: 'Unknown merchant (tap Edit)',
+    hi: 'अज्ञात मर्चेंट (बदलें पर टैप करें)',
+    hg: 'Unknown merchant (Edit tap karein)',
+  },
+  reviewMergedBadge: {
+    en: 'Merged via verified reference',
+    hi: 'वेरिफ़ाइड रेफ़रेंस से मर्ज हुआ',
+    hg: 'Verified reference se merge hua',
+  },
+  reviewPossibleDupBadge: {
+    en: 'Possible duplicate',
+    hi: 'संभावित डुप्लीकेट',
+    hg: 'Possible duplicate',
+  },
+  reviewDupExistingHint: {
+    en: 'Matches the amount and date of an existing expense — review before approving.',
+    hi: 'यह पहले से सेव खर्च की राशि और तारीख से मिलता है — मंज़ूरी से पहले जांचें।',
+    hg: 'Ye existing expense ke amount aur date se match karta hai — approve se pehle review karein.',
+  },
+  reviewDupPendingHint: {
+    en: 'Same amount detected without a matching reference — excluded from Select All until reviewed.',
+    hi: 'बिना रेफ़रेंस मैच के यही राशि मिली है — जांचने तक Select All से बाहर रखा गया है।',
+    hg: 'Reference match ke bina same amount mila hai — review hone tak Select All se bahar hai.',
+  },
+  reviewConfirmDateBtn: {
+    en: 'Confirm date',
+    hi: 'तारीख पक्की करें',
+    hg: 'Date confirm karein',
+  },
+  reviewDupBtn: {
+    en: 'Review duplicate',
+    hi: 'डुप्लीकेट जांचें',
+    hg: 'Duplicate review karein',
+  },
+  reviewEditBtn: { en: 'Edit', hi: 'बदलें', hg: 'Edit' },
+  reviewIgnoreBtn: { en: 'Ignore', hi: 'छोड़ें', hg: 'Ignore' },
+  reviewApproveBtn: { en: 'Approve', hi: 'मंज़ूर करें', hg: 'Approve' },
+  reviewSaving: { en: 'Saving...', hi: 'सेव हो रहा है...', hg: 'Save ho raha hai...' },
+  reviewCloseBtn: { en: 'Close', hi: 'बंद करें', hg: 'Close' },
+  reviewCategoryLabel: { en: 'Category:', hi: 'श्रेणी:', hg: 'Category:' },
+  reviewDupModalTitle: {
+    en: 'Review possible duplicate',
+    hi: 'संभावित डुप्लीकेट जांचें',
+    hg: 'Possible duplicate review karein',
+  },
+  reviewDupCurrentLabel: {
+    en: 'Current pending suggestion',
+    hi: 'मौजूदा पेंडिंग सुझाव',
+    hg: 'Current pending suggestion',
+  },
+  reviewDupMatchesLabel: {
+    en: 'Matching alert / existing expense',
+    hi: 'मिलता-जुलता अलर्ट / सेव खर्च',
+    hg: 'Matching alert / existing expense',
+  },
+  reviewDupKindExpense: {
+    en: 'Existing expense',
+    hi: 'पहले से सेव खर्च',
+    hg: 'Existing expense',
+  },
+  reviewDupKindAlert: {
+    en: 'Related pending alert',
+    hi: 'संबंधित पेंडिंग अलर्ट',
+    hg: 'Related pending alert',
+  },
+  reviewDupNoMatches: {
+    en: 'No matching alert or expense found anymore. You can save this separately or ignore it.',
+    hi: 'अब कोई मिलता-जुलता अलर्ट या खर्च नहीं है। इसे अलग खर्च के रूप में सेव करें या छोड़ दें।',
+    hg: 'Ab koi matching alert ya expense nahi hai. Ise separate save karein ya ignore karein.',
+  },
+  reviewIgnoreDupBtn: {
+    en: 'Ignore duplicate',
+    hi: 'डुप्लीकेट छोड़ें',
+    hg: 'Duplicate ignore karein',
+  },
+  reviewSaveSeparateBtn: {
+    en: 'Save as separate expense',
+    hi: 'अलग खर्च के रूप में सेव करें',
+    hg: 'Separate expense save karein',
+  },
+  reviewEditModalTitle: {
+    en: 'Edit Suggestion',
+    hi: 'सुझाव बदलें',
+    hg: 'Suggestion Edit Karein',
+  },
+  reviewMerchantLabel: {
+    en: 'Merchant / Description (leave blank if unknown)',
+    hi: 'दुकान / विवरण (पता न हो तो खाली छोड़ें)',
+    hg: 'Merchant / Description (pata na ho to blank chhodein)',
+  },
+  reviewTxDateLabel: {
+    en: 'Transaction Date (IST)',
+    hi: 'लेन-देन की तारीख (IST)',
+    hg: 'Transaction Date (IST)',
+  },
+  reviewUseTodayIst: {
+    en: 'Use today (IST)',
+    hi: 'आज की तारीख (IST)',
+    hg: 'Aaj ki date (IST)',
+  },
+  reviewNotesLabel: {
+    en: 'Notes (optional)',
+    hi: 'नोट्स (वैकल्पिक)',
+    hg: 'Notes (optional)',
+  },
+  reviewNotesPlaceholder: {
+    en: 'Optional note',
+    hi: 'वैकल्पिक नोट',
+    hg: 'Optional note',
+  },
+  reviewUpdateBtn: {
+    en: 'Save suggestion',
+    hi: 'सुझाव सेव करें',
+    hg: 'Suggestion save karein',
+  },
+  reviewConfirmDateErr: {
+    en: 'Please select a valid transaction date (IST) before approving.',
+    hi: 'मंज़ूरी से पहले सही लेन-देन तारीख (IST) चुनें।',
+    hg: 'Approve karne se pehle valid transaction date (IST) select karein.',
+  },
+  reviewUpdatedToast: {
+    en: 'Suggestion updated (not yet saved as an expense until approved).',
+    hi: 'सुझाव अपडेट हो गया (मंज़ूर करने तक खर्च में सेव नहीं होगा)।',
+    hg: 'Suggestion update ho gaya (approve tak expense save nahi hoga).',
+  },
+  reviewClearedToast: {
+    en: 'All pending suggestions cleared.',
+    hi: 'सभी पेंडिंग सुझाव हटा दिए गए।',
+    hg: 'Saare pending suggestions clear ho gaye.',
+  },
+  reviewAlreadySavedToast: {
+    en: 'Already saved earlier — removed duplicate suggestion.',
+    hi: 'यह पहले ही सेव हो चुका था — डुप्लीकेट सुझाव हटा दिया गया।',
+    hg: 'Ye pehle hi save ho chuka tha — duplicate suggestion hata diya.',
+  },
+  reviewSaveFailedFallback: {
+    en: 'Save failed. Entry stayed in Review Transactions — tap Retry.',
+    hi: 'सेव विफल रहा। एंट्री रिव्यू लिस्ट में सुरक्षित है — पुनः प्रयास करें दबाएं।',
+    hg: 'Save fail hua. Entry Review list mein safe hai — Retry tap karein.',
+  },
 } satisfies Record<string, DictEntry>;
 
 export type TranslationKey = keyof typeof DICT;
 
 export function t(lang: LanguageCode, key: TranslationKey): string {
-  return DICT[key][lang] ?? DICT[key].en;
+  const entry = DICT[key] as DictEntry;
+  if (lang === 'gu') return entry.gu ?? entry.en;
+  return entry[lang] ?? entry.en;
 }
 
 export function getTimeGreeting(
@@ -273,6 +551,15 @@ export function getTimeGreeting(
     };
   }
 
+  if (lang === 'gu') {
+    const greet =
+      hour < 12 ? `સુપ્રભાત ${firstName}` : hour < 17 ? `નમસ્તે ${firstName}` : `શુભ સંધ્યા ${firstName}`;
+    return {
+      title: `${greet} 👋`,
+      subtitle: 'બસ બોલો, હિસાબ થઈ ગયો!',
+    };
+  }
+
   if (lang === 'hg') {
     return {
       title: `Namaste ${firstName} 👋`,
@@ -289,37 +576,140 @@ export function getTimeGreeting(
 }
 
 const CATEGORY_TRANSLATIONS: Record<string, DictEntry> = {
-  Grocery: { en: 'Grocery', hi: 'राशन', hg: 'Grocery' },
-  Food: { en: 'Food', hi: 'खाना', hg: 'Khana' },
-  Petrol: { en: 'Petrol', hi: 'पेट्रोल', hg: 'Petrol' },
-  Travel: { en: 'Travel', hi: 'यात्रा', hg: 'Travel' },
-  Shopping: { en: 'Shopping', hi: 'खरीदारी', hg: 'Shopping' },
-  Electricity: { en: 'Electricity', hi: 'बिजली', hg: 'Bijli' },
-  Mobile: { en: 'Mobile', hi: 'मोबाइल', hg: 'Mobile' },
-  Medicine: { en: 'Medicine', hi: 'दवाई', hg: 'Dawai' },
-  Education: { en: 'Education', hi: 'पढ़ाई', hg: 'Padhai' },
-  Rent: { en: 'Rent', hi: 'किराया', hg: 'Kiraya' },
-  Entertainment: { en: 'Entertainment', hi: 'मनोरंजन', hg: 'Entertainment' },
-  Health: { en: 'Health', hi: 'सेहत', hg: 'Health' },
-  EMI: { en: 'EMI', hi: 'ईएमआई (EMI)', hg: 'EMI' },
-  Other: { en: 'Other', hi: 'अन्य', hg: 'Other' },
+  Grocery: { en: 'Grocery', hi: 'राशन', hg: 'Grocery', gu: 'કરિયાણું' },
+  Food: { en: 'Food', hi: 'खाना', hg: 'Khana', gu: 'ખાવાનું' },
+  Petrol: { en: 'Petrol', hi: 'पेट्रोल', hg: 'Petrol', gu: 'પેટ્રોલ' },
+  Fuel: { en: 'Fuel', hi: 'ईंधन', hg: 'Fuel', gu: 'બળતણ' },
+  Travel: { en: 'Travel', hi: 'यात्रा', hg: 'Travel', gu: 'મુસાફરી' },
+  Shopping: { en: 'Shopping', hi: 'खरीदारी', hg: 'Shopping', gu: 'ખરીદી' },
+  Electricity: { en: 'Electricity', hi: 'बिजली', hg: 'Bijli', gu: 'વીજળી' },
+  Mobile: { en: 'Mobile', hi: 'मोबाइल', hg: 'Mobile', gu: 'મોબાઇલ' },
+  Medicine: { en: 'Medicine', hi: 'दवाई', hg: 'Dawai', gu: 'દવા' },
+  Education: { en: 'Education', hi: 'पढ़ाई', hg: 'Padhai', gu: 'શિક્ષણ' },
+  Rent: { en: 'Rent', hi: 'किराया', hg: 'Kiraya', gu: 'ભાડું' },
+  Entertainment: { en: 'Entertainment', hi: 'मनोरंजन', hg: 'Entertainment', gu: 'મનોરંજન' },
+  Health: { en: 'Health', hi: 'सेहत', hg: 'Health', gu: 'આરોગ્ય' },
+  EMI: { en: 'EMI', hi: 'ईएमआई (EMI)', hg: 'EMI', gu: 'EMI' },
+  Salary: { en: 'Salary', hi: 'वेतन', hg: 'Salary', gu: 'પગાર' },
+  Other: { en: 'Other', hi: 'अन्य', hg: 'Other', gu: 'અન્ય' },
 };
 
 export function getCategoryLabel(category: string, lang: LanguageCode): string {
   const entry = CATEGORY_TRANSLATIONS[category];
-  return entry ? entry[lang] : category;
+  if (!entry) return category;
+  if (lang === 'gu') return entry.gu ?? entry.en;
+  return entry[lang] ?? entry.en;
 }
 
 const PAYMENT_LABELS: Record<PaymentMethod, DictEntry> = {
-  upi: { en: 'UPI', hi: 'यूपीआई', hg: 'UPI' },
-  cash: { en: 'Cash', hi: 'नकद', hg: 'Cash' },
-  card: { en: 'Card', hi: 'कार्ड', hg: 'Card' },
-  netbanking: { en: 'Bank', hi: 'बैंक', hg: 'Bank' },
-  wallet: { en: 'Wallet', hi: 'वॉलेट', hg: 'Wallet' },
-  other: { en: 'Other', hi: 'अन्य', hg: 'Other' },
+  upi: { en: 'UPI', hi: 'यूपीआई', hg: 'UPI', gu: 'UPI' },
+  cash: { en: 'Cash', hi: 'नकद', hg: 'Cash', gu: 'રોકડ' },
+  card: { en: 'Card', hi: 'कार्ड', hg: 'Card', gu: 'કાર્ડ' },
+  netbanking: { en: 'Bank', hi: 'बैंक', hg: 'Bank', gu: 'બેંક' },
+  wallet: { en: 'Wallet', hi: 'वॉलेट', hg: 'Wallet', gu: 'વોલેટ' },
+  other: { en: 'Other', hi: 'अन्य', hg: 'Other', gu: 'અન્ય' },
 };
 
 export function getPaymentMethodLabel(method: PaymentMethod | undefined, lang: LanguageCode): string {
   if (!method) return '';
-  return PAYMENT_LABELS[method]?.[lang] ?? method;
+  const entry = PAYMENT_LABELS[method];
+  if (!entry) return method;
+  if (lang === 'gu') return entry.gu ?? entry.en;
+  return entry[lang] ?? method;
+}
+
+const PASTE_REJECT_MESSAGES: Record<
+  | 'empty'
+  | 'otp_ignored'
+  | 'refund_ignored'
+  | 'request_ignored'
+  | 'failed_or_pending'
+  | 'incoming_ignored'
+  | 'not_outgoing'
+  | 'unclear_amount',
+  DictEntry
+> = {
+  empty: {
+    en: 'Please paste a bank debit SMS or payment alert first.',
+    hi: 'कृपया पहले कोई बैंक डेबिट SMS या पेमेंट अलर्ट पेस्ट करें।',
+    hg: 'Please pehle bank debit SMS ya payment alert paste karein.',
+  },
+  otp_ignored: {
+    en: 'Ignored and cleared: This looks like an OTP / verification message, not a payment expense.',
+    hi: 'छोड़ा गया और हटाया गया: यह OTP / वेरिफ़िकेशन संदेश है, खर्च नहीं।',
+    hg: 'Ignore aur clear kiya gaya: Ye OTP / verification message hai, expense nahi.',
+  },
+  refund_ignored: {
+    en: 'Ignored and cleared: Refund / reversal messages are not added as expenses.',
+    hi: 'छोड़ा गया और हटाया गया: रिफ़ंड या रिवर्सल संदेश खर्च में नहीं जोड़े जाते।',
+    hg: 'Ignore aur clear kiya gaya: Refund / reversal messages expense nahi hote.',
+  },
+  request_ignored: {
+    en: 'Ignored and cleared: Payment requests, mandates, or bill reminders are not completed expenses.',
+    hi: 'छोड़ा गया और हटाया गया: पेमेंट रिक्वेस्ट, मैंडेट या बिल रिमाइंडर पूर्ण खर्च नहीं हैं।',
+    hg: 'Ignore aur clear kiya gaya: Payment request, mandate ya bill reminder complete expense nahi hai.',
+  },
+  failed_or_pending: {
+    en: 'Ignored and cleared: Failed, declined, or pending alerts are not added as expenses.',
+    hi: 'छोड़ा गया और हटाया गया: फ़ेल या पेंडिंग अलर्ट खर्च में नहीं जोड़े जाते।',
+    hg: 'Ignore aur clear kiya gaya: Failed, declined ya pending alerts expense mein nahi judte.',
+  },
+  incoming_ignored: {
+    en: 'Ignored and cleared: Incoming credit, received, or cashback alerts are not expenses.',
+    hi: 'छोड़ा गया और हटाया गया: पैसे आने (क्रेडिट) या कैशबैक अलर्ट खर्च नहीं होते।',
+    hg: 'Ignore aur clear kiya gaya: Credit, received ya cashback alerts expense nahi hote.',
+  },
+  not_outgoing: {
+    en: 'Could not detect a clear successful outgoing payment. Use Add Expense for manual entry.',
+    hi: 'कोई स्पष्ट सफल भुगतान नहीं मिला। मैनुअल एंट्री के लिए "खर्च जोड़ें" का उपयोग करें।',
+    hg: 'Clear outgoing payment nahi mila. Manual entry ke liye Add Expense use karein.',
+  },
+  unclear_amount: {
+    en: 'Amount is missing or ambiguous. Please check the alert or add it manually.',
+    hi: 'राशि गायब या अस्पष्ट है। अलर्ट जांचें या मैनुअल खर्च जोड़ें।',
+    hg: 'Amount missing ya unclear hai. Alert check karein ya manually add karein.',
+  },
+};
+
+export function getPastedAlertRejectMessage(
+  reason: keyof typeof PASTE_REJECT_MESSAGES,
+  lang: LanguageCode,
+): string {
+  const entry = PASTE_REJECT_MESSAGES[reason];
+  if (!entry) return PASTE_REJECT_MESSAGES.not_outgoing.en;
+  if (lang === 'gu') return entry.gu ?? entry.en;
+  return entry[lang] ?? entry.en;
+}
+
+export function getApproveErrorMessage(
+  code:
+    | 'in_progress'
+    | 'duplicate_review_required'
+    | 'date_confirmation_required'
+    | 'invalid_amount'
+    | 'save_failed'
+    | undefined,
+  fallback: string | undefined,
+  lang: LanguageCode,
+): string {
+  switch (code) {
+    case 'in_progress':
+      return lang === 'hi'
+        ? 'मंज़ूरी पहले से चल रही है।'
+        : lang === 'hg'
+          ? 'Approval pehle se chal raha hai.'
+          : 'Approval already in progress.';
+    case 'duplicate_review_required':
+      return lang === 'hi'
+        ? 'यह संभावित डुप्लीकेट है — पहले डुप्लीकेट जांचें (छोड़ें या अलग खर्च के रूप में सेव करें)।'
+        : lang === 'hg'
+          ? 'Ye possible duplicate hai — pehle review karein (Ignore duplicate ya Separate expense save karein).'
+          : fallback || 'Possible duplicate must be reviewed before approving.';
+    case 'date_confirmation_required':
+      return t(lang, 'reviewConfirmDateErr');
+    case 'invalid_amount':
+      return t(lang, 'invalidAmountErr');
+    default:
+      return fallback || t(lang, 'reviewSaveFailedFallback');
+  }
 }

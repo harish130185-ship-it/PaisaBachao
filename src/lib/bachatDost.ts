@@ -1,7 +1,12 @@
 import { optimizeSmartBasket } from '@shared/smartBasket';
 import type { AppDataState, LanguageCode } from '@/types/domain';
 import { currentMonthPrefix, DEFAULT_TIMEZONE, formatMoneyClean, todayIso } from './format';
-import { computeMonthlyFinancialSummary, fromPaise, toPaise } from './finance';
+import {
+  computeMonthlyFinancialSummary,
+  computeNoSpendDays,
+  fromPaise,
+  toPaise,
+} from './finance';
 
 export interface BachatDostInsight {
   id: string;
@@ -93,29 +98,68 @@ export function generateBachatDostInsights(
     }
   }
 
-  // 2. Budget pace & daily safe spending guidance
+  // 2. Budget pace alerts at 50%, 80%, 100%+ & daily safe spending guidance
   if (summary.budgetAmount > 0 && summary.netExpenses > 0) {
     const pct = Math.round((summary.netExpenses / summary.budgetAmount) * 100);
-    if (pct >= 80 && pct <= 100) {
-      const id = `budget-pct-${curMonth}-${pct >= 90 ? '90' : '80'}`;
+    if (pct >= 100) {
       insights.push({
-        id,
+        id: `budget-pct-${curMonth}-100`,
+        tone: 'warning',
+        title:
+          lang === 'hi'
+            ? `बजट 100% पूरा (${pct}%)`
+            : lang === 'gu'
+              ? `બજેટ 100% પૂર્ણ (${pct}%)`
+              : `Budget limit reached (${pct}%)`,
+        message:
+          lang === 'hi'
+            ? `इस महीने आपने अपने ${formatMoneyClean(summary.budgetAmount, currency)} बजट में से ${formatMoneyClean(summary.netExpenses, currency)} खर्च किए हैं।`
+            : lang === 'hg'
+              ? `Is mahine aapne ${formatMoneyClean(summary.budgetAmount, currency)} budget mein se ${formatMoneyClean(summary.netExpenses, currency)} kharch kiye hain.`
+              : `You have spent ${formatMoneyClean(summary.netExpenses, currency)} against your ${formatMoneyClean(summary.budgetAmount, currency)} monthly budget.`,
+        calculationSource: `Spent ${formatMoneyClean(summary.netExpenses, currency)} ÷ Budget ${formatMoneyClean(summary.budgetAmount, currency)} = ${pct}%`,
+        actionLabel: lang === 'hi' ? 'बजट देखें' : lang === 'hg' ? 'Budget dekhein' : 'Review budget',
+        actionTo: '/app/expenses',
+      });
+    } else if (pct >= 80) {
+      insights.push({
+        id: `budget-pct-${curMonth}-80`,
         tone: 'warning',
         title:
           lang === 'hi'
             ? `बजट का ${pct}% उपयोग हो चुका है`
             : lang === 'hg'
-              ? `Monthly budget ka ${pct}% use ho gaya`
+              ? `Monthly budget ka ${pct}% complete ho gaya`
               : `${pct}% of monthly budget used`,
         message:
           lang === 'hi'
-            ? `इस महीने आपने अपने बजट का ${pct}% खर्च किया है। बाकी ${summary.daysRemaining} दिनों में रोज़ ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} तक सीमित रखें।`
+            ? `आपने बजट का ${pct}% खर्च किया है। बाकी ${summary.daysRemaining} दिनों में रोज़ ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} तक सीमित रखें।`
             : lang === 'hg'
-              ? `Is mahine aapne budget ka ${pct}% use kar liya hai. Baaki ${summary.daysRemaining} din roz ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} tak kharch rakhna safe rahega.`
-              : `You have used ${pct}% of your monthly budget. Keeping daily spend within ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} for the next ${summary.daysRemaining} days keeps you on track.`,
-        calculationSource: `Spent ${formatMoneyClean(summary.netExpenses, currency)} / Budget ${formatMoneyClean(summary.budgetAmount, currency)}`,
+              ? `Aapka budget ${pct}% complete ho gaya hai. Baaki ${summary.daysRemaining} din roz ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} tak kharch rakhna safe rahega.`
+              : `You have reached ${pct}% of your monthly budget. Keeping daily spend within ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} for the next ${summary.daysRemaining} days keeps you on track.`,
+        calculationSource: `Spent ${formatMoneyClean(summary.netExpenses, currency)} / Budget ${formatMoneyClean(summary.budgetAmount, currency)} (${pct}%)`,
         actionLabel: lang === 'hi' ? 'बजट देखें' : lang === 'hg' ? 'Budget dekhein' : 'View budget',
         actionTo: '/app/expenses',
+      });
+    } else if (pct >= 50) {
+      insights.push({
+        id: `budget-pct-${curMonth}-50`,
+        tone: 'info',
+        title:
+          lang === 'hi'
+            ? `आधा बजट उपयोग (${pct}%)`
+            : lang === 'hg'
+              ? `Monthly budget ka ${pct}% use hua`
+              : `Halfway through budget (${pct}%)`,
+        message:
+          lang === 'hi'
+            ? `आपने अपने बजट का ${pct}% खर्च कर दिया है। बाकी ${summary.daysRemaining} दिनों के लिए रोज़ ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} उपलब्ध हैं।`
+            : lang === 'hg'
+              ? `Aapne budget ka ${pct}% use kar liya hai. Baaki ${summary.daysRemaining} din ke liye roz ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} available hain.`
+              : `You have used ${pct}% of your monthly budget with ${formatMoneyClean(summary.remainingBudget, currency)} left (${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)}/day for ${summary.daysRemaining} days).`,
+        calculationSource: `${formatMoneyClean(summary.remainingBudget, currency)} left ÷ ${summary.daysRemaining} days`,
+        actionLabel: lang === 'hi' ? 'रिपोर्ट देखें' : lang === 'hg' ? 'Reports dekhein' : 'View reports',
+        actionTo: '/app/reports',
       });
     } else if (summary.suggestedDailyLimit !== null && summary.suggestedDailyLimit > 0) {
       const id = `daily-pace-${curMonth}-${today}`;
@@ -132,13 +176,56 @@ export function generateBachatDostInsights(
           lang === 'hi'
             ? `बजट के हिसाब से आज ${formatMoneyClean(summary.suggestedDailyLimit, currency)} तक खर्च कर सकते हैं (${summary.daysRemaining} दिन बाकी)।`
             : lang === 'hg'
-              ? `Budget ke hisab se aaj ${formatMoneyClean(summary.suggestedDailyLimit, currency)} tak kharch kar sakte hain (${summary.daysRemaining} din baaki).`
-              : `Based on your remaining budget, you can spend up to ${formatMoneyClean(summary.suggestedDailyLimit, currency)} per day over the remaining ${summary.daysRemaining} days.`,
+              ? `Aaj aap apne budget ke hisaab se ${formatMoneyClean(summary.suggestedDailyLimit, currency)} kharch kar sakte hain (${summary.daysRemaining} din baaki).`
+              : `Based on your remaining budget, you can spend up to ${formatMoneyClean(summary.suggestedDailyLimit, currency)} today over the remaining ${summary.daysRemaining} days.`,
         calculationSource: `${formatMoneyClean(summary.remainingBudget, currency)} left ÷ ${summary.daysRemaining} days`,
         actionLabel: lang === 'hi' ? 'रिपोर्ट देखें' : lang === 'hg' ? 'Reports dekhein' : 'View reports',
         actionTo: '/app/reports',
       });
     }
+  }
+
+  // 2b. Category-level 50% / 80% / 100% budget alerts
+  for (const cat of data.categories) {
+    if (!cat.monthlyLimit || cat.monthlyLimit <= 0) continue;
+    const spent = summary.categoryTotals.find((c) => c.category === cat.name)?.amount ?? 0;
+    const catPct = Math.round((spent / cat.monthlyLimit) * 100);
+    if (catPct >= 80) {
+      insights.push({
+        id: `cat-limit-${curMonth}-${cat.name}-${catPct >= 100 ? '100' : '80'}`,
+        tone: 'warning',
+        title: `${cat.name}: ${catPct}% budget used`,
+        message:
+          lang === 'hg'
+            ? `Aapka ${cat.name} budget ${catPct}% complete ho gaya hai (${formatMoneyClean(spent, currency)} / ${formatMoneyClean(cat.monthlyLimit, currency)}).`
+            : lang === 'hi'
+              ? `आपका ${cat.name} बजट ${catPct}% पूरा हो गया (${formatMoneyClean(spent, currency)} / ${formatMoneyClean(cat.monthlyLimit, currency)}).`
+              : `Your ${cat.name} budget is ${catPct}% used (${formatMoneyClean(spent, currency)} of ${formatMoneyClean(cat.monthlyLimit, currency)}).`,
+        calculationSource: `${cat.name} spent ÷ category monthly limit`,
+        actionLabel: 'Check category',
+        actionTo: '/app/expenses',
+      });
+      break;
+    }
+  }
+
+  // 2c. No-spend days tracker
+  const noSpend = computeNoSpendDays(curMonth, data.expenses, today);
+  if (noSpend.elapsedDays >= 3 && noSpend.noSpendDays > 0) {
+    insights.push({
+      id: `nospend-${curMonth}-${noSpend.noSpendDays}`,
+      tone: 'positive',
+      title: `${noSpend.noSpendDays} No-Spend Day${noSpend.noSpendDays === 1 ? '' : 's'} this month`,
+      message:
+        lang === 'hg'
+          ? `Is mahine ${noSpend.elapsedDays} dinon mein se ${noSpend.noSpendDays} din zero kharcha raha.`
+          : lang === 'hi'
+            ? `इस महीने ${noSpend.elapsedDays} दिनों में से ${noSpend.noSpendDays} दिन कोई खर्च नहीं हुआ।`
+            : `You had ${noSpend.noSpendDays} zero-expense day${noSpend.noSpendDays === 1 ? '' : 's'} out of ${noSpend.elapsedDays} elapsed days this month.`,
+      calculationSource: `${noSpend.elapsedDays} elapsed days − ${noSpend.spendingDays} spending days`,
+      actionLabel: 'View calendar',
+      actionTo: '/app/reports',
+    });
   }
 
   // 3. Equivalent time-period Category comparison (Day 1..dayOfMonth of this month vs Day 1..dayOfMonth of last month)

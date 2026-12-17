@@ -1,11 +1,36 @@
-export type LanguageCode = 'en' | 'hi' | 'hg';
+export type LanguageCode = 'en' | 'hi' | 'hg' | 'gu';
 export type CurrencyCode = 'INR' | 'USD';
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type PaymentMethod = 'upi' | 'cash' | 'card' | 'netbanking' | 'wallet' | 'other';
-export type TransactionType = 'expense' | 'refund' | 'transfer' | 'goal_contribution';
-export type FamilyRole = 'owner' | 'admin' | 'member' | 'restricted';
+export type TransactionType =
+  | 'expense'
+  | 'refund'
+  | 'transfer'
+  | 'goal_contribution'
+  | 'loan_given'
+  | 'loan_received'
+  | 'loan_repayment'
+  | 'interest'
+  | 'cc_payment';
+export type FamilyRole = 'owner' | 'admin' | 'editor' | 'member' | 'viewer' | 'restricted';
 export type SyncStatus = 'synced' | 'pending' | 'failed';
+export type EntrySource =
+  | 'manual'
+  | 'voice'
+  | 'notification'
+  | 'ocr'
+  | 'paste_alert'
+  | 'recurring'
+  | 'import';
+export type AccountKind =
+  | 'cash'
+  | 'savings'
+  | 'current'
+  | 'credit_card'
+  | 'wallet'
+  | 'asset'
+  | 'liability';
 
 export type StoreName =
   | 'Blinkit'
@@ -46,13 +71,13 @@ export const DEFAULT_CATEGORIES: string[] = [
   'Other',
 ];
 
-export const PAYMENT_METHODS: Array<{ id: PaymentMethod; en: string; hi: string; hg: string }> = [
-  { id: 'upi', en: 'UPI', hi: 'यूपीआई (UPI)', hg: 'UPI' },
-  { id: 'cash', en: 'Cash', hi: 'नकद (Cash)', hg: 'Cash' },
-  { id: 'card', en: 'Card', hi: 'कार्ड (Card)', hg: 'Card' },
-  { id: 'netbanking', en: 'Bank Transfer', hi: 'बैंक ट्रांसफर', hg: 'Bank Transfer' },
-  { id: 'wallet', en: 'Wallet', hi: 'वॉलेट', hg: 'Wallet' },
-  { id: 'other', en: 'Other', hi: 'अन्य', hg: 'Other' },
+export const PAYMENT_METHODS: Array<{ id: PaymentMethod; en: string; hi: string; hg: string; gu: string }> = [
+  { id: 'upi', en: 'UPI', hi: 'यूपीआई (UPI)', hg: 'UPI', gu: 'UPI' },
+  { id: 'cash', en: 'Cash', hi: 'नकद (Cash)', hg: 'Cash', gu: 'રોકડ (Cash)' },
+  { id: 'card', en: 'Card', hi: 'कार्ड (Card)', hg: 'Card', gu: 'કાર્ડ (Card)' },
+  { id: 'netbanking', en: 'Bank Transfer', hi: 'बैंक ट्रांसफर', hg: 'Bank Transfer', gu: 'બેંક ટ્રાન્સફર' },
+  { id: 'wallet', en: 'Wallet', hi: 'वॉलेट', hg: 'Wallet', gu: 'વોલેટ' },
+  { id: 'other', en: 'Other', hi: 'अन्य', hg: 'Other', gu: 'અન્ય' },
 ];
 
 export const GROCERY_UNITS = [
@@ -122,6 +147,106 @@ export interface UserProfile {
   monthlyBudgets: Record<string, number>;
   primaryGoals: string[];
   dismissedInsights: string[];
+  simpleMode?: boolean;
+  quickVoiceSave?: boolean;
+  voiceModeConsent?: boolean;
+  favoriteCategories?: string[];
+  dashboardSections?: DashboardSectionPrefs;
+}
+
+export interface DashboardSectionPrefs {
+  showPendingApprovals: boolean;
+  showQuickCategories: boolean;
+  showRecentTransactions: boolean;
+  showUpcomingBills: boolean;
+  showBachatDost: boolean;
+  showActiveGoal: boolean;
+}
+
+export interface FinanceAccount {
+  id: string;
+  name: string;
+  kind: AccountKind;
+  openingBalance: number;
+  creditLimit?: number | null;
+  upiEnabled: boolean;
+  isDefault?: boolean;
+  isArchived?: boolean;
+  notes?: string;
+}
+
+export interface UdharRepayment {
+  id: string;
+  amount: number;
+  interestAmount?: number;
+  date: string;
+  accountId?: string | null;
+  paymentMethod?: PaymentMethod;
+  note?: string;
+}
+
+export interface UdharEntry {
+  id: string;
+  personName: string;
+  direction: 'given' | 'received';
+  principalAmount: number;
+  repaidAmount: number;
+  interestAmount?: number;
+  entryDate: string;
+  dueDate?: string | null;
+  status: 'open' | 'partial' | 'settled';
+  accountId?: string | null;
+  paymentMethod?: PaymentMethod;
+  notes?: string;
+  repayments: UdharRepayment[];
+  clientMutationId?: string;
+}
+
+export interface RecurringRule {
+  id: string;
+  description: string;
+  amount: number;
+  category: string;
+  transactionType: 'expense' | 'income' | 'transfer';
+  paymentMethod: PaymentMethod;
+  accountId?: string | null;
+  frequency: 'daily' | 'weekly' | 'monthly' | 'yearly';
+  dayOfMonth?: number | null;
+  nextDueDate: string;
+  active: boolean;
+  notes?: string;
+}
+
+export interface BackupSettings {
+  connectedEmail: string | null;
+  frequency: 'off' | 'daily' | 'weekly' | 'monthly' | 'manual';
+  preferredTime: string; // HH:mm in user timezone
+  dayOfWeek: number; // 0..6
+  dayOfMonth: number; // 1..31
+  wifiOnly: boolean;
+  timezone: string;
+  retentionDaily: number;
+  retentionWeekly: number;
+  retentionMonthly: number;
+  autoCleanup: boolean;
+  lastBackupAt: string | null;
+  lastBackupSizeBytes: number | null;
+  lastBackupStatus: 'verified' | 'failed' | 'in_progress' | null;
+  lastBackupError: string | null;
+}
+
+export interface BackupHistoryRecord {
+  id: string;
+  backupScope: 'server_synced' | 'device_local';
+  frequencyBucket: 'daily' | 'weekly' | 'monthly' | 'manual';
+  fileName: string;
+  driveFileId?: string | null;
+  sizeBytes: number;
+  recordCounts: Record<string, number>;
+  checksumSha256: string;
+  status: 'verified' | 'failed' | 'deleted';
+  errorMessage?: string | null;
+  createdAt: string;
 }
 
 export interface ExpenseCategory {
@@ -161,6 +286,14 @@ export interface ExpenseEntry {
   billHash?: string | null;
   clientMutationId?: string;
   syncStatus?: SyncStatus;
+  accountId?: string | null;
+  toAccountId?: string | null;
+  merchant?: string;
+  personName?: string;
+  entrySource?: EntrySource;
+  confidenceScore?: number;
+  udharEntryId?: string | null;
+  time?: string;
 }
 
 export interface GoalTransaction {
@@ -382,7 +515,7 @@ export interface FamilyInvite {
   familyId: string;
   invitedEmail?: string | null;
   inviteCode: string;
-  role: 'admin' | 'member' | 'restricted';
+  role: 'admin' | 'editor' | 'member' | 'viewer' | 'restricted';
   status: 'pending' | 'accepted' | 'revoked' | 'expired';
   expiresAt: string;
 }
@@ -415,4 +548,10 @@ export interface AppDataState {
   offers: OfferEntry[];
   familyGroup: FamilyGroup | null;
   localFamilyLabels: string[];
+  accounts?: FinanceAccount[];
+  udharEntries?: UdharEntry[];
+  recurringRules?: RecurringRule[];
+  merchantCategoryRules?: Record<string, string>;
+  backupSettings?: BackupSettings;
+  backupHistory?: BackupHistoryRecord[];
 }

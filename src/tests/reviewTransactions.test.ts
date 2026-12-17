@@ -1,19 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractAlertDateIso,
+  extractAlertDateResult,
+  findDuplicateMatchesForDraft,
+  flagDraftsAgainstExistingExpenses,
+  isValidIsoCalendarDate,
   mergeOrFlagReviewDraft,
   parsePastedBankAlertText,
   parsePaymentNotificationAlert,
   sanitizeMerchantName,
 } from '@/lib/paymentNotificationParser';
 import {
+  approveBulkReviewDrafts,
   approveReviewDraft,
   clearAuthenticatedReviewDataOnSignOut,
   clearReviewDataForScope,
+  getBulkSelectableDrafts,
+  ignoreDraftInStore,
   ingestSanitizedDraftsForScope,
   ingestSingleDraftWithOutcome,
+  isDraftBulkSelectable,
   loadReviewDrafts,
+  updateDraftInStore,
 } from '@/lib/reviewTransactionsStore';
+import { formatIndianDate } from '@/lib/format';
 import { computeMonthlyFinancialSummary } from '@/lib/finance';
 import { createDefaultAppState } from '@/lib/migrationV1';
 import type { ExpenseEntry } from '@/types/domain';
@@ -455,5 +465,394 @@ describe('payment notification parser & review transactions safety', () => {
       expect(r.ok, `expected rejection for: ${text}`).toBe(false);
       if (!r.ok) expect(r.reason).toBe(expectedReason);
     }
+  });
+
+  it('excludes flagged duplicates from Select All and bulk approval while letting distinct same-amount payments save separately', async () => {
+    const storage = createMemoryStorage();
+    const expenses: ExpenseEntry[] = [];
+    const inFlight = new Set<string>();
+    const succeededMutationIds = new Set<string>();
+
+    // One clean alert + two same-amount alerts without matching ref
+    const clean = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹750.00 to BigBasket',
+      text: 'UPI Ref 555566667777',
+      timestampMs: baseTime,
+      enabledSourceIds: ['gpay'],
+    })!;
+    const dupA = parsePaymentNotificationAlert({
+      packageName: 'com.phonepe.app',
+      title: 'Paid ₹200.00 to Auto',
+      text: 'Payment successful',
+      timestampMs: baseTime,
+      enabledSourceIds: ['phonepe'],
+    })!;
+    const dupB = parsePaymentNotificationAlert({
+      packageName: 'com.snapwork.hdfc',
+      title: 'HDFC Bank',
+      text: 'Rs. 200.00 debited via UPI',
+      timestampMs: baseTime + 30_000,
+      enabledSourceIds: ['hdfc'],
+    })!;
+
+    const ingested = ingestSanitizedDraftsForScope({
+      scopeId: 'guest',
+      incoming: [clean, dupA, dupB],
+      existingExpenses: expenses,
+      storage,
+    });
+    expect(ingested).toHaveLength(3);
+
+    // Select All helper excludes both flagged duplicate rows
+    const selectable = getBulkSelectableDrafts(ingested);
+    expect(selectable.map((d) => d.id)).toEqual([clean.id]);
+    const storedDupA = ingested.find((d) => d.id === dupA.id)!;
+    const storedDupB = ingested.find((d) => d.id === dupB.id)!;
+    expect(isDraftBulkSelectable(storedDupA)).toBe(false);
+    expect(isDraftBulkSelectable(storedDupB)).toBe(false);
+
+    // Comparison helper exposes amount, date, merchant, source for Review duplicate
+    const matchesForA = findDuplicateMatchesForDraft(storedDupA, ingested, expenses);
+    expect(matchesForA).toHaveLength(1);
+    expect(matchesForA[0]).toMatchObject({
+      kind: 'pending_alert',
+      amount: 200,
+      date: storedDupB.date,
+      sourceLabel: 'HDFC Bank',
+    });
+
+    // Approval logic itself blocks bulk approval even if flagged IDs are forced in
+    let calls = 0;
+    const addExpense = async (entry: Omit<ExpenseEntry, 'id'>) => {
+      calls += 1;
+      const saved: ExpenseEntry = { ...entry, id: `exp-${calls}` };
+      expenses.push(saved);
+      return { ok: true, createdId: saved.id };
+    };
+
+    const bulkRes = await approveBulkReviewDrafts({
+      drafts: ingested,
+      selectedIds: ingested.map((d) => d.id),
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      storage,
+    });
+    expect(bulkRes.approvedIds).toEqual([clean.id]);
+    expect(bulkRes.skippedDuplicateIds.sort()).toEqual([dupA.id, dupB.id].sort());
+    expect(expenses).toHaveLength(1);
+    expect(calls).toBe(1);
+
+    // Direct single-approve without explicit confirmation is also refused
+    const blockedSingle = await approveReviewDraft({
+      draft: storedDupA,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      mode: 'single',
+      confirmSeparateExpense: false,
+      storage,
+    });
+    expect(blockedSingle.ok).toBe(false);
+    expect(blockedSingle.errorCode).toBe('duplicate_review_required');
+    expect(expenses).toHaveLength(1);
+
+    // Explicit "Save as separate expense" succeeds for dupA, then dupB matches existing expense
+    const saveA = await approveReviewDraft({
+      draft: storedDupA,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      mode: 'single',
+      confirmSeparateExpense: true,
+      storage,
+    });
+    expect(saveA.ok).toBe(true);
+    expect(expenses).toHaveLength(2);
+    const updatedB = saveA.remainingDrafts.find((d) => d.id === dupB.id)!;
+    expect(updatedB.possibleDuplicate).toBe(true);
+    expect(updatedB.duplicateReason).toBe('existing_expense');
+
+    const matchesForB = findDuplicateMatchesForDraft(updatedB, saveA.remainingDrafts, expenses);
+    expect(matchesForB).toHaveLength(1);
+    expect(matchesForB[0]).toMatchObject({
+      kind: 'existing_expense',
+      amount: 200,
+      date: storedDupA.date,
+      merchant: storedDupA.merchant,
+    });
+
+    // User explicitly confirms dupB is a distinct payment -> saved separately too!
+    const saveB = await approveReviewDraft({
+      draft: updatedB,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      mode: 'single',
+      confirmSeparateExpense: true,
+      storage,
+    });
+    expect(saveB.ok).toBe(true);
+    expect(expenses).toHaveLength(3);
+    expect(saveB.remainingDrafts).toHaveLength(0);
+  });
+
+  it('handles partial batch failure with safe retry and unflags sole remaining sibling when ignored', async () => {
+    const storage = createMemoryStorage();
+    const expenses: ExpenseEntry[] = [];
+    const inFlight = new Set<string>();
+    const succeededMutationIds = new Set<string>();
+
+    const first = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹120.00 to Chai',
+      text: 'UPI Ref 123400001111',
+      timestampMs: baseTime,
+      enabledSourceIds: ['gpay'],
+    })!;
+    const second = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹340.00 to Swiggy',
+      text: 'UPI Ref 123400002222',
+      timestampMs: baseTime + 10_000,
+      enabledSourceIds: ['gpay'],
+    })!;
+
+    const list = ingestSanitizedDraftsForScope({
+      scopeId: 'guest',
+      incoming: [first, second],
+      existingExpenses: expenses,
+      storage,
+    });
+
+    let shouldFailSwiggy = true;
+    let insertCount = 0;
+    const flakyAddExpense = async (entry: Omit<ExpenseEntry, 'id'>) => {
+      if (shouldFailSwiggy && entry.amount === 340) {
+        return { ok: false, error: 'Temporary failure' };
+      }
+      insertCount += 1;
+      const saved: ExpenseEntry = { ...entry, id: `ok-${insertCount}` };
+      expenses.push(saved);
+      return { ok: true, createdId: saved.id };
+    };
+
+    const batch = await approveBulkReviewDrafts({
+      drafts: list,
+      selectedIds: [first.id, second.id],
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense: flakyAddExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      storage,
+    });
+    expect(batch.approvedIds).toEqual([first.id]);
+    expect(batch.failed.map((f) => f.id)).toEqual([second.id]);
+    expect(batch.remainingDrafts.map((d) => d.id)).toEqual([second.id]);
+    expect(expenses).toHaveLength(1);
+
+    // Retry saves second item; retrying first mutation ID does not duplicate
+    shouldFailSwiggy = false;
+    const retrySecond = await approveReviewDraft({
+      draft: batch.remainingDrafts[0]!,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense: flakyAddExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      storage,
+    });
+    expect(retrySecond.ok).toBe(true);
+    expect(expenses).toHaveLength(2);
+
+    const dupRetryFirst = await approveReviewDraft({
+      draft: first,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: [],
+      addExpense: flakyAddExpense,
+      inFlightIds: inFlight,
+      succeededMutationIds,
+      storage,
+    });
+    expect(dupRetryFirst.ok).toBe(true);
+    expect(dupRetryFirst.alreadySaved).toBe(true);
+    expect(insertCount).toBe(2);
+
+    // Ignoring one of two pending duplicates unflags the remaining sole sibling
+    const noRef1 = parsePaymentNotificationAlert({
+      packageName: 'com.phonepe.app',
+      title: 'Paid ₹90.00 to Juice Shop',
+      text: 'Payment successful',
+      timestampMs: baseTime,
+      enabledSourceIds: ['phonepe'],
+    })!;
+    const noRef2 = parsePaymentNotificationAlert({
+      packageName: 'com.snapwork.hdfc',
+      title: 'HDFC Bank',
+      text: 'Rs. 90.00 debited via UPI',
+      timestampMs: baseTime + 5_000,
+      enabledSourceIds: ['hdfc'],
+    })!;
+    const dupList = ingestSanitizedDraftsForScope({
+      scopeId: 'guest',
+      incoming: [noRef1, noRef2],
+      existingExpenses: expenses,
+      storage,
+    });
+    expect(dupList.every((d) => d.possibleDuplicate)).toBe(true);
+    const afterIgnore = ignoreDraftInStore('guest', noRef1.id, storage, expenses);
+    expect(afterIgnore).toHaveLength(1);
+    expect(afterIgnore[0]?.possibleDuplicate).toBe(false);
+    expect(flagDraftsAgainstExistingExpenses(afterIgnore, expenses)[0]?.possibleDuplicate).toBe(false);
+
+    // Pasting two ₹500 SMS alerts from different dates back-to-back must NOT flag as duplicate
+    const sms10 = parsePastedBankAlertText({
+      text: 'Rs. 500.00 debited to Shop A on 10-Dec-2026.',
+      timestampMs: baseTime,
+    });
+    const sms12 = parsePastedBankAlertText({
+      text: 'Rs. 500.00 debited to Shop B on 12-Dec-2026.',
+      timestampMs: baseTime + 10_000,
+    });
+    expect(sms10.ok && sms12.ok).toBe(true);
+    if (sms10.ok && sms12.ok) {
+      const m1 = mergeOrFlagReviewDraft([], [], sms10.draft);
+      const m2 = mergeOrFlagReviewDraft(m1.drafts, [], sms12.draft);
+      expect(m2.outcome).toBe('added');
+      expect(m2.drafts).toHaveLength(2);
+      expect(m2.drafts.every((d) => !d.possibleDuplicate)).toBe(true);
+    }
+  });
+
+  it('preserves India-timezone transaction date for pasted alerts and requires Confirm date when missing or unclear', async () => {
+    const storage = createMemoryStorage();
+    const pasteTimeDec16 = Date.parse('2026-12-16T12:40:00.000Z'); // 16 Dec 2026 18:10 IST
+
+    // 12 Dec SMS pasted on 16 Dec -> preview date AND saved expense date BOTH 12 Dec 2026
+    const smsDec12 = parsePastedBankAlertText({
+      text: 'Rs. 640.00 debited from A/c XXXX1234 to BigBasket on 12-Dec-2026. UPI Ref 435012121212.',
+      timestampMs: pasteTimeDec16,
+      timeZone: 'Asia/Kolkata',
+    });
+    expect(smsDec12.ok).toBe(true);
+    if (!smsDec12.ok) return;
+    expect(smsDec12.draft.date).toBe('2026-12-12');
+    expect(smsDec12.draft.dateNeedsConfirmation).toBe(false);
+    expect(formatIndianDate(smsDec12.draft.date, 'Asia/Kolkata')).toContain('12 Dec 2026');
+
+    const expenses: ExpenseEntry[] = [];
+    ingestSingleDraftWithOutcome({
+      scopeId: 'guest',
+      incoming: smsDec12.draft,
+      existingExpenses: expenses,
+      storage,
+    });
+    const approvedDec12 = await approveReviewDraft({
+      draft: smsDec12.draft,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense: async (entry) => {
+        const created: ExpenseEntry = { ...entry, id: 'saved-dec12' };
+        expenses.push(created);
+        return { ok: true, createdId: created.id };
+      },
+      inFlightIds: new Set(),
+      storage,
+    });
+    expect(approvedDec12.ok).toBe(true);
+    expect(expenses[0]?.date).toBe('2026-12-12');
+    expect(formatIndianDate(expenses[0]!.date, 'Asia/Kolkata')).toContain('12 Dec 2026');
+
+    // IST timezone rollover check: 15 Dec 2026 20:00 UTC = 16 Dec 2026 01:30 IST
+    const istMidnightRollover = Date.parse('2026-12-15T20:00:00.000Z');
+    const liveNotif = parsePaymentNotificationAlert({
+      packageName: 'com.google.android.apps.nbu.paisa.user',
+      title: 'Paid ₹80.00 to Metro',
+      text: 'UPI Ref 777788889999',
+      timestampMs: istMidnightRollover,
+      enabledSourceIds: ['gpay'],
+      timeZone: 'Asia/Kolkata',
+    })!;
+    expect(liveNotif.date).toBe('2026-12-16');
+
+    // Yearless "12 Dec" -> infers 2026-12-12 and asks user to confirm year
+    const yearless = extractAlertDateResult('debited on 12 Dec', pasteTimeDec16, 'Asia/Kolkata');
+    expect(yearless).toEqual({
+      date: '2026-12-12',
+      needsConfirmation: true,
+      source: 'inferred_year',
+    });
+    // Yearless in January for December SMS -> infers previous year
+    const janRef = Date.parse('2027-01-02T05:00:00.000Z');
+    expect(extractAlertDateResult('debited on 30 Dec', janRef, 'Asia/Kolkata')).toEqual({
+      date: '2026-12-30',
+      needsConfirmation: true,
+      source: 'inferred_year',
+    });
+    // Month-first full date
+    expect(extractAlertDateIso('Paid on Dec 12, 2026')).toBe('2026-12-12');
+    expect(isValidIsoCalendarDate('2026-02-30')).toBe(false);
+
+    // Missing date in pasted alert -> date is '', NOT paste date, blocked from approval until confirmed
+    const noDateSms = parsePastedBankAlertText({
+      text: 'Rs. 310.00 debited to Zomato. Payment successful.',
+      timestampMs: pasteTimeDec16,
+      timeZone: 'Asia/Kolkata',
+    });
+    expect(noDateSms.ok).toBe(true);
+    if (!noDateSms.ok) return;
+    expect(noDateSms.draft.date).toBe('');
+    expect(noDateSms.draft.dateNeedsConfirmation).toBe(true);
+    expect(noDateSms.draft.dateSource).toBe('missing');
+    expect(isDraftBulkSelectable(noDateSms.draft)).toBe(false);
+
+    ingestSingleDraftWithOutcome({
+      scopeId: 'guest',
+      incoming: noDateSms.draft,
+      existingExpenses: expenses,
+      storage,
+    });
+    const blockedNoDate = await approveReviewDraft({
+      draft: noDateSms.draft,
+      scopeId: 'guest',
+      memberLabel: 'Me',
+      existingExpenses: expenses,
+      addExpense: async () => ({ ok: true, createdId: 'should-not-happen' }),
+      inFlightIds: new Set(),
+      storage,
+    });
+    expect(blockedNoDate.ok).toBe(false);
+    expect(blockedNoDate.errorCode).toBe('date_confirmation_required');
+
+    // User confirms date -> now selectable & approvable with confirmed date
+    const afterConfirm = updateDraftInStore(
+      'guest',
+      noDateSms.draft.id,
+      { date: '2026-12-12' },
+      storage,
+      expenses,
+    );
+    const confirmedDraft = afterConfirm.find((d) => d.id === noDateSms.draft.id)!;
+    expect(confirmedDraft.date).toBe('2026-12-12');
+    expect(confirmedDraft.dateNeedsConfirmation).toBe(false);
+    expect(isDraftBulkSelectable(confirmedDraft)).toBe(true);
   });
 });

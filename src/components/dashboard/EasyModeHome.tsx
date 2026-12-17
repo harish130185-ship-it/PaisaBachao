@@ -4,6 +4,7 @@ import {
   Camera,
   Eye,
   EyeOff,
+  Mic,
   PlusCircle,
   ReceiptIndianRupee,
   Scale,
@@ -25,6 +26,7 @@ interface EasyModeHomeProps {
   onToggleHide: () => void;
   onExitEasyMode: () => void;
   onOpenAddExpense: () => void;
+  onOpenVoiceEntry?: () => void;
 }
 
 export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
@@ -37,6 +39,7 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
   onToggleHide,
   onExitEasyMode,
   onOpenAddExpense,
+  onOpenVoiceEntry,
 }) => {
   const greeting = getTimeGreeting(lang, name, timezone);
   const masked = '₹ •••••';
@@ -131,6 +134,22 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
 
       {/* 5 Huge Easy-to-Tap Actions with Step-by-step Guidance */}
       <section aria-label="Easy Actions" className="space-y-3">
+        {onOpenVoiceEntry ? (
+          <button
+            type="button"
+            onClick={onOpenVoiceEntry}
+            className="flex min-h-[82px] w-full items-center gap-4 rounded-2xl bg-[var(--pb-mic-accent,#E65100)] px-6 py-4 text-left text-white shadow-md hover:opacity-95"
+          >
+            <Mic className="h-9 w-9 shrink-0" />
+            <div>
+              <div className="text-xl font-extrabold">Bolkar Entry Karein</div>
+              <div className="text-sm text-orange-100">
+                Bas boliye, hisaab ho jayega
+              </div>
+            </div>
+          </button>
+        ) : null}
+
         <button
           type="button"
           onClick={onOpenAddExpense}

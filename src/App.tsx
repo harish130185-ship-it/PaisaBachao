@@ -5,6 +5,7 @@ import { DataProvider } from '@/context/DataContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { ToastContainer } from '@/components/common/Toast';
 import { ErrorBoundary } from '@/components/common/ErrorBoundary';
+import { AppLockGate } from '@/components/security/AppLockGate';
 import { hasOAuthCallbackParams } from '@/lib/authCallback';
 
 import { LandingPage } from '@/pages/public/LandingPage';
@@ -25,6 +26,9 @@ const OnboardingPage = lazy(() =>
 );
 const ExpensesPage = lazy(() =>
   import('@/pages/app/ExpensesPage').then((m) => ({ default: m.ExpensesPage })),
+);
+const AccountsUdharPage = lazy(() =>
+  import('@/pages/app/AccountsUdharPage').then((m) => ({ default: m.AccountsUdharPage })),
 );
 const GoalsPage = lazy(() =>
   import('@/pages/app/GoalsPage').then((m) => ({ default: m.GoalsPage })),
@@ -97,6 +101,7 @@ export const App: React.FC = () => (
     <ThemeProvider>
       <AuthProvider>
         <DataProvider>
+          <AppLockGate>
           <BrowserRouter>
             <Routes>
               {/* Public Website */}
@@ -135,6 +140,14 @@ export const App: React.FC = () => (
                 element={
                   <RequireAppAccess>
                     <ExpensesPage />
+                  </RequireAppAccess>
+                }
+              />
+              <Route
+                path="/app/accounts"
+                element={
+                  <RequireAppAccess>
+                    <AccountsUdharPage />
                   </RequireAppAccess>
                 }
               />
@@ -239,6 +252,7 @@ export const App: React.FC = () => (
             </Routes>
             <ToastContainer />
           </BrowserRouter>
+          </AppLockGate>
         </DataProvider>
       </AuthProvider>
     </ThemeProvider>

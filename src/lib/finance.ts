@@ -1,8 +1,10 @@
 import type {
   ExpenseEntry,
+  FinanceAccount,
   IncomeEntry,
   PaymentMethod,
   SavingsGoal,
+  UdharEntry,
   UserProfile,
 } from '@/types/domain';
 import { currentMonthPrefix, todayIso } from './format';
@@ -99,6 +101,10 @@ export interface PeriodFinancialSummary {
   netExpenses: number;
   transfersTotal: number;
   goalContributionsTotal: number;
+  loansGivenTotal: number;
+  loansReceivedTotal: number;
+  loanRepaymentsTotal: number;
+  ccPaymentsTotal: number;
   actualDealSavings: number;
   budgetAmount: number;
   budgetSource: MonthlyBudgetResolution['source'];
@@ -117,7 +123,8 @@ export interface PeriodFinancialSummary {
 /**
  * Computes strictly accurate monthly financial figures.
  * - Refunds reduce netExpenses.
- * - Transfers & goal contributions are tracked separately and never double-counted as spending or income.
+ * - Transfers, goal contributions, loan principal, loan repayments, and credit card
+ *   bill payments are tracked separately so they are NEVER double-counted as spending or income.
  */
 export function computeMonthlyFinancialSummary(params: {
   monthPrefix: string;
@@ -134,6 +141,10 @@ export function computeMonthlyFinancialSummary(params: {
   let refundsPaise = 0;
   let transfersPaise = 0;
   let goalContribFromExpensesPaise = 0;
+  let loansGivenPaise = 0;
+  let loansReceivedPaise = 0;
+  let loanRepaymentsPaise = 0;
+  let ccPaymentsPaise = 0;
   let dealSavingsPaise = 0;
 
   const categoryPaise = new Map<string, number>();
@@ -152,6 +163,22 @@ export function computeMonthlyFinancialSummary(params: {
     }
     if (txType === 'goal_contribution') {
       goalContribFromExpensesPaise += amtPaise;
+      continue;
+    }
+    if (txType === 'loan_given') {
+      loansGivenPaise += amtPaise;
+      continue;
+    }
+    if (txType === 'loan_received') {
+      loansReceivedPaise += amtPaise;
+      continue;
+    }
+    if (txType === 'loan_repayment') {
+      loanRepaymentsPaise += amtPaise;
+      continue;
+    }
+    if (txType === 'cc_payment') {
+      ccPaymentsPaise += amtPaise;
       continue;
     }
     if (txType === 'refund') {
@@ -253,6 +280,10 @@ export function computeMonthlyFinancialSummary(params: {
     netExpenses: fromPaise(netExpensesPaise),
     transfersTotal: fromPaise(transfersPaise),
     goalContributionsTotal,
+    loansGivenTotal: fromPaise(loansGivenPaise),
+    loansReceivedTotal: fromPaise(loansReceivedPaise),
+    loanRepaymentsTotal: fromPaise(loanRepaymentsPaise),
+    ccPaymentsTotal: fromPaise(ccPaymentsPaise),
     actualDealSavings: fromPaise(dealSavingsPaise),
     budgetAmount: budgetRes.amount,
     budgetSource: budgetRes.source,
@@ -267,7 +298,8 @@ export function computeMonthlyFinancialSummary(params: {
 }
 
 /**
- * Evaluates a date range (for Reports: Today, This Week, This Month, Last Month, Custom Range, Financial Year).
+ * Evaluates a date range (for Reports: Today, Yesterday, This Week, Last Week,
+ * This Month, Last Month, Calendar Year, Custom Range, Financial Year).
  */
 export function computeDateRangeSummary(params: {
   startDate: string;
@@ -282,6 +314,10 @@ export function computeDateRangeSummary(params: {
   netExpenses: number;
   transfersTotal: number;
   goalContributionsTotal: number;
+  loansGivenTotal: number;
+  loansReceivedTotal: number;
+  loanRepaymentsTotal: number;
+  ccPaymentsTotal: number;
   actualDealSavings: number;
   netBalance: number;
   categoryTotals: Array<{ category: string; amount: number }>;
@@ -297,6 +333,10 @@ export function computeDateRangeSummary(params: {
   let refundPaise = 0;
   let transferPaise = 0;
   let goalExpPaise = 0;
+  let loansGivenPaise = 0;
+  let loansReceivedPaise = 0;
+  let loanRepaymentsPaise = 0;
+  let ccPaymentsPaise = 0;
   let dealPaise = 0;
   const catMap = new Map<string, number>();
   const pmMap = new Map<PaymentMethod, number>();
@@ -312,6 +352,22 @@ export function computeDateRangeSummary(params: {
     }
     if (txType === 'goal_contribution') {
       goalExpPaise += amt;
+      continue;
+    }
+    if (txType === 'loan_given') {
+      loansGivenPaise += amt;
+      continue;
+    }
+    if (txType === 'loan_received') {
+      loansReceivedPaise += amt;
+      continue;
+    }
+    if (txType === 'loan_repayment') {
+      loanRepaymentsPaise += amt;
+      continue;
+    }
+    if (txType === 'cc_payment') {
+      ccPaymentsPaise += amt;
       continue;
     }
     if (txType === 'refund') {
@@ -350,6 +406,10 @@ export function computeDateRangeSummary(params: {
     netExpenses: fromPaise(netExpensesPaise),
     transfersTotal: fromPaise(transferPaise),
     goalContributionsTotal: fromPaise(Math.max(0, goalExpPaise + goalTxPaise)),
+    loansGivenTotal: fromPaise(loansGivenPaise),
+    loansReceivedTotal: fromPaise(loansReceivedPaise),
+    loanRepaymentsTotal: fromPaise(loanRepaymentsPaise),
+    ccPaymentsTotal: fromPaise(ccPaymentsPaise),
     actualDealSavings: fromPaise(dealPaise),
     netBalance: fromPaise(incomePaise - netExpensesPaise),
     categoryTotals: Array.from(catMap.entries())
@@ -381,4 +441,198 @@ export function getIndianFinancialYearRange(today: string): {
     endDate: `${fyEndYear}-03-31`,
     label: `FY ${fyStartYear}-${String(fyEndYear).slice(-2)}`,
   };
+}
+
+export interface AccountBalanceItem {
+  account: FinanceAccount;
+  balance: number; // For credit_card/liability, positive = outstanding debt owed
+  isLiability: boolean;
+}
+
+/**
+ * Computes exact live balance per account using integer paise arithmetic.
+ * - Asset accounts (cash, savings, current, wallet, asset): opening + inflows - outflows.
+ * - Credit cards / liabilities: opening owed + charges/expenses - bill payments/refunds.
+ * - Credit card bill payment (cc_payment) moves cash from source bank (accountId) to card
+ *   (toAccountId) WITHOUT creating a second expense.
+ */
+export function computeAccountBalances(
+  accounts: FinanceAccount[],
+  expenses: ExpenseEntry[],
+  incomes: IncomeEntry[],
+): AccountBalanceItem[] {
+  const active = accounts.filter((a) => !a.isArchived);
+  const paiseMap = new Map<string, number>();
+  const kindMap = new Map<string, FinanceAccount['kind']>();
+  for (const acc of active) {
+    paiseMap.set(acc.id, toPaise(acc.openingBalance));
+    kindMap.set(acc.id, acc.kind);
+  }
+
+  const defaultBank =
+    active.find((a) => a.isDefault && (a.kind === 'savings' || a.kind === 'current')) ??
+    active.find((a) => a.kind === 'savings' || a.kind === 'current') ??
+    active[0];
+  const defaultCash = active.find((a) => a.kind === 'cash');
+
+  for (const inc of incomes) {
+    const target = inc.paymentMethod === 'cash' && defaultCash ? defaultCash : defaultBank;
+    if (target) {
+      const k = kindMap.get(target.id);
+      if (k !== 'credit_card' && k !== 'liability') {
+        paiseMap.set(target.id, (paiseMap.get(target.id) ?? 0) + toPaise(inc.amount));
+      }
+    }
+  }
+
+  for (const e of expenses) {
+    const amt = Math.max(0, toPaise(e.amount));
+    const tx = e.transactionType ?? 'expense';
+    const srcId =
+      e.accountId && paiseMap.has(e.accountId)
+        ? e.accountId
+        : e.paymentMethod === 'cash' && defaultCash
+          ? defaultCash.id
+          : e.paymentMethod === 'card'
+            ? (active.find((a) => a.kind === 'credit_card')?.id ?? defaultBank?.id)
+            : defaultBank?.id;
+    const dstId = e.toAccountId && paiseMap.has(e.toAccountId) ? e.toAccountId : null;
+
+    if (tx === 'transfer' || tx === 'cc_payment') {
+      if (srcId) {
+        const srcKind = kindMap.get(srcId);
+        const delta = srcKind === 'credit_card' || srcKind === 'liability' ? amt : -amt;
+        paiseMap.set(srcId, (paiseMap.get(srcId) ?? 0) + delta);
+      }
+      if (dstId) {
+        const dstKind = kindMap.get(dstId);
+        const delta = dstKind === 'credit_card' || dstKind === 'liability' ? -amt : amt;
+        paiseMap.set(dstId, (paiseMap.get(dstId) ?? 0) + delta);
+      }
+      continue;
+    }
+
+    if (!srcId) continue;
+    const srcKind = kindMap.get(srcId);
+    const isLiab = srcKind === 'credit_card' || srcKind === 'liability';
+    if (tx === 'expense' || tx === 'interest' || tx === 'loan_given' || tx === 'goal_contribution') {
+      paiseMap.set(srcId, (paiseMap.get(srcId) ?? 0) + (isLiab ? amt : -amt));
+    } else if (tx === 'refund' || tx === 'loan_received' || tx === 'loan_repayment') {
+      paiseMap.set(srcId, (paiseMap.get(srcId) ?? 0) + (isLiab ? -amt : amt));
+    }
+  }
+
+  return active.map((account) => {
+    const isLiability = account.kind === 'credit_card' || account.kind === 'liability';
+    return {
+      account,
+      balance: fromPaise(paiseMap.get(account.id) ?? 0),
+      isLiability,
+    };
+  });
+}
+
+export interface UdharPersonLedger {
+  personName: string;
+  totalGivenOpen: number;
+  totalReceivedOpen: number;
+  netReceivable: number; // >0 = they owe you; <0 = you owe them
+  entryCount: number;
+}
+
+export function computeUdharSummary(entries: UdharEntry[]): {
+  totalReceivable: number;
+  totalPayable: number;
+  netPosition: number;
+  byPerson: UdharPersonLedger[];
+} {
+  let receivableP = 0;
+  let payableP = 0;
+  const map = new Map<string, { name: string; givenP: number; recvP: number; count: number }>();
+
+  for (const u of entries) {
+    if (u.status === 'settled') continue;
+    const openP = Math.max(0, toPaise(u.principalAmount - u.repaidAmount));
+    if (openP === 0) continue;
+    const key = u.personName.trim().toLowerCase();
+    const cur = map.get(key) ?? { name: u.personName.trim(), givenP: 0, recvP: 0, count: 0 };
+    cur.count += 1;
+    if (u.direction === 'given') {
+      cur.givenP += openP;
+      receivableP += openP;
+    } else {
+      cur.recvP += openP;
+      payableP += openP;
+    }
+    map.set(key, cur);
+  }
+
+  const byPerson: UdharPersonLedger[] = Array.from(map.values())
+    .map((p) => ({
+      personName: p.name,
+      totalGivenOpen: fromPaise(p.givenP),
+      totalReceivedOpen: fromPaise(p.recvP),
+      netReceivable: fromPaise(p.givenP - p.recvP),
+      entryCount: p.count,
+    }))
+    .sort((a, b) => Math.abs(b.netReceivable) - Math.abs(a.netReceivable));
+
+  return {
+    totalReceivable: fromPaise(receivableP),
+    totalPayable: fromPaise(payableP),
+    netPosition: fromPaise(receivableP - payableP),
+    byPerson,
+  };
+}
+
+export function computeNetWorth(params: {
+  accounts: FinanceAccount[];
+  expenses: ExpenseEntry[];
+  incomes: IncomeEntry[];
+  udharEntries: UdharEntry[];
+}): {
+  assetsTotal: number;
+  liabilitiesTotal: number;
+  udharReceivable: number;
+  udharPayable: number;
+  netWorth: number;
+} {
+  const balances = computeAccountBalances(params.accounts, params.expenses, params.incomes);
+  let assetsP = 0;
+  let liabilitiesP = 0;
+  for (const b of balances) {
+    if (b.isLiability) {
+      liabilitiesP += Math.max(0, toPaise(b.balance));
+    } else {
+      assetsP += toPaise(b.balance);
+    }
+  }
+  const udhar = computeUdharSummary(params.udharEntries);
+  const netP = assetsP + toPaise(udhar.totalReceivable) - liabilitiesP - toPaise(udhar.totalPayable);
+  return {
+    assetsTotal: fromPaise(assetsP),
+    liabilitiesTotal: fromPaise(liabilitiesP),
+    udharReceivable: udhar.totalReceivable,
+    udharPayable: udhar.totalPayable,
+    netWorth: fromPaise(netP),
+  };
+}
+
+export function computeNoSpendDays(
+  monthPrefix: string,
+  expenses: ExpenseEntry[],
+  referenceToday: string,
+): { noSpendDays: number; elapsedDays: number; spendingDays: number } {
+  const meta = getRemainingDaysInMonth(monthPrefix, referenceToday);
+  const spendDates = new Set<string>();
+  for (const e of expenses) {
+    if (!e.date.startsWith(monthPrefix)) continue;
+    if (meta.monthState === 'current' && e.date > referenceToday) continue;
+    if ((e.transactionType ?? 'expense') === 'expense' && toPaise(e.amount) > 0) {
+      spendDates.add(e.date);
+    }
+  }
+  const spendingDays = spendDates.size;
+  const noSpendDays = Math.max(0, meta.daysElapsed - spendingDays);
+  return { noSpendDays, elapsedDays: meta.daysElapsed, spendingDays };
 }

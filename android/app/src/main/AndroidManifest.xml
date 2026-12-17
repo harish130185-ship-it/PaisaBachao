@@ -3,6 +3,8 @@
 
     <!-- Least privilege: NO SMS, NO contacts, NO location permissions requested -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Requested ONLY at runtime when user explicitly taps the microphone button -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:allowBackup="false"
@@ -19,10 +21,35 @@
             android:name=".MainActivity"
             android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+
+            <!--
+                Verified Android App Link for OAuth, email verification, and password reset return.
+                Requires hosting /.well-known/assetlinks.json on https://${appLinkHost} with the
+                release signing SHA-256 fingerprint before production APK distribution.
+                Callbacks never target appassets.androidplatform.net.
+            -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="${appLinkHost}"
+                    android:pathPrefix="/auth/callback" />
+                <data
+                    android:scheme="https"
+                    android:host="${appLinkHost}"
+                    android:pathPrefix="/reset-password" />
             </intent-filter>
         </activity>
 

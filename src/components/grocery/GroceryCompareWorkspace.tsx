@@ -83,7 +83,7 @@ function formatCheckedLabel(iso?: string): string {
 
 function getQuoteSourceLabel(
   q: { dataSource?: string; isVerifiedLive?: boolean; checkedAt?: string },
-  lang: 'en' | 'hi' | 'hg',
+  lang: 'en' | 'hi' | 'hg' | 'gu',
 ): { label: string; isOutdated: boolean } {
   const checkedMs = q.checkedAt ? new Date(q.checkedAt).getTime() : NaN;
   const ageDays = Number.isFinite(checkedMs) ? (Date.now() - checkedMs) / (1000 * 60 * 60 * 24) : 0;

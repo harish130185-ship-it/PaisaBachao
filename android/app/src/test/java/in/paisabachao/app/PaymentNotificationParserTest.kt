@@ -162,4 +162,29 @@ class PaymentNotificationParserTest {
         assertFalse(r2.drafts[0].possibleDuplicate)
         assertFalse(r2.drafts[1].possibleDuplicate)
     }
+
+    @Test
+    fun extractsExplicitTransactionDateAndFlagsYearlessOlderDate() {
+        val explicit = PaymentNotificationParser.parse(
+            packageName = "com.snapwork.hdfc",
+            title = "HDFC Bank Debit Alert",
+            text = "Rs. 640.00 debited to BigBasket on 12-Dec-2026. UPI Ref 435012121212.",
+            timestampMs = baseTime, // 2026-12-16
+            enabledSourceIds = setOf("hdfc"),
+        )!!
+        assertEquals("2026-12-12", explicit.date)
+        assertFalse(explicit.dateNeedsConfirmation)
+        assertEquals("alert_text", explicit.dateSource)
+
+        val yearlessOlder = PaymentNotificationParser.parse(
+            packageName = "com.snapwork.hdfc",
+            title = "HDFC Bank Debit Alert",
+            text = "Rs. 220.00 debited to Swiggy on 12-Dec.",
+            timestampMs = baseTime, // 2026-12-16
+            enabledSourceIds = setOf("hdfc"),
+        )!!
+        assertEquals("2026-12-12", yearlessOlder.date)
+        assertTrue(yearlessOlder.dateNeedsConfirmation)
+        assertEquals("inferred_year", yearlessOlder.dateSource)
+    }
 }

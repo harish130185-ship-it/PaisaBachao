@@ -7,7 +7,8 @@ import android.service.notification.StatusBarNotification
 /**
  * Opt-in NotificationListenerService for PaisaBachao.
  * - Strictly inactive until user accepts in-app disclosure, turns feature ON,
- *   selects supported payment/bank apps, and grants system Notification Access.
+ *   selects supported payment/bank apps, has an active signed-in/Guest session,
+ *   and grants system Notification Access.
  * - Reads notification extras in memory only; raw text, OTPs, account/card numbers,
  *   and full UPI IDs are NEVER stored, logged, or uploaded.
  */
@@ -53,6 +54,8 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             enabledSourceIds = selectedSources,
         ) ?: return
 
-        store.saveIncomingDraft(parsed)
+        if (store.saveIncomingDraft(parsed)) {
+            NotificationEvents.notifyPendingUpdated()
+        }
     }
 }

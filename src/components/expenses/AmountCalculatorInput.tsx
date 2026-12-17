@@ -3,10 +3,18 @@ import { AlertCircle } from 'lucide-react';
 import type { CurrencyCode, LanguageCode } from '@/types/domain';
 import {
   evaluateAmountExpression,
+  insertCalculatorToken,
   isFormulaExpression,
   resolveAmountOnBlurOrDone,
 } from '@/lib/amountCalculator';
 import { formatMoney } from '@/lib/format';
+
+const OPERATOR_BUTTONS: Array<{ label: string; token: string; ariaLabel: string }> = [
+  { label: '+', token: '+', ariaLabel: 'Add (+)' },
+  { label: '−', token: '-', ariaLabel: 'Subtract (−)' },
+  { label: '×', token: '×', ariaLabel: 'Multiply (×)' },
+  { label: '÷', token: '÷', ariaLabel: 'Divide (÷)' },
+];
 
 interface AmountCalculatorInputProps {
   id: string;
@@ -42,9 +50,23 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
 }) => {
   const internalRef = useRef<HTMLInputElement | null>(null);
   const elRef = inputRef ?? internalRef;
+  const selectionRef = useRef<{ start: number | null; end: number | null }>({
+    start: null,
+    end: null,
+  });
+  const toolbarInteractingRef = useRef(false);
 
   const isSheet = variant === 'sheet';
   const currencySymbol = currency === 'USD' ? '$' : '₹';
+
+  const recordSelection = (el: HTMLInputElement | null) => {
+    if (!el) return;
+    try {
+      selectionRef.current = { start: el.selectionStart, end: el.selectionEnd };
+    } catch {
+      // ignore unsupported inputs
+    }
+  };
 
   const livePreview = useMemo(() => {
     if (!isFormulaExpression(value)) return null;
@@ -92,7 +114,37 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
   };
 
   const handleBlur = (e: React.FocusEvent<HTMLInputElement>) => {
+    recordSelection(e.currentTarget);
+    // Avoid premature evaluation when user taps one of the + − × ÷ operator buttons
+    if (toolbarInteractingRef.current) {
+      toolbarInteractingRef.current = false;
+      return;
+    }
     evaluateInPlace(e.currentTarget.value);
+  };
+
+  const handleInsertOperator = (token: string) => {
+    toolbarInteractingRef.current = false;
+    const el = elRef.current;
+    const current = rawValueRef ? rawValueRef.current : value;
+    const selStart =
+      el && document.activeElement === el ? el.selectionStart : selectionRef.current.start;
+    const selEnd =
+      el && document.activeElement === el ? el.selectionEnd : selectionRef.current.end;
+    const { value: next, caret } = insertCalculatorToken(current, token, selStart, selEnd);
+    selectionRef.current = { start: caret, end: caret };
+    applyValue(next);
+    if (error) onChangeError(null);
+    if (el) {
+      el.focus({ preventScroll: true });
+      requestAnimationFrame(() => {
+        try {
+          el.setSelectionRange(caret, caret);
+        } catch {
+          // ignore selection range errors
+        }
+      });
+    }
   };
 
   return (
@@ -132,8 +184,12 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
           aria-describedby={error ? `${id}-error` : livePreview ? `${id}-preview` : undefined}
           onChange={(e) => {
             applyValue(e.target.value);
+            recordSelection(e.currentTarget);
             if (error) onChangeError(null);
           }}
+          onSelect={(e) => recordSelection(e.currentTarget)}
+          onClick={(e) => recordSelection(e.currentTarget)}
+          onKeyUp={(e) => recordSelection(e.currentTarget)}
           onBlur={handleBlur}
           onKeyDown={handleKeyDown}
           onKeyPress={handleKeyPress}
@@ -152,6 +208,41 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
             {livePreview}
           </span>
         ) : null}
+      </div>
+
+      {/* Compact + − × ÷ toolbar: inserts at cursor, keeps focus, never evaluates prematurely */}
+      <div
+        role="group"
+        aria-label={
+          lang === 'hi'
+            ? 'राशि कैलकुलेटर ऑपरेटर'
+            : lang === 'hg'
+              ? 'Amount calculator operators'
+              : 'Calculator operators'
+        }
+        className="grid grid-cols-4 gap-1.5"
+      >
+        {OPERATOR_BUTTONS.map((btn) => (
+          <button
+            key={btn.token}
+            type="button"
+            aria-label={btn.ariaLabel}
+            onPointerDown={() => {
+              toolbarInteractingRef.current = true;
+            }}
+            onPointerCancel={() => {
+              toolbarInteractingRef.current = false;
+            }}
+            onMouseDown={(e) => {
+              toolbarInteractingRef.current = true;
+              e.preventDefault();
+            }}
+            onClick={() => handleInsertOperator(btn.token)}
+            className="flex min-h-[44px] items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] text-lg font-extrabold text-[var(--pb-text-primary)] hover:border-[#087F5B] active:bg-[#E8F8F0] dark:active:bg-emerald-950/60"
+          >
+            {btn.label}
+          </button>
+        ))}
       </div>
 
       {error ? (

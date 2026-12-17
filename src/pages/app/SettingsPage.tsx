@@ -4,6 +4,13 @@ import { Download, RotateCcw, Smartphone, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { NotificationAccessSettingsCard } from '@/components/settings/NotificationAccessSettingsCard';
+import { BackupRestoreCard } from '@/components/settings/BackupRestoreCard';
+import {
+  disableAppPinLock,
+  enableAppPinLock,
+  isBiometricPlatformAvailable,
+  loadAppLockConfig,
+} from '@/lib/appLock';
 import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -36,6 +43,10 @@ export const SettingsPage: React.FC = () => {
   const [hideAmounts, setHideAmounts] = useState(data.profile.hideAmounts);
   const [notifications, setNotifications] = useState(data.profile.notifications);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [pinEnabled, setPinEnabled] = useState<boolean>(() => Boolean(loadAppLockConfig()));
+  const [newPin, setNewPin] = useState('');
+  const [autoLockMin, setAutoLockMin] = useState<number>(() => loadAppLockConfig()?.autoLockMinutes ?? 2);
+  const biometricCapable = isBiometricPlatformAvailable();
 
   // Sync local inputs whenever profile hydrates asynchronously
   useEffect(() => {
@@ -295,6 +306,80 @@ export const SettingsPage: React.FC = () => {
             </p>
           )}
         </div>
+
+        {/* WhatsApp-style Encrypted Google Drive Backup & Restore */}
+        <BackupRestoreCard />
+
+        {/* Optional App PIN Lock (salted SHA-256; honest biometric note) */}
+        <section className="pb-card p-6 space-y-3">
+          <h2 className="pb-heading-section">Security & App Lock</h2>
+          <p className="text-xs text-[var(--pb-text-secondary)]">
+            Protect this device with a 4–6 digit PIN (stored only as a salted SHA-256 hash — never plaintext).{' '}
+            {biometricCapable
+              ? 'Platform WebAuthn is detected, though native fingerprint unlock requires configuring a registered passkey or Android BiometricPrompt.'
+              : 'Biometric hardware prompt is unavailable in this browser; PIN lock works offline.'}
+          </p>
+          {pinEnabled ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
+                PIN Lock Active (Auto-lock: {autoLockMin} min)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  disableAppPinLock();
+                  setPinEnabled(false);
+                  window.dispatchEvent(new Event('paisabachao-applock-updated'));
+                  pushToast('App PIN lock disabled.', 'info');
+                }}
+                className="pb-btn-secondary text-xs text-rose-600"
+              >
+                Disable PIN Lock
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="4–6 digit PIN"
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                className="pb-input max-w-[160px] text-sm"
+              />
+              <select
+                value={autoLockMin}
+                onChange={(e) => setAutoLockMin(Number(e.target.value))}
+                className="pb-input max-w-[180px] text-sm"
+                aria-label="Auto-lock timeout"
+              >
+                <option value={0}>Immediate on reopen</option>
+                <option value={1}>After 1 min</option>
+                <option value={2}>After 2 mins</option>
+                <option value={5}>After 5 mins</option>
+                <option value={15}>After 15 mins</option>
+              </select>
+              <button
+                type="button"
+                disabled={newPin.length < 4}
+                onClick={() => {
+                  void enableAppPinLock(newPin, autoLockMin)
+                    .then(() => {
+                      setPinEnabled(true);
+                      setNewPin('');
+                      window.dispatchEvent(new Event('paisabachao-applock-updated'));
+                      pushToast('App PIN lock enabled on this device.', 'success');
+                    })
+                    .catch((err) => pushToast(err instanceof Error ? err.message : 'Invalid PIN.', 'error'));
+                }}
+                className="pb-btn-primary text-xs"
+              >
+                Enable PIN Lock
+              </button>
+            </div>
+          )}
+        </section>
 
         {/* Export & Backup Restore */}
         <div className="pb-card p-6 space-y-4">

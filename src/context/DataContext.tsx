@@ -43,23 +43,28 @@ import {
   type GuestMigrationPreview,
 } from '@/lib/guestMigration';
 import { t } from '@/lib/i18n';
-import { setAndroidActiveProfileScope } from '@/lib/androidBridge';
+import { resolveNativeCaptureScope, setAndroidActiveProfileScope } from '@/lib/androidBridge';
 import type {
   AppDataState,
+  BackupHistoryRecord,
+  BackupSettings,
   BillHistoryEntry,
   BillReminder,
   ExpenseCategory,
   ExpenseEntry,
   FamilyRole,
+  FinanceAccount,
   IncomeEntry,
   OfferEntry,
   PriceQuoteItem,
   RechargePlan,
+  RecurringRule,
   SavedBasketComparison,
   SavingsGoal,
   ShoppingItem,
   ShoppingList,
   StoreConfigItem,
+  UdharEntry,
   UserProfile,
   WishlistItem,
 } from '@/types/domain';
@@ -155,6 +160,19 @@ interface DataContextValue {
   uploadBillImagePrivately: (file: File) => Promise<string | null>;
   exportAllPersonalData: () => Promise<void>;
   restoreFromBackupJson: (jsonText: string) => Promise<void>;
+  upsertAccount: (account: Omit<FinanceAccount, 'id'> & { id?: string }) => MutationResult;
+  deleteAccount: (id: string) => MutationResult;
+  addUdharEntry: (entry: Omit<UdharEntry, 'id' | 'repaidAmount' | 'status' | 'repayments'>) => MutationResult;
+  recordUdharRepayment: (id: string, amount: number, note?: string, date?: string) => MutationResult;
+  settleUdharEntry: (id: string) => MutationResult;
+  deleteUdharEntry: (id: string) => MutationResult;
+  addRecurringRule: (rule: Omit<RecurringRule, 'id'>) => MutationResult;
+  toggleRecurringRule: (id: string, active: boolean) => MutationResult;
+  deleteRecurringRule: (id: string) => MutationResult;
+  learnMerchantCategory: (merchant: string, category: string) => void;
+  updateBackupSettings: (patch: Partial<BackupSettings>) => void;
+  appendBackupLog: (record: BackupHistoryRecord) => void;
+  restoreAppDataSnapshot: (snapshot: AppDataState) => AppDataState;
 }
 
 const DataContext = createContext<DataContextValue | undefined>(undefined);
@@ -171,7 +189,7 @@ const isMissingTableError = (errMsg: string): boolean =>
   /relation .* does not exist|could not find the table|42P01|PGRST205/i.test(errMsg);
 
 export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, isGuest } = useAuth();
+  const { user, isGuest, loading: authLoading } = useAuth();
   const [data, setData] = useState<AppDataState>(() => createDefaultAppState());
   const dataRef = useRef<AppDataState>(data);
   dataRef.current = data;
@@ -255,6 +273,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         monthlyBudgets: next.profile.monthlyBudgets,
         primaryGoals: next.profile.primaryGoals,
         dismissedInsights: next.profile.dismissedInsights,
+        simpleMode: next.profile.simpleMode,
+        quickVoiceSave: next.profile.quickVoiceSave,
+        voiceModeConsent: next.profile.voiceModeConsent,
+        favoriteCategories: next.profile.favoriteCategories,
+        dashboardSections: next.profile.dashboardSections,
+        accounts: next.accounts,
+        udharEntries: next.udharEntries,
+        recurringRules: next.recurringRules,
+        merchantCategoryRules: next.merchantCategoryRules,
+        backupSettings: next.backupSettings,
+        backupHistory: next.backupHistory,
         billReminders: next.billReminders,
         billHistory: next.billHistory,
         savedComparisons: next.savedComparisons,
@@ -569,8 +598,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [user, isGuest, pushToast, retryOfflineSync]);
 
   useEffect(() => {
-    setAndroidActiveProfileScope(scopeId);
-  }, [scopeId]);
+    if (authLoading) return;
+    // Pause native capture ('') when logged out with Guest Mode OFF
+    setAndroidActiveProfileScope(resolveNativeCaptureScope(user?.id ?? null, isGuest));
+  }, [authLoading, user?.id, isGuest]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2460,6 +2491,232 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     throw new Error('Unrecognized backup JSON schema.');
   };
 
+  const upsertAccount = useCallback(
+    (account: Omit<FinanceAccount, 'id'> & { id?: string }): MutationResult => {
+      const id = account.id || `acc-${uid()}`;
+      const record: FinanceAccount = { ...account, id };
+      commitState((prev) => {
+        const current = prev.accounts ?? [];
+        const exists = current.some((a) => a.id === id);
+        return {
+          ...prev,
+          accounts: exists
+            ? current.map((a) => (a.id === id ? record : a))
+            : [...current, record],
+        };
+      });
+      return { ok: true, createdId: id };
+    },
+    [commitState],
+  );
+
+  const deleteAccount = useCallback(
+    (id: string): MutationResult => {
+      commitState((prev) => ({
+        ...prev,
+        accounts: (prev.accounts ?? []).filter((a) => a.id !== id),
+      }));
+      return { ok: true };
+    },
+    [commitState],
+  );
+
+  const addUdharEntry = useCallback(
+    (entry: Omit<UdharEntry, 'id' | 'repaidAmount' | 'status' | 'repayments'>): MutationResult => {
+      if (!Number.isFinite(entry.principalAmount) || entry.principalAmount <= 0) {
+        return { ok: false, error: 'Amount must be greater than zero.' };
+      }
+      const id = `udhar-${uid()}`;
+      const created: UdharEntry = {
+        ...entry,
+        id,
+        repaidAmount: 0,
+        status: 'open',
+        repayments: [],
+        clientMutationId: entry.clientMutationId || uid(),
+      };
+      commitState((prev) => ({
+        ...prev,
+        udharEntries: [created, ...(prev.udharEntries ?? [])],
+      }));
+      return { ok: true, createdId: id };
+    },
+    [commitState],
+  );
+
+  const recordUdharRepayment = useCallback(
+    (id: string, amount: number, note?: string, date?: string): MutationResult => {
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return { ok: false, error: 'Repayment amount must be greater than zero.' };
+      }
+      let found = false;
+      commitState((prev) => ({
+        ...prev,
+        udharEntries: (prev.udharEntries ?? []).map((u) => {
+          if (u.id !== id) return u;
+          found = true;
+          const nextRepaid = Math.min(u.principalAmount, addMoney(u.repaidAmount, amount));
+          const status =
+            nextRepaid >= u.principalAmount ? 'settled' : nextRepaid > 0 ? 'partial' : 'open';
+          return {
+            ...u,
+            repaidAmount: nextRepaid,
+            status,
+            repayments: [
+              ...u.repayments,
+              {
+                id: `rep-${uid()}`,
+                amount,
+                date: date || todayIso(prev.profile.timezone || DEFAULT_TIMEZONE),
+                note,
+              },
+            ],
+          };
+        }),
+      }));
+      return found ? { ok: true, createdId: id } : { ok: false, error: 'Udhar entry not found.' };
+    },
+    [commitState],
+  );
+
+  const settleUdharEntry = useCallback(
+    (id: string): MutationResult => {
+      commitState((prev) => ({
+        ...prev,
+        udharEntries: (prev.udharEntries ?? []).map((u) => {
+          if (u.id !== id) return u;
+          const remaining = subtractMoney(u.principalAmount, u.repaidAmount);
+          return {
+            ...u,
+            repaidAmount: u.principalAmount,
+            status: 'settled',
+            repayments:
+              remaining > 0
+                ? [
+                    ...u.repayments,
+                    {
+                      id: `rep-${uid()}`,
+                      amount: remaining,
+                      date: todayIso(prev.profile.timezone || DEFAULT_TIMEZONE),
+                      note: 'Full settlement',
+                    },
+                  ]
+                : u.repayments,
+          };
+        }),
+      }));
+      return { ok: true };
+    },
+    [commitState],
+  );
+
+  const deleteUdharEntry = useCallback(
+    (id: string): MutationResult => {
+      commitState((prev) => ({
+        ...prev,
+        udharEntries: (prev.udharEntries ?? []).filter((u) => u.id !== id),
+      }));
+      return { ok: true };
+    },
+    [commitState],
+  );
+
+  const addRecurringRule = useCallback(
+    (rule: Omit<RecurringRule, 'id'>): MutationResult => {
+      const id = `rec-${uid()}`;
+      commitState((prev) => ({
+        ...prev,
+        recurringRules: [{ ...rule, id }, ...(prev.recurringRules ?? [])],
+      }));
+      return { ok: true, createdId: id };
+    },
+    [commitState],
+  );
+
+  const toggleRecurringRule = useCallback(
+    (id: string, active: boolean): MutationResult => {
+      commitState((prev) => ({
+        ...prev,
+        recurringRules: (prev.recurringRules ?? []).map((r) => (r.id === id ? { ...r, active } : r)),
+      }));
+      return { ok: true };
+    },
+    [commitState],
+  );
+
+  const deleteRecurringRule = useCallback(
+    (id: string): MutationResult => {
+      commitState((prev) => ({
+        ...prev,
+        recurringRules: (prev.recurringRules ?? []).filter((r) => r.id !== id),
+      }));
+      return { ok: true };
+    },
+    [commitState],
+  );
+
+  const learnMerchantCategory = useCallback(
+    (merchant: string, category: string) => {
+      const key = merchant.trim().toLowerCase();
+      if (!key || !category.trim()) return;
+      commitState((prev) => ({
+        ...prev,
+        merchantCategoryRules: {
+          ...(prev.merchantCategoryRules ?? {}),
+          [key]: category.trim(),
+        },
+      }));
+    },
+    [commitState],
+  );
+
+  const updateBackupSettings = useCallback(
+    (patch: Partial<BackupSettings>) => {
+      commitState((prev) => {
+        const defaults = createDefaultAppState();
+        return {
+          ...prev,
+          backupSettings: {
+            ...(prev.backupSettings ?? defaults.backupSettings!),
+            ...patch,
+          },
+        };
+      });
+    },
+    [commitState],
+  );
+
+  const appendBackupLog = useCallback(
+    (record: BackupHistoryRecord) => {
+      commitState((prev) => ({
+        ...prev,
+        backupHistory: [record, ...(prev.backupHistory ?? [])].slice(0, 50),
+      }));
+    },
+    [commitState],
+  );
+
+  const restoreAppDataSnapshot = useCallback(
+    (snapshot: AppDataState): AppDataState => {
+      const previous = dataRef.current;
+      const defaults = createDefaultAppState();
+      const restored: AppDataState = {
+        ...defaults,
+        ...snapshot,
+        profile: {
+          ...defaults.profile,
+          ...snapshot.profile,
+          id: scopeGuardRef.current.scopeId,
+        },
+      };
+      dataRef.current = restored;
+      setData(restored);
+      persistLocalExtras(restored);
+      return previous;
+    },
+    [persistLocalExtras],
+  );
+
   return (
     <DataContext.Provider
       value={{
@@ -2529,6 +2786,19 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         uploadBillImagePrivately,
         exportAllPersonalData,
         restoreFromBackupJson,
+        upsertAccount,
+        deleteAccount,
+        addUdharEntry,
+        recordUdharRepayment,
+        settleUdharEntry,
+        deleteUdharEntry,
+        addRecurringRule,
+        toggleRecurringRule,
+        deleteRecurringRule,
+        learnMerchantCategory,
+        updateBackupSettings,
+        appendBackupLog,
+        restoreAppDataSnapshot,
       }}
     >
       {children}

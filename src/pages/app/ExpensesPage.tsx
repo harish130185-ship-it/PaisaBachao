@@ -15,6 +15,8 @@ import { QuickExpenseForm } from '@/components/expenses/QuickExpenseForm';
 import { ReviewTransactionsPanel } from '@/components/expenses/ReviewTransactionsPanel';
 import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
+import { REVIEW_DRAFTS_UPDATED_EVENT, syncAndroidQueueAndLoadDrafts } from '@/lib/androidReviewSync';
+import { isAndroidNotificationBridgeAvailable } from '@/lib/androidBridge';
 import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
 import { fromPaise, toPaise } from '@/lib/finance';
@@ -36,7 +38,7 @@ const PAGE_SIZE = 25;
 
 export const ExpensesPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user } = useAuth();
+  const { user, isGuest } = useAuth();
   const scopeId = user?.id ?? 'guest';
   const {
     data,
@@ -74,8 +76,28 @@ export const ExpensesPage: React.FC = () => {
   }, [searchParams]);
 
   useEffect(() => {
-    setPendingReviewCount(loadReviewDrafts(scopeId).length);
-  }, [scopeId]);
+    const refreshBadge = () => {
+      const synced = syncAndroidQueueAndLoadDrafts({
+        userId: user?.id ?? null,
+        isGuest,
+        existingExpenses: data.expenses,
+      });
+      setPendingReviewCount(synced.drafts.length);
+    };
+    refreshBadge();
+    window.addEventListener(REVIEW_DRAFTS_UPDATED_EVENT, refreshBadge);
+    if (isAndroidNotificationBridgeAvailable()) {
+      window.addEventListener('paisabachao-android-pending-updated', refreshBadge);
+      window.addEventListener('paisabachao-android-resume', refreshBadge);
+    }
+    return () => {
+      window.removeEventListener(REVIEW_DRAFTS_UPDATED_EVENT, refreshBadge);
+      if (isAndroidNotificationBridgeAvailable()) {
+        window.removeEventListener('paisabachao-android-pending-updated', refreshBadge);
+        window.removeEventListener('paisabachao-android-resume', refreshBadge);
+      }
+    };
+  }, [scopeId, user?.id, isGuest, data.expenses]);
   const [editingExpense, setEditingExpense] = useState<ExpenseEntry | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
@@ -121,8 +143,9 @@ export const ExpensesPage: React.FC = () => {
   };
 
   const filteredExpenses = useMemo(() => {
-    const now = new Date();
-    const weekAgo = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000).toLocaleDateString('en-CA');
+    const dt = new Date(`${today}T12:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() - 6);
+    const weekAgo = dt.toISOString().slice(0, 10);
     const yearPrefix = today.slice(0, 4);
 
     return data.expenses
@@ -243,11 +266,7 @@ export const ExpensesPage: React.FC = () => {
               ['expenses', lang === 'hi' ? 'खर्च' : lang === 'hg' ? 'Kharcha' : 'Expenses'],
               [
                 'review',
-                lang === 'hi'
-                  ? 'लेन-देन जांचें'
-                  : lang === 'hg'
-                    ? 'Review Transactions'
-                    : 'Review Transactions',
+                t(lang, 'reviewTabLabel'),
               ],
               [
                 'budget',
