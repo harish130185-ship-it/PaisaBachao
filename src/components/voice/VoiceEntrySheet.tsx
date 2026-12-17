@@ -726,7 +726,10 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     }
   }, [copy.manualOnlyHint, lang, processTranscript, stopAnyRecognition]);
 
-  // Reset when opened
+  const startListeningRef = useRef(startListening);
+  startListeningRef.current = startListening;
+
+  // Reset ONLY when sheet opens (never wipe active drafts on state/callback updates!)
   useEffect(() => {
     if (!open) return;
     setTranscript('');
@@ -738,12 +741,13 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     setCommandResult(null);
     setSavedSummary('');
     setUiState('ready');
-    if (autoStartListening && engineKind !== 'manual_only') {
-      const id = window.setTimeout(() => startListening(), 180);
+    if (autoStartListening && getVoiceEngineAvailability() !== 'manual_only') {
+      const id = window.setTimeout(() => startListeningRef.current(), 180);
       return () => window.clearTimeout(id);
     }
     return undefined;
-  }, [open, autoStartListening, engineKind, startListening]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   if (!open) return null;
 
