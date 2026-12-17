@@ -299,7 +299,7 @@ export const DashboardPage: React.FC = () => {
                     type="button"
                     onClick={() => setAccountScope(opt.id)}
                     aria-pressed={accountScope === opt.id}
-                    className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+                    className={`inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2.5 text-xs font-bold transition-colors ${
                       accountScope === opt.id
                         ? 'bg-[#E8F8F0] text-[#065F46] dark:bg-emerald-950 dark:text-emerald-200'
                         : 'text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]'
@@ -312,14 +312,13 @@ export const DashboardPage: React.FC = () => {
               })}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <Link
                 to="/app/expenses?tab=review"
                 aria-label="Pending notification approvals"
-                className="relative inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-3 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
+                className="relative inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
               >
                 <Bell className="h-4 w-4 text-[#087F5B]" />
-                <span className="hidden sm:inline">Alerts</span>
                 {pendingApprovals > 0 ? (
                   <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] px-1 text-[10px] font-extrabold text-white">
                     {pendingApprovals}
@@ -331,10 +330,10 @@ export const DashboardPage: React.FC = () => {
                 type="button"
                 onClick={() => void updateProfile({ hideAmounts: !hideAmounts })}
                 aria-label={hideAmounts ? t(lang, 'showAmounts') : t(lang, 'hideAmounts')}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-3 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
+                className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
               >
                 {hideAmounts ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-                <span>{hideAmounts ? t(lang, 'showAmounts') : t(lang, 'hideAmounts')}</span>
+                <span>{hideAmounts ? t(lang, 'showAmounts') : 'Hide'}</span>
               </button>
             </div>
           </div>

@@ -109,7 +109,7 @@ const COPY: Record<LanguageCode, {
     savedTitle: 'Saved successfully!',
     errorTitle: 'Could not complete',
     typeFallback: 'Or type what you spent / earned',
-    placeholder: 'e.g. Aaj petrol 500, Chai 20 aur samosa 30, Ramesh ko 2000 udhar diye',
+    placeholder: 'e.g. Aaj petrol 500, Chai 20 aur samosa 30',
     parseBtn: 'Check',
     save: 'Save',
     saveSelected: 'Save Selected',
