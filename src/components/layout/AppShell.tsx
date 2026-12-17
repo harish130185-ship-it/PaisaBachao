@@ -64,6 +64,7 @@ const SIDEBAR_GROUPS: Array<{ titleKey: TranslationKey; items: NavEntry[] }> = [
     items: [
       { to: '/app', key: 'dashboard', icon: Home, end: true },
       { to: '/app/expenses', key: 'expenses', icon: ReceiptIndianRupee },
+      { to: '/app/accounts', key: 'accountsUdhar', icon: Wallet },
       { to: '/app/goals', key: 'goals', icon: Target },
       { to: '/app/reports', key: 'reports', icon: BarChart3 },
       { to: '/app/bills', key: 'bills', icon: CalendarClock },

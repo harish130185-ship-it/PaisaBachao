@@ -451,6 +451,16 @@ export async function loadSupabaseState(
     dismissedInsights: Array.isArray(profileRow?.dismissed_insights)
       ? profileRow.dismissed_insights
       : (scopedPrefs.dismissedInsights ?? []),
+    simpleMode: Boolean(profileRow?.simple_mode ?? scopedPrefs.simpleMode ?? defaults.profile.simpleMode ?? true),
+    quickVoiceSave: Boolean(profileRow?.quick_voice_save ?? scopedPrefs.quickVoiceSave ?? false),
+    voiceModeConsent: Boolean(scopedPrefs.voiceModeConsent ?? false),
+    favoriteCategories: Array.isArray(profileRow?.favorite_categories)
+      ? profileRow.favorite_categories
+      : (scopedPrefs.favoriteCategories ?? defaults.profile.favoriteCategories),
+    dashboardSections:
+      profileRow?.dashboard_prefs && typeof profileRow.dashboard_prefs === 'object'
+        ? profileRow.dashboard_prefs
+        : (scopedPrefs.dashboardSections ?? defaults.profile.dashboardSections),
   };
 
   const incomes: IncomeEntry[] = (incRes.data ?? []).map((i) => ({
@@ -636,6 +646,12 @@ export async function loadSupabaseState(
     offers,
     familyGroup,
     localFamilyLabels: familyLabels,
+    accounts: scopedPrefs.accounts?.length ? scopedPrefs.accounts : defaults.accounts,
+    udharEntries: scopedPrefs.udharEntries ?? defaults.udharEntries,
+    recurringRules: scopedPrefs.recurringRules ?? defaults.recurringRules,
+    merchantCategoryRules: scopedPrefs.merchantCategoryRules ?? defaults.merchantCategoryRules,
+    backupSettings: scopedPrefs.backupSettings ?? defaults.backupSettings,
+    backupHistory: scopedPrefs.backupHistory ?? defaults.backupHistory,
   };
 
   saveUserScopedCache(userId, fullState);

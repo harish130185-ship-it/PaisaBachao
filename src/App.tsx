@@ -26,6 +26,9 @@ const OnboardingPage = lazy(() =>
 const ExpensesPage = lazy(() =>
   import('@/pages/app/ExpensesPage').then((m) => ({ default: m.ExpensesPage })),
 );
+const AccountsUdharPage = lazy(() =>
+  import('@/pages/app/AccountsUdharPage').then((m) => ({ default: m.AccountsUdharPage })),
+);
 const GoalsPage = lazy(() =>
   import('@/pages/app/GoalsPage').then((m) => ({ default: m.GoalsPage })),
 );
@@ -135,6 +138,14 @@ export const App: React.FC = () => (
                 element={
                   <RequireAppAccess>
                     <ExpensesPage />
+                  </RequireAppAccess>
+                }
+              />
+              <Route
+                path="/app/accounts"
+                element={
+                  <RequireAppAccess>
+                    <AccountsUdharPage />
                   </RequireAppAccess>
                 }
               />

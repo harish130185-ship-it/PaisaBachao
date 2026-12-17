@@ -83,6 +83,15 @@ export const SUPPORTED_PAYMENT_SOURCES: SupportedPaymentSource[] = [
     ],
     defaultMethod: 'netbanking',
   },
+  {
+    id: 'bob',
+    label: 'Bank of Baroda',
+    packageNames: [
+      'com.bankofbaroda.mconnect',
+      'com.bob.bobworld',
+    ],
+    defaultMethod: 'netbanking',
+  },
 ];
 
 export interface ReviewTransactionDraft {

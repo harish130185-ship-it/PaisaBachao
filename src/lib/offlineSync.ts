@@ -30,6 +30,17 @@ export interface LocalUiPrefs {
   monthlyBudgets: Record<string, number>;
   primaryGoals: string[];
   dismissedInsights: string[];
+  simpleMode?: boolean;
+  quickVoiceSave?: boolean;
+  voiceModeConsent?: boolean;
+  favoriteCategories?: string[];
+  dashboardSections?: AppDataState['profile']['dashboardSections'];
+  accounts?: AppDataState['accounts'];
+  udharEntries?: AppDataState['udharEntries'];
+  recurringRules?: AppDataState['recurringRules'];
+  merchantCategoryRules?: AppDataState['merchantCategoryRules'];
+  backupSettings?: AppDataState['backupSettings'];
+  backupHistory?: AppDataState['backupHistory'];
   billReminders: AppDataState['billReminders'];
   billHistory: AppDataState['billHistory'];
   savedComparisons: AppDataState['savedComparisons'];

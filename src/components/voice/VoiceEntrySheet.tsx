@@ -240,6 +240,11 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     addExpense,
     addIncome,
     deleteExpense,
+    addUdharEntry,
+    recordUdharRepayment,
+    deleteUdharEntry,
+    addRecurringRule,
+    deleteRecurringRule,
     pushToast,
   } = useData();
   const navigate = useNavigate();
@@ -312,19 +317,104 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
 
       for (const draft of items) {
         if (
-          (draft.kind === 'loan_given' ||
-            draft.kind === 'loan_received' ||
-            draft.kind === 'loan_repayment' ||
-            draft.kind === 'recurring') &&
-          onSaveSpecialDraft
+          draft.kind === 'loan_given' ||
+          draft.kind === 'loan_received' ||
+          draft.kind === 'loan_repayment' ||
+          draft.kind === 'recurring'
         ) {
-          const special = await onSaveSpecialDraft(draft);
-          if (!special.ok) {
-            failedMsg = special.error || 'Could not save entry.';
-            break;
+          if (onSaveSpecialDraft) {
+            const special = await onSaveSpecialDraft(draft);
+            if (!special.ok) {
+              failedMsg = special.error || 'Could not save entry.';
+              break;
+            }
+            if (special.undo) specialUndos.push(special.undo);
+            continue;
           }
-          if (special.undo) specialUndos.push(special.undo);
-          continue;
+          if (draft.kind === 'loan_given' || draft.kind === 'loan_received') {
+            const res = addUdharEntry({
+              personName: draft.personName || draft.description,
+              direction: draft.kind === 'loan_given' ? 'given' : 'received',
+              principalAmount: draft.amount,
+              entryDate: draft.date,
+              accountId: draft.accountId ?? null,
+              paymentMethod: draft.paymentMethod,
+              notes: draft.notes || 'Voice entry',
+            });
+            if (!res.ok) {
+              failedMsg = res.error || 'Could not save Udhar entry.';
+              break;
+            }
+            if (res.createdId) {
+              const cid = res.createdId;
+              specialUndos.push(async () => {
+                deleteUdharEntry(cid);
+              });
+            }
+            continue;
+          }
+          if (draft.kind === 'loan_repayment') {
+            if (draft.matchedUdharId) {
+              const res = recordUdharRepayment(
+                draft.matchedUdharId,
+                draft.amount,
+                draft.notes || 'Voice repayment',
+                draft.date,
+              );
+              if (!res.ok) {
+                failedMsg = res.error || 'Could not record repayment.';
+                break;
+              }
+              continue;
+            }
+            // No matching open Udhar found — save as ledger repayment entry without distorting expense totals
+            const res = await addExpense({
+              date: draft.date,
+              category: 'Udhar',
+              description: draft.description,
+              amount: draft.amount,
+              paymentMethod: draft.paymentMethod,
+              memberLabel: data.profile.name || 'Self',
+              visibility: 'private',
+              isRecurring: false,
+              transactionType: 'loan_repayment',
+              personName: draft.personName,
+              entrySource: 'voice',
+              notes: draft.notes,
+            });
+            if (!res.ok) {
+              failedMsg = res.error || 'Could not save repayment.';
+              break;
+            }
+            if (res.createdId) savedExpenseIds.push(res.createdId);
+            continue;
+          }
+          if (draft.kind === 'recurring') {
+            const res = addRecurringRule({
+              description: draft.description,
+              amount: draft.amount,
+              category: draft.category || 'Other',
+              transactionType: 'expense',
+              paymentMethod: draft.paymentMethod,
+              accountId: draft.accountId ?? null,
+              frequency: draft.recurrenceFrequency ?? 'monthly',
+              dayOfMonth: draft.recurrenceDayOfMonth ?? null,
+              nextDueDate: draft.date,
+              active: true,
+              notes: 'Added via Voice Entry',
+            });
+            if (!res.ok) {
+              failedMsg = res.error || 'Could not save recurring rule.';
+              break;
+            }
+            if (res.createdId) {
+              const cid = res.createdId;
+              specialUndos.push(async () => {
+                deleteRecurringRule(cid);
+              });
+            }
+            continue;
+          }
         }
 
         if (draft.kind === 'income') {
@@ -343,16 +433,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
           continue;
         }
 
-        const txType =
-          draft.kind === 'transfer'
-            ? 'transfer'
-            : draft.kind === 'loan_given'
-              ? 'loan_given'
-              : draft.kind === 'loan_received'
-                ? 'loan_received'
-                : draft.kind === 'loan_repayment'
-                  ? 'loan_repayment'
-                  : 'expense';
+        const txType = draft.kind === 'transfer' ? 'transfer' : 'expense';
 
         const res = await addExpense({
           date: draft.date,
@@ -362,14 +443,11 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
           paymentMethod: draft.paymentMethod,
           memberLabel: data.profile.name || 'Self',
           visibility: 'private',
-          isRecurring: draft.kind === 'recurring',
-          recurrenceInterval: draft.kind === 'recurring' ? (draft.recurrenceFrequency ?? 'monthly') : null,
+          isRecurring: false,
+          recurrenceInterval: null,
           notes: [
             draft.notes,
             draft.personName ? `Person: ${draft.personName}` : '',
-            draft.kind === 'recurring' && draft.recurrenceDayOfMonth
-              ? `Monthly recurring (day ${draft.recurrenceDayOfMonth})`
-              : '',
             draft.accountHint && draft.toAccountHint
               ? `${draft.accountHint} → ${draft.toAccountHint}`
               : '',
@@ -429,7 +507,22 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
           : undefined,
       );
     },
-    [addExpense, addIncome, copy.savedTitle, currency, deleteExpense, onSaveSpecialDraft, pushToast, saving],
+    [
+      addExpense,
+      addIncome,
+      addRecurringRule,
+      addUdharEntry,
+      copy.savedTitle,
+      currency,
+      data.profile.name,
+      deleteExpense,
+      deleteRecurringRule,
+      deleteUdharEntry,
+      onSaveSpecialDraft,
+      pushToast,
+      recordUdharRepayment,
+      saving,
+    ],
   );
 
   const processTranscript = useCallback(
