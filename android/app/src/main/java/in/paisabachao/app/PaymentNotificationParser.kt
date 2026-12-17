@@ -5,6 +5,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -339,7 +340,8 @@ object PaymentNotificationParser {
         val id = if (refHash != null) {
             "rev-ref-$refHash"
         } else {
-            "rev-${source.id}-${sha256HexPrefix("${source.id}|$paise|${timestampMs / 1000L}|$merchant", 16)}"
+            val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
+            "rev-${source.id}-${sha256HexPrefix("${source.id}|$paise|$timestampMs|$merchant|$nonce", 16)}"
         }
 
         val (txDate, dateNeedsConfirmation, dateSource) = extractTransactionDate(combined, timestampMs)
@@ -401,12 +403,18 @@ object PaymentNotificationParser {
             }
         }
 
-        if (existing.any { it.id == incoming.id }) {
-            return MergeOutcome(existing, "merged_verified_ref")
+        // Never treat draft ID as transaction identity without a verified refHash.
+        // Verified references already merged above; unreferenced ID collisions stay separate
+        // and fall through to possible-duplicate flagging.
+        val safeIncoming = if (incoming.refHash == null && existing.any { it.id == incoming.id }) {
+            val suffix = UUID.randomUUID().toString().replace("-", "").take(8)
+            incoming.copy(id = "${incoming.id}-$suffix")
+        } else {
+            incoming
         }
 
-        val incomingPaise = (incoming.amount * 100.0).roundToLong()
-        val incomingMs = parseIsoToMs(incoming.occurredAt)
+        val incomingPaise = (safeIncoming.amount * 100.0).roundToLong()
+        val incomingMs = parseIsoToMs(safeIncoming.occurredAt)
 
         val dupIdx = existing.indexOfFirst { d ->
             val dPaise = (d.amount * 100.0).roundToLong()
@@ -415,11 +423,11 @@ object PaymentNotificationParser {
             val withinWindow = if (incomingMs != null && existingMs != null) {
                 abs(incomingMs - existingMs) <= duplicateWindowMs
             } else {
-                d.date == incoming.date
+                d.date == safeIncoming.date
             }
             if (!withinWindow) return@indexOfFirst false
             // Two distinct verified references prove separate transactions
-            if (d.refHash != null && incoming.refHash != null && d.refHash != incoming.refHash) {
+            if (d.refHash != null && safeIncoming.refHash != null && d.refHash != safeIncoming.refHash) {
                 return@indexOfFirst false
             }
             true
@@ -428,7 +436,7 @@ object PaymentNotificationParser {
         if (dupIdx != -1) {
             val matched = existing[dupIdx]
             val groupId = matched.duplicateGroupId ?: "dup-${matched.id}"
-            val flaggedIncoming = incoming.copy(
+            val flaggedIncoming = safeIncoming.copy(
                 possibleDuplicate = true,
                 duplicateGroupId = groupId,
                 duplicateReason = "pending_match",
@@ -443,6 +451,6 @@ object PaymentNotificationParser {
             return MergeOutcome(listOf(flaggedIncoming) + mutable, "added_possible_duplicate")
         }
 
-        return MergeOutcome(listOf(incoming) + existing, "added")
+        return MergeOutcome(listOf(safeIncoming) + existing, "added")
     }
 }

@@ -402,6 +402,17 @@ function extractPaymentMethodFromText(combinedText: string, defaultMethod: Payme
   return defaultMethod;
 }
 
+let unrefDraftCounter = 0;
+
+function nextUnrefDraftNonce(): string {
+  unrefDraftCounter += 1;
+  const rand =
+    typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 8)
+      : Math.random().toString(16).slice(2, 10).padEnd(8, '0');
+  return `${unrefDraftCounter}-${rand}`;
+}
+
 /**
  * Parses a notification alert strictly in memory and returns ONLY sanitized metadata.
  * Raw notification text, OTPs, account/card numbers, and full UPI IDs are discarded.
@@ -463,10 +474,11 @@ export function parsePaymentNotificationAlert(
   const paymentMethod = extractPaymentMethodFromText(combined, source.defaultMethod);
   const category = suggestCategoryForMerchant(merchant, input.availableCategories);
 
-  // Deterministic id when verified refHash exists; otherwise unique per source+time+amount
+  // Deterministic id ONLY when a verified refHash exists; otherwise unique per occurrence
+  // so two same-second, same-amount, same-merchant alerts never auto-merge by id.
   const draftId = refHash
     ? `rev-ref-${refHash}`
-    : `rev-${source.id}-${sha256HexPrefix(`${source.id}|${toPaise(amount)}|${Math.floor(timestampMs / 1000)}|${merchant}`, 16)}`;
+    : `rev-${source.id}-${sha256HexPrefix(`${source.id}|${toPaise(amount)}|${timestampMs}|${merchant}|${nextUnrefDraftNonce()}`, 16)}`;
 
   return {
     id: draftId,
@@ -772,7 +784,7 @@ export function parsePastedBankAlertText(params: {
 
   const draftId = refHash
     ? `rev-ref-${refHash}`
-    : `rev-manual-${sha256HexPrefix(`manual|${toPaise(amount)}|${date}|${Math.floor(timestampMs / 1000)}|${merchant}`, 16)}`;
+    : `rev-manual-${sha256HexPrefix(`manual|${toPaise(amount)}|${date}|${timestampMs}|${merchant}|${nextUnrefDraftNonce()}`, 16)}`;
 
   return {
     ok: true,
@@ -894,21 +906,30 @@ export function mergeOrFlagReviewDraft(
     }
   }
 
-  // Skip exact duplicate draft ID (e.g., same notification re-delivered)
-  if (existingDrafts.some((d) => d.id === incoming.id)) {
-    return { drafts: existingDrafts, outcome: 'merged_verified_ref' };
+  // NEVER treat draft ID as transaction identity without a verified refHash.
+  // Exact verified reference matches already merged above.
+  // If an unreferenced draft happens to share an ID with an existing row, give it a
+  // distinct copy ID so it stays separate and is evaluated for possible-duplicate flagging.
+  let safeIncoming = incoming;
+  if (!incoming.refHash && existingDrafts.some((d) => d.id === incoming.id)) {
+    const uniqueId = `${incoming.id}-${nextUnrefDraftNonce()}`;
+    safeIncoming = {
+      ...incoming,
+      id: uniqueId,
+      approvalClientMutationId: `review-draft-${uniqueId}`,
+    };
   }
 
   // Check for possible duplicate (NO merging!): same paise amount within window/date unless BOTH have different verified refs
   const potentialMatchIdx = existingDrafts.findIndex((d) =>
-    isLikelySameWindowDuplicate(d, incoming, duplicateWindowMs),
+    isLikelySameWindowDuplicate(d, safeIncoming, duplicateWindowMs),
   );
 
   if (potentialMatchIdx !== -1) {
     const existing = existingDrafts[potentialMatchIdx];
     const groupId = existing.duplicateGroupId || `dup-${existing.id}`;
     const flaggedIncoming: ReviewTransactionDraft = {
-      ...incoming,
+      ...safeIncoming,
       possibleDuplicate: true,
       duplicateGroupId: groupId,
       duplicateReason: 'pending_match',
@@ -929,7 +950,7 @@ export function mergeOrFlagReviewDraft(
     };
   }
 
-  return { drafts: [incoming, ...existingDrafts], outcome: 'added' };
+  return { drafts: [safeIncoming, ...existingDrafts], outcome: 'added' };
 }
 
 /**
