@@ -9,6 +9,8 @@ export interface MutationResult {
   ok: boolean;
   createdId?: string;
   savedOffline?: boolean;
+  savedLocalOnly?: boolean;
+  conflict?: boolean;
   error?: string;
 }
 

@@ -12,7 +12,9 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { EmptyState } from '@/components/common/EmptyState';
+import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
+import { getSyncDisplayLabel, type SyncDisplayStatus } from '@/lib/cloudSyncHelpers';
 import {
   computeAccountBalances,
   computeNetWorth,
@@ -21,9 +23,38 @@ import {
   toPaise,
 } from '@/lib/finance';
 import { formatIndianDate, formatMoneyClean, todayIso } from '@/lib/format';
-import type { AccountKind, PaymentMethod } from '@/types/domain';
+import type { AccountKind, PaymentMethod, SyncStatus } from '@/types/domain';
 
 type TabId = 'accounts' | 'udhar' | 'recurring';
+
+function mapSyncBadge(status: SyncStatus | undefined, isGuest: boolean): SyncDisplayStatus {
+  if (isGuest || status === 'saved_device') return 'device_only';
+  if (status === 'pending') return 'pending_sync';
+  if (status === 'failed') return 'sync_failed';
+  return 'synced';
+}
+
+const SyncBadge: React.FC<{ status?: SyncStatus; isGuest: boolean; lang: 'en' | 'hi' | 'hg' | 'gu' }> = ({
+  status,
+  isGuest,
+  lang,
+}) => {
+  const mapped = mapSyncBadge(status, isGuest);
+  const label = getSyncDisplayLabel(mapped, lang);
+  const cls =
+    mapped === 'synced'
+      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+      : mapped === 'pending_sync'
+        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200'
+        : mapped === 'sync_failed'
+          ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200'
+          : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200';
+  return (
+    <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold ${cls}`}>
+      {label}
+    </span>
+  );
+};
 
 const ACCOUNT_KIND_LABELS: Record<AccountKind, string> = {
   cash: 'Cash',
@@ -36,6 +67,7 @@ const ACCOUNT_KIND_LABELS: Record<AccountKind, string> = {
 };
 
 export const AccountsUdharPage: React.FC = () => {
+  const { isGuest } = useAuth();
   const {
     data,
     addExpense,
@@ -52,6 +84,7 @@ export const AccountsUdharPage: React.FC = () => {
   } = useData();
 
   const currency = data.profile.currency;
+  const lang = data.profile.preferredLanguage;
   const tz = data.profile.timezone;
   const today = todayIso(tz);
   const hideAmounts = Boolean(data.profile.hideAmounts);
@@ -108,7 +141,7 @@ export const AccountsUdharPage: React.FC = () => {
     [accounts, data.expenses, data.incomes, udharEntries],
   );
 
-  const handleAddAccount = (e: React.FormEvent) => {
+  const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accName.trim()) {
       pushToast('Enter an account name.', 'error');
@@ -119,17 +152,24 @@ export const AccountsUdharPage: React.FC = () => {
       pushToast('Enter a valid opening balance.', 'error');
       return;
     }
-    upsertAccount({
+    const res = await upsertAccount({
       name: accName.trim(),
       kind: accKind,
       openingBalance: Math.max(0, opening),
       creditLimit: accKind === 'credit_card' && Number(accCreditLimit) > 0 ? Number(accCreditLimit) : null,
       upiEnabled: accKind === 'savings' || accKind === 'current' ? accUpi : false,
     });
+    if (!res.ok) return;
     setAccName('');
     setAccBalance('0');
     setAccCreditLimit('');
-    pushToast('Account added.', 'success');
+    if (res.savedOffline) {
+      pushToast('Account saved offline — pending sync.', 'info');
+    } else if (res.savedLocalOnly) {
+      pushToast('Account saved on this device only.', 'info');
+    } else {
+      pushToast('Account synced to cloud.', 'success');
+    }
   };
 
   const handleInternalTransfer = async (e: React.FormEvent) => {
@@ -174,14 +214,14 @@ export const AccountsUdharPage: React.FC = () => {
     }
   };
 
-  const handleAddUdhar = (e: React.FormEvent) => {
+  const handleAddUdhar = async (e: React.FormEvent) => {
     e.preventDefault();
     const amt = Number(udharAmount);
     if (!udharPerson.trim() || !Number.isFinite(amt) || amt <= 0) {
       pushToast('Enter person name and valid amount.', 'error');
       return;
     }
-    const res = addUdharEntry({
+    const res = await addUdharEntry({
       personName: udharPerson.trim(),
       direction: udharDir,
       principalAmount: amt,
@@ -194,7 +234,13 @@ export const AccountsUdharPage: React.FC = () => {
       setUdharAmount('');
       setUdharDue('');
       setUdharNotes('');
-      pushToast('Udhar entry added to ledger (excluded from monthly expenses).', 'success');
+      if (res.savedOffline) {
+        pushToast('Udhar saved offline — pending sync.', 'info');
+      } else if (res.savedLocalOnly) {
+        pushToast('Udhar saved on this device only (excluded from monthly expenses).', 'info');
+      } else {
+        pushToast('Udhar entry synced to cloud (excluded from monthly expenses).', 'success');
+      }
     }
   };
 
@@ -230,7 +276,7 @@ export const AccountsUdharPage: React.FC = () => {
     }
   };
 
-  const handleAddRecurring = (e: React.FormEvent) => {
+  const handleAddRecurring = async (e: React.FormEvent) => {
     e.preventDefault();
     const amt = Number(recAmount);
     if (!recDesc.trim() || !Number.isFinite(amt) || amt <= 0) {
@@ -242,7 +288,7 @@ export const AccountsUdharPage: React.FC = () => {
     const m = Number(today.slice(5, 7));
     const maxDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
     const nextDueDate = `${y}-${String(m).padStart(2, '0')}-${String(Math.min(dayNum, maxDay)).padStart(2, '0')}`;
-    addRecurringRule({
+    const res = await addRecurringRule({
       description: recDesc.trim(),
       amount: amt,
       category: recCategory,
@@ -253,9 +299,16 @@ export const AccountsUdharPage: React.FC = () => {
       nextDueDate,
       active: true,
     });
+    if (!res.ok) return;
     setRecDesc('');
     setRecAmount('');
-    pushToast('Recurring rule saved.', 'success');
+    if (res.savedOffline) {
+      pushToast('Recurring rule saved offline — pending sync.', 'info');
+    } else if (res.savedLocalOnly) {
+      pushToast('Recurring rule saved on this device only.', 'info');
+    } else {
+      pushToast('Recurring rule synced to cloud.', 'success');
+    }
   };
 
   return (
@@ -344,7 +397,18 @@ export const AccountsUdharPage: React.FC = () => {
                     {!account.isDefault ? (
                       <button
                         type="button"
-                        onClick={() => deleteAccount(account.id)}
+                        onClick={async () => {
+                          const res = await deleteAccount(account.id);
+                          if (!res.ok) {
+                            pushToast(res.error || 'Could not delete account.', 'error');
+                          } else if (res.savedOffline) {
+                            pushToast('Account deleted offline — pending sync.', 'info');
+                          } else if (res.savedLocalOnly) {
+                            pushToast('Account removed on this device only.', 'info');
+                          } else {
+                            pushToast('Account deleted and synced.', 'success');
+                          }
+                        }}
                         aria-label={`Delete ${account.name}`}
                         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--pb-text-secondary)] hover:bg-rose-50 hover:text-rose-600"
                       >
@@ -355,12 +419,15 @@ export const AccountsUdharPage: React.FC = () => {
                   <div className={`text-2xl font-extrabold tabular-nums ${isLiability && balance > 0 ? 'text-[#C2413B]' : 'text-[#087F5B] dark:text-emerald-300'}`}>
                     {hideAmounts ? masked : formatMoneyClean(balance, currency)}
                   </div>
-                  <div className="text-xs text-[var(--pb-text-secondary)]">
-                    {isLiability
-                      ? account.creditLimit
-                        ? `Outstanding owed • Limit ${formatMoneyClean(account.creditLimit, currency)}`
-                        : 'Outstanding owed'
-                      : `Opening: ${formatMoneyClean(account.openingBalance, currency)}`}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--pb-text-secondary)]">
+                    <span>
+                      {isLiability
+                        ? account.creditLimit
+                          ? `Outstanding owed • Limit ${formatMoneyClean(account.creditLimit, currency)}`
+                          : 'Outstanding owed'
+                        : `Opening: ${formatMoneyClean(account.openingBalance, currency)}`}
+                    </span>
+                    <SyncBadge status={account.syncStatus} isGuest={isGuest} lang={lang} />
                   </div>
                 </div>
               ))}
@@ -608,6 +675,7 @@ export const AccountsUdharPage: React.FC = () => {
                                   ? 'Given'
                                   : 'Received'}
                             </span>
+                            <SyncBadge status={u.syncStatus} isGuest={isGuest} lang={lang} />
                           </div>
                           <div className="text-xs text-[var(--pb-text-secondary)]">
                             {formatIndianDate(u.entryDate, tz)}
@@ -639,12 +707,20 @@ export const AccountsUdharPage: React.FC = () => {
                           />
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
                               const val = Number(repayAmounts[u.id]);
                               if (Number.isFinite(val) && val > 0) {
-                                recordUdharRepayment(u.id, val, 'Partial repayment');
+                                const res = await recordUdharRepayment(u.id, val, 'Partial repayment');
+                                if (!res.ok) return;
                                 setRepayAmounts((prev) => ({ ...prev, [u.id]: '' }));
-                                pushToast(`Recorded repayment of ${formatMoneyClean(val, currency)}.`, 'success');
+                                pushToast(
+                                  res.savedOffline
+                                    ? `Repayment of ${formatMoneyClean(val, currency)} saved offline — pending sync.`
+                                    : res.savedLocalOnly
+                                      ? `Repayment of ${formatMoneyClean(val, currency)} saved on this device only.`
+                                      : `Repayment of ${formatMoneyClean(val, currency)} synced to cloud.`,
+                                  res.savedOffline || res.savedLocalOnly ? 'info' : 'success',
+                                );
                               }
                             }}
                             className="pb-btn-secondary min-h-[44px] px-3 text-xs"
@@ -653,9 +729,17 @@ export const AccountsUdharPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              settleUdharEntry(u.id);
-                              pushToast(`Marked ${u.personName} as settled.`, 'success');
+                            onClick={async () => {
+                              const res = await settleUdharEntry(u.id);
+                              if (!res.ok) return;
+                              pushToast(
+                                res.savedOffline
+                                  ? `${u.personName} marked settled offline — pending sync.`
+                                  : res.savedLocalOnly
+                                    ? `${u.personName} marked settled on this device only.`
+                                    : `${u.personName} settled and synced to cloud.`,
+                                res.savedOffline || res.savedLocalOnly ? 'info' : 'success',
+                              );
                             }}
                             className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-[#087F5B] px-3 text-xs font-bold text-white"
                           >
@@ -663,7 +747,18 @@ export const AccountsUdharPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => deleteUdharEntry(u.id)}
+                            onClick={async () => {
+                              const res = await deleteUdharEntry(u.id);
+                              if (!res.ok) {
+                                pushToast(res.error || 'Could not delete Udhar entry.', 'error');
+                              } else if (res.savedOffline) {
+                                pushToast('Udhar deleted offline — pending sync.', 'info');
+                              } else if (res.savedLocalOnly) {
+                                pushToast('Udhar removed on this device only.', 'info');
+                              } else {
+                                pushToast('Udhar deleted and synced.', 'success');
+                              }
+                            }}
                             aria-label={`Delete Udhar for ${u.personName}`}
                             className="flex h-11 w-11 items-center justify-center rounded-xl text-[var(--pb-text-secondary)] hover:text-rose-600"
                           >
@@ -674,7 +769,18 @@ export const AccountsUdharPage: React.FC = () => {
                         <div className="flex justify-end">
                           <button
                             type="button"
-                            onClick={() => deleteUdharEntry(u.id)}
+                            onClick={async () => {
+                              const res = await deleteUdharEntry(u.id);
+                              if (!res.ok) {
+                                pushToast(res.error || 'Could not delete Udhar entry.', 'error');
+                              } else if (res.savedOffline) {
+                                pushToast('Udhar deleted offline — pending sync.', 'info');
+                              } else if (res.savedLocalOnly) {
+                                pushToast('Udhar removed on this device only.', 'info');
+                              } else {
+                                pushToast('Udhar deleted and synced.', 'success');
+                              }
+                            }}
                             className="text-xs font-semibold text-rose-600 hover:underline"
                           >
                             Delete
@@ -759,7 +865,10 @@ export const AccountsUdharPage: React.FC = () => {
                 {recurringRules.map((r) => (
                   <div key={r.id} className="pb-card flex flex-wrap items-center justify-between gap-3 p-4">
                     <div>
-                      <div className="font-extrabold">{r.description}</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-extrabold">{r.description}</span>
+                        <SyncBadge status={r.syncStatus} isGuest={isGuest} lang={lang} />
+                      </div>
                       <div className="text-xs text-[var(--pb-text-secondary)]">
                         {r.category} • {r.frequency}
                         {r.dayOfMonth ? ` (day ${r.dayOfMonth})` : ''} • Next: {formatIndianDate(r.nextDueDate, tz)}
@@ -769,7 +878,19 @@ export const AccountsUdharPage: React.FC = () => {
                       <span className="font-extrabold tabular-nums">{formatMoneyClean(r.amount, currency)}</span>
                       <button
                         type="button"
-                        onClick={() => toggleRecurringRule(r.id, !r.active)}
+                        onClick={async () => {
+                          const nextActive = !r.active;
+                          const res = await toggleRecurringRule(r.id, nextActive);
+                          if (!res.ok) {
+                            pushToast(res.error || 'Could not update recurring rule.', 'error');
+                          } else if (res.savedOffline) {
+                            pushToast(`Rule ${nextActive ? 'resumed' : 'paused'} offline — pending sync.`, 'info');
+                          } else if (res.savedLocalOnly) {
+                            pushToast(`Rule ${nextActive ? 'resumed' : 'paused'} on this device only.`, 'info');
+                          } else {
+                            pushToast(`Rule ${nextActive ? 'resumed' : 'paused'} and synced.`, 'success');
+                          }
+                        }}
                         className={`min-h-[40px] rounded-xl border px-3 text-xs font-bold ${
                           r.active ? 'border-[#087F5B] text-[#087F5B]' : 'border-[var(--pb-border)] text-[var(--pb-text-secondary)]'
                         }`}
@@ -778,7 +899,18 @@ export const AccountsUdharPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => deleteRecurringRule(r.id)}
+                        onClick={async () => {
+                          const res = await deleteRecurringRule(r.id);
+                          if (!res.ok) {
+                            pushToast(res.error || 'Could not delete recurring rule.', 'error');
+                          } else if (res.savedOffline) {
+                            pushToast('Recurring rule deleted offline — pending sync.', 'info');
+                          } else if (res.savedLocalOnly) {
+                            pushToast('Recurring rule removed on this device only.', 'info');
+                          } else {
+                            pushToast('Recurring rule deleted and synced.', 'success');
+                          }
+                        }}
                         aria-label={`Delete ${r.description}`}
                         className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--pb-text-secondary)] hover:text-rose-600"
                       >

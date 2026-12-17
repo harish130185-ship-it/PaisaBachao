@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { Bell, CalendarClock, CheckCircle2, Plus, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { EmptyState } from '@/components/common/EmptyState';
+import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
+import { getSyncDisplayLabel, type SyncDisplayStatus } from '@/lib/cloudSyncHelpers';
 import { formatIndianDate, formatMoneyClean, todayIso } from '@/lib/format';
 import { t } from '@/lib/i18n';
 import type { BillCategory } from '@/types/domain';
@@ -23,8 +25,15 @@ const BILL_CATEGORIES: BillCategory[] = [
 ];
 
 export const BillsPage: React.FC = () => {
-  const { data, addBillReminder, markBillReminderPaid, deleteBillReminder, updateProfile, pushToast } =
-    useData();
+  const { isGuest } = useAuth();
+  const {
+    data,
+    addBillReminder,
+    markBillReminderPaid,
+    deleteBillReminder,
+    updateProfile,
+    pushToast,
+  } = useData();
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
   const tz = data.profile.timezone;
@@ -76,7 +85,15 @@ export const BillsPage: React.FC = () => {
     if (res.ok) {
       setTitle('');
       setAmount('');
-      pushToast('Bill reminder saved!', 'success');
+      if (res.savedOffline) {
+        pushToast('Bill reminder saved offline — pending sync.', 'info');
+      } else if (res.savedLocalOnly) {
+        pushToast('Bill reminder saved on this device only.', 'info');
+      } else {
+        pushToast('Bill reminder synced to cloud!', 'success');
+      }
+    } else if (res.error) {
+      pushToast(res.error, 'error');
     }
   };
 
@@ -224,6 +241,29 @@ export const BillsPage: React.FC = () => {
                         >
                           {b.isPaid ? 'Paid' : overdue ? 'Overdue' : 'Unpaid'}
                         </span>
+                        {(() => {
+                          const mapped: SyncDisplayStatus =
+                            isGuest || b.syncStatus === 'saved_device'
+                              ? 'device_only'
+                              : b.syncStatus === 'pending'
+                                ? 'pending_sync'
+                                : b.syncStatus === 'failed'
+                                  ? 'sync_failed'
+                                  : 'synced';
+                          const cls =
+                            mapped === 'synced'
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+                              : mapped === 'pending_sync'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200'
+                                : mapped === 'sync_failed'
+                                  ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200'
+                                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200';
+                          return (
+                            <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold ${cls}`}>
+                              {getSyncDisplayLabel(mapped, lang)}
+                            </span>
+                          );
+                        })()}
                       </div>
                       <div className="mt-1 text-xs text-[var(--pb-text-secondary)]">
                         Due: {formatIndianDate(b.dueDate, tz)} • {b.frequency} • Remind {b.reminderDaysBefore}d before
@@ -245,12 +285,20 @@ export const BillsPage: React.FC = () => {
                           onClick={async () => {
                             const r = await markBillReminderPaid(b.id, createExpOnPay);
                             if (r.ok) {
-                              pushToast(
-                                createExpOnPay
-                                  ? 'Marked paid and added expense without duplicate.'
-                                  : 'Marked bill as paid.',
-                                'success',
-                              );
+                              if (r.savedOffline) {
+                                pushToast('Marked paid offline — pending sync.', 'info');
+                              } else if (r.savedLocalOnly) {
+                                pushToast('Marked paid on this device only.', 'info');
+                              } else {
+                                pushToast(
+                                  createExpOnPay
+                                    ? 'Marked paid and added expense without duplicate.'
+                                    : 'Marked bill as paid.',
+                                  'success',
+                                );
+                              }
+                            } else {
+                              pushToast(r.error || 'Could not mark bill paid.', 'error');
                             }
                           }}
                           className="pb-btn-primary min-h-[44px] px-4 text-xs"
@@ -261,7 +309,18 @@ export const BillsPage: React.FC = () => {
                     </div>
                     <button
                       type="button"
-                      onClick={() => void deleteBillReminder(b.id)}
+                      onClick={async () => {
+                        const r = await deleteBillReminder(b.id);
+                        if (!r.ok) {
+                          pushToast(r.error || 'Could not delete bill reminder.', 'error');
+                        } else if (r.savedOffline) {
+                          pushToast('Bill reminder deleted offline — pending sync.', 'info');
+                        } else if (r.savedLocalOnly) {
+                          pushToast('Bill reminder removed on this device only.', 'info');
+                        } else {
+                          pushToast('Bill reminder deleted and synced.', 'success');
+                        }
+                      }}
                       aria-label={`Delete ${b.title}`}
                       className="inline-flex min-h-[44px] items-center gap-1 rounded-xl border border-red-200 px-3 text-xs font-bold text-[#C2413B]"
                     >

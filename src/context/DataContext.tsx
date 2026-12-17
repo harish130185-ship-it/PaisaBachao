@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
+import { useTheme } from './ThemeContext';
 import { supabase } from '@/lib/supabase';
 import {
   syncAddExpense,
@@ -26,10 +27,22 @@ import {
 } from '@/lib/storageRepository';
 import {
   flushExpenseOutbox,
+  isNetworkLikelyError,
+  loadScopedUiPrefs,
   readOutbox,
   saveScopedUiPrefs,
   saveUserScopedCache,
 } from '@/lib/offlineSync';
+import {
+  advanceDueDateSafe,
+  buildV4LocalImportPreview,
+  enqueueV4Outbox,
+  isValidUuid,
+  isV4LocalImportKey,
+  readV4Outbox,
+  writeV4Outbox,
+  type V4LocalImportPreview,
+} from '@/lib/cloudSyncHelpers';
 import {
   buildCloudLoadFallbackState,
   createBlankAccountState,
@@ -73,7 +86,12 @@ import { addMoney, fromPaise, subtractMoney, toPaise } from '@/lib/finance';
 
 export type { MutationResult } from '@/lib/expenseSync';
 
-export type OfflineSyncState = 'synced' | 'saved_device' | 'waiting_internet' | 'sync_failed';
+export type OfflineSyncState =
+  | 'synced'
+  | 'saved_device'
+  | 'device_only'
+  | 'waiting_internet'
+  | 'sync_failed';
 
 export interface ToastAction {
   label: string;
@@ -96,10 +114,15 @@ interface DataContextValue {
   pendingSyncCount: number;
   offlineSyncState: OfflineSyncState;
   retryOfflineSync: () => Promise<void>;
+  refreshCloudData: () => Promise<void>;
   hasPendingV1Migration: boolean;
   guestMigrationPreview: GuestMigrationPreview | null;
   applyGuestToAccountMigration: () => Promise<void>;
   dismissGuestToAccountMigration: () => void;
+  v4LocalImportPreview: V4LocalImportPreview | null;
+  applyV4LocalImport: () => Promise<void>;
+  dismissV4LocalImport: () => void;
+  exportV4LocalBackup: () => void;
   toasts: ToastMessage[];
   pushToast: (text: string, type?: ToastMessage['type'], action?: ToastAction) => void;
   dismissToast: (id: string) => void;
@@ -160,15 +183,15 @@ interface DataContextValue {
   uploadBillImagePrivately: (file: File) => Promise<string | null>;
   exportAllPersonalData: () => Promise<void>;
   restoreFromBackupJson: (jsonText: string) => Promise<void>;
-  upsertAccount: (account: Omit<FinanceAccount, 'id'> & { id?: string }) => MutationResult;
-  deleteAccount: (id: string) => MutationResult;
-  addUdharEntry: (entry: Omit<UdharEntry, 'id' | 'repaidAmount' | 'status' | 'repayments'>) => MutationResult;
-  recordUdharRepayment: (id: string, amount: number, note?: string, date?: string) => MutationResult;
-  settleUdharEntry: (id: string) => MutationResult;
-  deleteUdharEntry: (id: string) => MutationResult;
-  addRecurringRule: (rule: Omit<RecurringRule, 'id'>) => MutationResult;
-  toggleRecurringRule: (id: string, active: boolean) => MutationResult;
-  deleteRecurringRule: (id: string) => MutationResult;
+  upsertAccount: (account: Omit<FinanceAccount, 'id'> & { id?: string }) => Promise<MutationResult>;
+  deleteAccount: (id: string) => Promise<MutationResult>;
+  addUdharEntry: (entry: Omit<UdharEntry, 'id' | 'repaidAmount' | 'status' | 'repayments'>) => Promise<MutationResult>;
+  recordUdharRepayment: (id: string, amount: number, note?: string, date?: string) => Promise<MutationResult>;
+  settleUdharEntry: (id: string) => Promise<MutationResult>;
+  deleteUdharEntry: (id: string) => Promise<MutationResult>;
+  addRecurringRule: (rule: Omit<RecurringRule, 'id'>) => Promise<MutationResult>;
+  toggleRecurringRule: (id: string, active: boolean) => Promise<MutationResult>;
+  deleteRecurringRule: (id: string) => Promise<MutationResult>;
   learnMerchantCategory: (merchant: string, category: string) => void;
   updateBackupSettings: (patch: Partial<BackupSettings>) => void;
   appendBackupLog: (record: BackupHistoryRecord) => void;
@@ -190,6 +213,7 @@ const isMissingTableError = (errMsg: string): boolean =>
 
 export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, isGuest, loading: authLoading } = useAuth();
+  const { applyRemoteTheme } = useTheme();
   const [data, setData] = useState<AppDataState>(() => createDefaultAppState());
   const dataRef = useRef<AppDataState>(data);
   dataRef.current = data;
@@ -198,12 +222,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [cloudLoadError, setCloudLoadError] = useState<string | null>(null);
   const [hasPendingV1Migration, setHasPendingV1Migration] = useState<boolean>(false);
   const [guestMigrationPreview, setGuestMigrationPreview] = useState<GuestMigrationPreview | null>(null);
+  const [v4LocalImportPreview, setV4LocalImportPreview] = useState<V4LocalImportPreview | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const [offlineSyncState, setOfflineSyncState] = useState<OfflineSyncState>('synced');
+  const refreshingRef = useRef<boolean>(false);
 
   const scopeId = user?.id ?? 'guest';
   const scopeGuardRef = useRef<RequestScopeGuard>(new RequestScopeGuard(scopeId));
@@ -380,6 +406,67 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [user]);
 
+  const flushV4Outbox = useCallback(async (userId: string) => {
+    if (!supabase) return { synced: 0, failed: 0, remaining: 0, missingTable: false };
+    const queue = readV4Outbox(userId);
+    if (queue.length === 0) return { synced: 0, failed: 0, remaining: 0, missingTable: false };
+    const remaining: typeof queue = [];
+    let synced = 0;
+    let failed = 0;
+    let missingTable = false;
+    for (const item of queue) {
+      try {
+        if (item.op === 'delete') {
+          if (!isValidUuid(item.targetId)) {
+            synced += 1;
+            continue;
+          }
+          const { error } = await supabase
+            .from(item.table)
+            .delete()
+            .eq('id', item.targetId)
+            .eq('user_id', userId);
+          if (error) {
+            if (isMissingTableError(error.message)) {
+              missingTable = true;
+              remaining.push({ ...item, lastError: 'Table not migrated yet' });
+            } else {
+              failed += 1;
+              remaining.push({ ...item, attempts: item.attempts + 1, lastError: error.message });
+            }
+          } else {
+            synced += 1;
+          }
+        } else if (item.payload) {
+          const payload = { ...item.payload, user_id: userId };
+          const { error } = await supabase
+            .from(item.table)
+            .upsert(payload, { onConflict: 'id' });
+          if (error) {
+            if (isMissingTableError(error.message)) {
+              missingTable = true;
+              remaining.push({ ...item, lastError: 'Table not migrated yet' });
+            } else {
+              failed += 1;
+              remaining.push({ ...item, attempts: item.attempts + 1, lastError: error.message });
+            }
+          } else {
+            synced += 1;
+          }
+        }
+      } catch (err) {
+        failed += 1;
+        remaining.push({
+          ...item,
+          attempts: item.attempts + 1,
+          lastError: err instanceof Error ? err.message : 'Network error',
+        });
+      }
+    }
+    writeV4Outbox(userId, remaining);
+    return { synced, failed, remaining: remaining.length, missingTable };
+  }, []);
+
   const retryOfflineSync = useCallback(async () => {
     if (!user || !supabase) {
       setPendingSyncCount(0);
@@ -388,14 +475,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     const cloud = buildExpenseCloudAdapter();
     if (!cloud) return;
-    const queue = readOutbox(user.id);
-    if (queue.length === 0) {
+    const expQueue = readOutbox(user.id);
+    const v4Queue = readV4Outbox(user.id);
+    const totalPending = expQueue.length + v4Queue.length;
+    if (totalPending === 0) {
       setPendingSyncCount(0);
       setOfflineSyncState('synced');
       return;
     }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      setPendingSyncCount(queue.length);
+      setPendingSyncCount(totalPending);
       setOfflineSyncState('waiting_internet');
       return;
     }
@@ -406,10 +495,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cloud,
       existingExpenses: dataRef.current.expenses,
     });
+    const v4Res = await flushV4Outbox(user.id);
     if (!scopeGuardRef.current.isCurrent(token)) {
       return;
     }
-    setPendingSyncCount(res.remainingQueue.length);
+    const remainingTotal = res.remainingQueue.length + v4Res.remaining;
+    setPendingSyncCount(remainingTotal);
 
     if (res.syncedCount > 0) {
       commitState((prev) => ({
@@ -425,39 +516,136 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }));
     }
 
-    if (res.failedCount > 0) {
+    if (v4Res.missingTable) {
+      setOfflineSyncState('device_only');
+    } else if (res.failedCount > 0 || v4Res.failed > 0) {
       setOfflineSyncState('sync_failed');
-    } else if (res.remainingQueue.length > 0) {
+    } else if (remainingTotal > 0) {
       setOfflineSyncState('waiting_internet');
     } else {
       setOfflineSyncState('synced');
-      if (res.syncedCount > 0) {
+      if (res.syncedCount > 0 || v4Res.synced > 0) {
         pushToast(
           t(dataRef.current.profile.preferredLanguage, 'syncedSuccess'),
           'success',
         );
       }
     }
-  }, [buildExpenseCloudAdapter, commitState, pushToast, user]);
+  }, [buildExpenseCloudAdapter, commitState, flushV4Outbox, pushToast, user]);
+
+  const refreshCloudData = useCallback(async () => {
+    if (!user || !supabase || refreshingRef.current) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    refreshingRef.current = true;
+    const token = scopeGuardRef.current.capture();
+    try {
+      await retryOfflineSync();
+      const userMeta = user.user_metadata as
+        | { full_name?: string; name?: string; avatar_url?: string; picture?: string }
+        | undefined;
+      const cloudState = await loadSupabaseState(user.id, user.email ?? '', {
+        fullName: userMeta?.full_name,
+        name: userMeta?.name,
+        avatarUrl: userMeta?.avatar_url,
+        picture: userMeta?.picture,
+      });
+      if (!scopeGuardRef.current.isCurrent(token)) return;
+
+      // Preserve any still-pending offline expense additions without overwriting them
+      const pendingExp = readOutbox(user.id);
+      const existingIds = new Set(cloudState.expenses.map((e) => e.id));
+      const pendingAdds = pendingExp
+        .filter((m) => m.kind === 'add_expense' && m.expense && !existingIds.has(m.expense.id))
+        .map((m) => m.expense!);
+      const merged: AppDataState =
+        pendingAdds.length > 0
+          ? { ...cloudState, expenses: [...pendingAdds, ...cloudState.expenses] }
+          : cloudState;
+
+      dataRef.current = merged;
+      setData(merged);
+      if (merged.profile.themeMode) {
+        applyRemoteTheme(merged.profile.themeMode);
+      }
+      const pendingTotal = pendingExp.length + readV4Outbox(user.id).length;
+      setPendingSyncCount(pendingTotal);
+      if (pendingTotal === 0) setOfflineSyncState('synced');
+    } catch {
+      // Keep current verified view intact during transient silent background refreshes
+    } finally {
+      refreshingRef.current = false;
+    }
+  }, [applyRemoteTheme, retryOfflineSync, user]);
 
   useEffect(() => {
     const onOnline = () => {
       setIsOnline(true);
-      void retryOfflineSync();
+      void refreshCloudData();
     };
     const onOffline = () => {
       setIsOnline(false);
-      if (user && readOutbox(user.id).length > 0) {
+      if (user && (readOutbox(user.id).length > 0 || readV4Outbox(user.id).length > 0)) {
         setOfflineSyncState('waiting_internet');
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && user) {
+        void refreshCloudData();
+      }
+    };
+    const onAndroidResume = () => {
+      if (user) {
+        void refreshCloudData();
       }
     };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('paisabachao-android-resume', onAndroidResume);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('paisabachao-android-resume', onAndroidResume);
     };
-  }, [retryOfflineSync, user]);
+  }, [refreshCloudData, user]);
+
+  // Live Supabase Realtime cross-device sync for signed-in users (strictly cleaned up on logout/switch)
+  useEffect(() => {
+    if (!user || !supabase) return;
+    const sb = supabase;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedulePull = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void refreshCloudData();
+      }, 450);
+    };
+    const channel = sb.channel(`pb-sync:${user.id}`);
+    const tables = [
+      'profiles',
+      'expenses',
+      'incomes',
+      'expense_categories',
+      'savings_goals',
+      'finance_accounts',
+      'udhar_entries',
+      'recurring_rules',
+      'bill_reminders',
+    ];
+    for (const tbl of tables) {
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: tbl },
+        schedulePull,
+      );
+    }
+    channel.subscribe();
+    return () => {
+      if (timer) clearTimeout(timer);
+      void sb.removeChannel(channel);
+    };
+  }, [refreshCloudData, user]);
 
   const hydrate = useCallback(async () => {
     const token = scopeGuardRef.current.invalidate();
@@ -516,7 +704,48 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
         const pendingQ = readOutbox(user.id);
-        setPendingSyncCount(pendingQ.length);
+        const pendingV4 = readV4Outbox(user.id);
+        setPendingSyncCount(pendingQ.length + pendingV4.length);
+
+        // Preserve any legacy device-local V4 records in a safe snapshot key before overwriting UI prefs
+        const legacySnapshotKey = `paisabachao-v4-legacy-local:${user.id}`;
+        try {
+          if (!localStorage.getItem(legacySnapshotKey) && !localStorage.getItem(isV4LocalImportKey(user.id))) {
+            const scopedLocal = loadScopedUiPrefs(user.id);
+            const hasLocalV4 =
+              Boolean(scopedLocal.accounts?.length) ||
+              Boolean(scopedLocal.udharEntries?.length) ||
+              Boolean(scopedLocal.recurringRules?.length) ||
+              Boolean(scopedLocal.billReminders?.length);
+            if (hasLocalV4) {
+              localStorage.setItem(
+                legacySnapshotKey,
+                JSON.stringify({
+                  accounts: scopedLocal.accounts ?? [],
+                  udharEntries: scopedLocal.udharEntries ?? [],
+                  recurringRules: scopedLocal.recurringRules ?? [],
+                  billReminders: scopedLocal.billReminders ?? [],
+                }),
+              );
+            }
+          }
+          const rawLegacy = localStorage.getItem(legacySnapshotKey);
+          if (rawLegacy && !localStorage.getItem(isV4LocalImportKey(user.id))) {
+            const parsedLegacy = JSON.parse(rawLegacy);
+            const v4Preview = buildV4LocalImportPreview({
+              localAccounts: parsedLegacy.accounts,
+              localUdhar: parsedLegacy.udharEntries,
+              localRecurring: parsedLegacy.recurringRules,
+              localBills: parsedLegacy.billReminders,
+              cloudState,
+            });
+            setV4LocalImportPreview(v4Preview.hasData ? v4Preview : null);
+          } else {
+            setV4LocalImportPreview(null);
+          }
+        } catch {
+          setV4LocalImportPreview(null);
+        }
 
         // Merge any unsynced offline items into visible state without duplicating
         const existingIds = new Set(cloudState.expenses.map((e) => e.id));
@@ -533,8 +762,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cloudLoadErrorRef.current = null;
         dataRef.current = mergedState;
         setData(mergedState);
+        if (mergedState.profile.themeMode) {
+          applyRemoteTheme(mergedState.profile.themeMode);
+        }
         setOfflineSyncState(
-          pendingQ.length > 0 ? (navigator.onLine ? 'saved_device' : 'waiting_internet') : 'synced',
+          pendingQ.length + pendingV4.length > 0
+            ? navigator.onLine
+              ? 'saved_device'
+              : 'waiting_internet'
+            : 'synced',
         );
 
         // Detect safe Guest-to-Account migration preview
@@ -938,16 +1174,39 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           monthly_budgets: np.monthlyBudgets,
           primary_goals: np.primaryGoals,
           dismissed_insights: np.dismissedInsights,
+          simple_mode: np.simpleMode ?? true,
+          quick_voice_save: np.quickVoiceSave ?? false,
+          favorite_categories: np.favoriteCategories ?? [],
+          dashboard_prefs: np.dashboardSections ?? {},
+          theme_mode: np.themeMode ?? 'light',
         };
 
         const { error } = await supabase!.from('profiles').update(fullPayload).eq('id', user!.id);
         if (error) {
           if (isMissingSchemaColumnError(error.message)) {
+            const v3Payload = {
+              ...basePayload,
+              timezone: np.timezone,
+              large_text_mode: np.largeTextMode,
+              easy_mode: np.easyMode,
+              high_contrast_mode: np.highContrastMode,
+              hide_amounts: np.hideAmounts,
+              last_payment_method: np.lastPaymentMethod,
+              monthly_budgets: np.monthlyBudgets,
+              primary_goals: np.primaryGoals,
+              dismissed_insights: np.dismissedInsights,
+            };
+            const { error: v3Err } = await supabase!.from('profiles').update(v3Payload).eq('id', user!.id);
+            if (!v3Err) {
+              setOfflineSyncState('device_only');
+              return;
+            }
             const { error: fallbackErr } = await supabase!
               .from('profiles')
               .update(basePayload)
               .eq('id', user!.id);
             if (fallbackErr) throw new Error(fallbackErr.message);
+            setOfflineSyncState('device_only');
             return;
           }
           throw new Error(error.message);
@@ -1407,49 +1666,122 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       retryFn: () => deleteGoal(id),
     });
 
-  // Bills, EMI & Subscription Reminders
+  // Bills, EMI & Subscription Reminders (honest cloud/local-only states + safe 29/30/31 dates)
   const addBillReminder = async (
     reminder: Omit<BillReminder, 'id' | 'paymentHistory'>,
   ): Promise<MutationResult> => {
-    const entry: BillReminder = { ...reminder, id: uid(), paymentHistory: [] };
-    return runCloudOp({
-      optimistic: (prev) => ({ ...prev, billReminders: [entry, ...prev.billReminders] }),
-      rollback: (prev) => ({
+    const mutationId = reminder.clientMutationId || uid();
+    const id = uid();
+    const entry: BillReminder = {
+      ...reminder,
+      id,
+      clientMutationId: mutationId,
+      paymentHistory: [],
+      syncStatus: user && supabase ? 'pending' : 'saved_device',
+    };
+    commitState((prev) => ({ ...prev, billReminders: [entry, ...prev.billReminders] }));
+
+    if (!user || !supabase) {
+      return { ok: true, createdId: id, savedLocalOnly: true };
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      enqueueV4Outbox(user.id, {
+        id: uid(),
+        table: 'bill_reminders',
+        op: 'upsert',
+        targetId: id,
+        clientMutationId: mutationId,
+        payload: {
+          id,
+          title: entry.title,
+          category: entry.category,
+          amount: entry.amount,
+          due_date: entry.dueDate,
+          frequency: entry.frequency,
+          reminder_days_before: entry.reminderDaysBefore,
+          is_paid: entry.isPaid,
+          notes: entry.notes ?? null,
+          payment_history: [],
+          client_mutation_id: mutationId,
+        },
+        createdAt: new Date().toISOString(),
+        attempts: 0,
+      });
+      setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+      setOfflineSyncState('waiting_internet');
+      return { ok: true, createdId: id, savedOffline: true };
+    }
+
+    const baseInsert = {
+      id,
+      user_id: user.id,
+      title: entry.title,
+      category: entry.category,
+      amount: entry.amount,
+      due_date: entry.dueDate,
+      frequency: entry.frequency,
+      reminder_days_before: entry.reminderDaysBefore,
+      is_paid: entry.isPaid,
+      notes: entry.notes ?? null,
+      payment_history: [],
+    };
+    let { data: row, error } = await supabase
+      .from('bill_reminders')
+      .insert({ ...baseInsert, client_mutation_id: mutationId })
+      .select()
+      .single();
+    if (error && isMissingSchemaColumnError(error.message)) {
+      ({ data: row, error } = await supabase.from('bill_reminders').insert(baseInsert).select().single());
+    }
+    if (error) {
+      if (isMissingTableError(error.message)) {
+        commitState((prev) => ({
+          ...prev,
+          billReminders: prev.billReminders.map((b) =>
+            b.id === id ? { ...b, syncStatus: 'saved_device' } : b,
+          ),
+        }));
+        setOfflineSyncState('device_only');
+        pushToast('Bill reminder saved on this device only (run migration 0005 for cloud sync).', 'info');
+        return {
+          ok: true,
+          createdId: id,
+          savedLocalOnly: true,
+          error: 'Cloud table bill_reminders is not migrated yet.',
+        };
+      }
+      if (isNetworkLikelyError(error.message)) {
+        enqueueV4Outbox(user.id, {
+          id: uid(),
+          table: 'bill_reminders',
+          op: 'upsert',
+          targetId: id,
+          clientMutationId: mutationId,
+          payload: { ...baseInsert, client_mutation_id: mutationId },
+          createdAt: new Date().toISOString(),
+          attempts: 1,
+          lastError: error.message,
+        });
+        setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+        setOfflineSyncState('waiting_internet');
+        return { ok: true, createdId: id, savedOffline: true };
+      }
+      // Roll back optimistic insert on real permission/validation failure
+      commitState((prev) => ({
         ...prev,
-        billReminders: prev.billReminders.filter((b) => b.id !== entry.id),
-      }),
-      cloudWork: async () => {
-        const { data: row, error } = await supabase!
-          .from('bill_reminders')
-          .insert({
-            user_id: user!.id,
-            title: entry.title,
-            category: entry.category,
-            amount: entry.amount,
-            due_date: entry.dueDate,
-            frequency: entry.frequency,
-            reminder_days_before: entry.reminderDaysBefore,
-            is_paid: entry.isPaid,
-            notes: entry.notes ?? null,
-            payment_history: [],
-          })
-          .select()
-          .single();
-        if (error) {
-          if (isMissingTableError(error.message)) return; // Local fallback persisted already
-          throw new Error(error.message);
-        }
-        if (row) {
-          commitState((prev) => ({
-            ...prev,
-            billReminders: prev.billReminders.map((b) =>
-              b.id === entry.id ? { ...b, id: row.id } : b,
-            ),
-          }));
-        }
-      },
-      retryFn: () => addBillReminder(reminder),
-    });
+        billReminders: prev.billReminders.filter((b) => b.id !== id),
+      }));
+      setOfflineSyncState('sync_failed');
+      pushToast(`Bill reminder save failed: ${error.message}`, 'error');
+      return { ok: false, error: error.message };
+    }
+    commitState((prev) => ({
+      ...prev,
+      billReminders: prev.billReminders.map((b) =>
+        b.id === id ? { ...b, id: row?.id ?? id, updatedAt: row?.updated_at, syncStatus: 'synced' } : b,
+      ),
+    }));
+    return { ok: true, createdId: row?.id ?? id };
   };
 
   const markBillReminderPaid = async (
@@ -1462,7 +1794,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const today = todayIso(dataRef.current.profile.timezone);
     let expenseId: string | null = target.linkedExpenseId ?? null;
 
-    // Prevent duplicate expense creation if already created for current cycle
     const alreadyCreatedToday =
       Boolean(target.linkedExpenseId) &&
       target.lastPaidDate === today &&
@@ -1489,6 +1820,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         transactionType: 'expense',
         notes: `Bill paid from reminder #${target.id}`,
       });
+      // CRITICAL: If expense save failed, do NOT mark bill paid!
+      if (!expRes.ok) {
+        return {
+          ok: false,
+          error: expRes.error || 'Could not record bill expense, so reminder remains unpaid.',
+        };
+      }
       if (expRes.createdId) {
         expenseId = expRes.createdId;
       }
@@ -1497,72 +1835,132 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const paymentRec = { id: uid(), paidDate: today, amount: target.amount, expenseId };
     const nextHistory = [paymentRec, ...target.paymentHistory];
 
-    // Advance next due date for recurring bills if desired, or keep marked paid
+    // Safe month advancement (clamps Jan 31 -> Feb 28/29 instead of skipping February!)
     let nextDueDate = target.dueDate;
     let nextPaidState = true;
     if (target.frequency !== 'one-time') {
-      const dt = new Date(`${target.dueDate}T12:00:00Z`);
-      if (!Number.isNaN(dt.getTime())) {
-        if (target.frequency === 'monthly') dt.setUTCMonth(dt.getUTCMonth() + 1);
-        if (target.frequency === 'quarterly') dt.setUTCMonth(dt.getUTCMonth() + 3);
-        if (target.frequency === 'yearly') dt.setUTCFullYear(dt.getUTCFullYear() + 1);
-        nextDueDate = dt.toISOString().slice(0, 10);
-        nextPaidState = false; // Next cycle is upcoming, payment history records current payment!
-      }
+      nextDueDate = advanceDueDateSafe(target.dueDate, target.frequency);
+      nextPaidState = false;
     }
 
-    return runCloudOp({
-      optimistic: (prev) => ({
-        ...prev,
-        billReminders: prev.billReminders.map((b) =>
-          b.id === id
-            ? {
-                ...b,
-                isPaid: nextPaidState,
-                dueDate: nextDueDate,
-                lastPaidDate: today,
-                linkedExpenseId: expenseId,
-                paymentHistory: nextHistory,
-              }
-            : b,
-        ),
-      }),
-      rollback: (prev, snap) => ({ ...prev, billReminders: snap.billReminders }),
-      cloudWork: async () => {
-        const { error } = await supabase!
-          .from('bill_reminders')
-          .update({
-            is_paid: nextPaidState,
-            due_date: nextDueDate,
-            last_paid_date: today,
-            linked_expense_id: expenseId,
-            payment_history: nextHistory,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', id);
-        if (error && !isMissingTableError(error.message)) {
-          throw new Error(error.message);
-        }
-      },
-      retryFn: () => markBillReminderPaid(id, false),
-    });
+    const prevSnapshot = dataRef.current.billReminders;
+    commitState((prev) => ({
+      ...prev,
+      billReminders: prev.billReminders.map((b) =>
+        b.id === id
+          ? {
+              ...b,
+              isPaid: nextPaidState,
+              dueDate: nextDueDate,
+              lastPaidDate: today,
+              linkedExpenseId: expenseId,
+              paymentHistory: nextHistory,
+              syncStatus: user && supabase ? 'pending' : 'saved_device',
+            }
+          : b,
+      ),
+    }));
+
+    if (!user || !supabase) return { ok: true, savedLocalOnly: true };
+
+    const updatePayload = {
+      is_paid: nextPaidState,
+      due_date: nextDueDate,
+      last_paid_date: today,
+      linked_expense_id: expenseId,
+      payment_history: nextHistory,
+      updated_at: new Date().toISOString(),
+    };
+    const { error } = await supabase
+      .from('bill_reminders')
+      .update(updatePayload)
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    if (error) {
+      if (isMissingTableError(error.message)) {
+        commitState((prev) => ({
+          ...prev,
+          billReminders: prev.billReminders.map((b) =>
+            b.id === id ? { ...b, syncStatus: 'saved_device' } : b,
+          ),
+        }));
+        setOfflineSyncState('device_only');
+        return { ok: true, savedLocalOnly: true, error: 'Saved on this device only (migration 0005 missing).' };
+      }
+      if (isNetworkLikelyError(error.message)) {
+        enqueueV4Outbox(user.id, {
+          id: uid(),
+          table: 'bill_reminders',
+          op: 'upsert',
+          targetId: id,
+          clientMutationId: target.clientMutationId || uid(),
+          payload: {
+            id,
+            title: target.title,
+            category: target.category,
+            amount: target.amount,
+            frequency: target.frequency,
+            reminder_days_before: target.reminderDaysBefore,
+            notes: target.notes ?? null,
+            ...updatePayload,
+          },
+          createdAt: new Date().toISOString(),
+          attempts: 1,
+          lastError: error.message,
+        });
+        setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+        setOfflineSyncState('waiting_internet');
+        return { ok: true, savedOffline: true };
+      }
+      commitState((prev) => ({ ...prev, billReminders: prevSnapshot }));
+      setOfflineSyncState('sync_failed');
+      return { ok: false, error: error.message };
+    }
+    commitState((prev) => ({
+      ...prev,
+      billReminders: prev.billReminders.map((b) =>
+        b.id === id ? { ...b, syncStatus: 'synced', updatedAt: updatePayload.updated_at } : b,
+      ),
+    }));
+    return { ok: true };
   };
 
-  const deleteBillReminder = async (id: string): Promise<MutationResult> =>
-    runCloudOp({
-      optimistic: (prev) => ({
-        ...prev,
-        billReminders: prev.billReminders.filter((b) => b.id !== id),
-      }),
-      rollback: (prev, snap) => ({ ...prev, billReminders: snap.billReminders }),
-      cloudWork: async () => {
-        const { error } = await supabase!.from('bill_reminders').delete().eq('id', id);
-        if (error && !isMissingTableError(error.message)) {
-          throw new Error(error.message);
-        }
-      },
-      retryFn: () => deleteBillReminder(id),
-    });
+  const deleteBillReminder = async (id: string): Promise<MutationResult> => {
+    const prevSnapshot = dataRef.current.billReminders;
+    commitState((prev) => ({
+      ...prev,
+      billReminders: prev.billReminders.filter((b) => b.id !== id),
+    }));
+    if (!user || !supabase) return { ok: true, savedLocalOnly: true };
+    const { error } = await supabase
+      .from('bill_reminders')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
+    if (error) {
+      if (isMissingTableError(error.message)) {
+        return { ok: true, savedLocalOnly: true };
+      }
+      if (isNetworkLikelyError(error.message)) {
+        enqueueV4Outbox(user.id, {
+          id: uid(),
+          table: 'bill_reminders',
+          op: 'delete',
+          targetId: id,
+          clientMutationId: uid(),
+          createdAt: new Date().toISOString(),
+          attempts: 1,
+        });
+        setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+        setOfflineSyncState('waiting_internet');
+        return { ok: true, savedOffline: true };
+      }
+      commitState((prev) => ({ ...prev, billReminders: prevSnapshot }));
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  };
 
   // Bill History & Duplicate Detection
   const findDuplicateBill = useCallback(
@@ -2491,10 +2889,174 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     throw new Error('Unrecognized backup JSON schema.');
   };
 
+  const syncThemeFromLocal = useCallback(
+    (ev: Event) => {
+      const mode = (ev as CustomEvent<'light' | 'dark' | 'system'>).detail;
+      if (!user || !supabase || (mode !== 'light' && mode !== 'dark' && mode !== 'system')) return;
+      if (dataRef.current.profile.themeMode === mode) return;
+      void updateProfile({ themeMode: mode });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [user],
+  );
+
+  useEffect(() => {
+    window.addEventListener('paisabachao-local-theme-changed', syncThemeFromLocal);
+    return () => window.removeEventListener('paisabachao-local-theme-changed', syncThemeFromLocal);
+  }, [syncThemeFromLocal]);
+
+  const runV4TableOp = useCallback(
+    async (params: {
+      table: 'finance_accounts' | 'udhar_entries' | 'recurring_rules';
+      op: 'upsert' | 'delete';
+      targetId: string;
+      clientMutationId: string;
+      payload?: Record<string, unknown>;
+      fallbackStateFn: (status: 'synced' | 'pending' | 'saved_device') => void;
+      rollbackFn: () => void;
+    }): Promise<MutationResult> => {
+      if (!user || !supabase) {
+        params.fallbackStateFn('saved_device');
+        return { ok: true, createdId: params.targetId, savedLocalOnly: true };
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        enqueueV4Outbox(user.id, {
+          id: uid(),
+          table: params.table,
+          op: params.op,
+          targetId: params.targetId,
+          clientMutationId: params.clientMutationId,
+          payload: params.payload,
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+        });
+        setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+        setOfflineSyncState('waiting_internet');
+        params.fallbackStateFn('pending');
+        return { ok: true, createdId: params.targetId, savedOffline: true };
+      }
+
+      try {
+        if (params.op === 'delete') {
+          if (!isValidUuid(params.targetId)) {
+            return { ok: true };
+          }
+          const { error } = await supabase
+            .from(params.table)
+            .delete()
+            .eq('id', params.targetId)
+            .eq('user_id', user.id);
+          if (error) {
+            if (isMissingTableError(error.message)) {
+              setOfflineSyncState('device_only');
+              return { ok: true, savedLocalOnly: true, error: `Migration missing for ${params.table}.` };
+            }
+            if (isNetworkLikelyError(error.message)) {
+              enqueueV4Outbox(user.id, {
+                id: uid(),
+                table: params.table,
+                op: 'delete',
+                targetId: params.targetId,
+                clientMutationId: params.clientMutationId,
+                createdAt: new Date().toISOString(),
+                attempts: 1,
+                lastError: error.message,
+              });
+              setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+              setOfflineSyncState('waiting_internet');
+              return { ok: true, savedOffline: true };
+            }
+            params.rollbackFn();
+            setOfflineSyncState('sync_failed');
+            pushToast(`Delete failed (${params.table}): ${error.message}`, 'error');
+            return { ok: false, error: error.message };
+          }
+          return { ok: true };
+        }
+
+        const fullPayload = { ...(params.payload ?? {}), user_id: user.id };
+        let { error } = await supabase
+          .from(params.table)
+          .upsert(fullPayload, { onConflict: 'id' });
+        if (error && isMissingSchemaColumnError(error.message)) {
+          const stripped = { ...fullPayload };
+          delete (stripped as Record<string, unknown>).client_mutation_id;
+          ({ error } = await supabase.from(params.table).upsert(stripped, { onConflict: 'id' }));
+        }
+        if (error) {
+          if (isMissingTableError(error.message)) {
+            params.fallbackStateFn('saved_device');
+            setOfflineSyncState('device_only');
+            pushToast(
+              `Saved on this device only — run Supabase migration 0006 to sync ${params.table}.`,
+              'info',
+            );
+            return {
+              ok: true,
+              createdId: params.targetId,
+              savedLocalOnly: true,
+              error: `Cloud table ${params.table} is not migrated yet.`,
+            };
+          }
+          if (isNetworkLikelyError(error.message)) {
+            enqueueV4Outbox(user.id, {
+              id: uid(),
+              table: params.table,
+              op: 'upsert',
+              targetId: params.targetId,
+              clientMutationId: params.clientMutationId,
+              payload: params.payload,
+              createdAt: new Date().toISOString(),
+              attempts: 1,
+              lastError: error.message,
+            });
+            params.fallbackStateFn('pending');
+            setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+            setOfflineSyncState('waiting_internet');
+            return { ok: true, createdId: params.targetId, savedOffline: true };
+          }
+          params.rollbackFn();
+          setOfflineSyncState('sync_failed');
+          pushToast(`Cloud save failed (${params.table}): ${error.message}`, 'error');
+          return { ok: false, error: error.message };
+        }
+        params.fallbackStateFn('synced');
+        return { ok: true, createdId: params.targetId };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Network error';
+        enqueueV4Outbox(user.id, {
+          id: uid(),
+          table: params.table,
+          op: params.op,
+          targetId: params.targetId,
+          clientMutationId: params.clientMutationId,
+          payload: params.payload,
+          createdAt: new Date().toISOString(),
+          attempts: 1,
+          lastError: msg,
+        });
+        params.fallbackStateFn('pending');
+        setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+        setOfflineSyncState('waiting_internet');
+        return { ok: true, createdId: params.targetId, savedOffline: true };
+      }
+    },
+    [pushToast, user],
+  );
+
   const upsertAccount = useCallback(
-    (account: Omit<FinanceAccount, 'id'> & { id?: string }): MutationResult => {
-      const id = account.id || `acc-${uid()}`;
-      const record: FinanceAccount = { ...account, id };
+    async (account: Omit<FinanceAccount, 'id'> & { id?: string }): Promise<MutationResult> => {
+      const id = account.id && isValidUuid(account.id) ? account.id : uid();
+      const mutationId = account.clientMutationId || `acc-${id}`;
+      const nowIso = new Date().toISOString();
+      const prevAccounts = dataRef.current.accounts ?? [];
+      const record: FinanceAccount = {
+        ...account,
+        id,
+        clientMutationId: mutationId,
+        updatedAt: nowIso,
+        syncStatus: user && supabase ? 'pending' : 'saved_device',
+      };
       commitState((prev) => {
         const current = prev.accounts ?? [];
         const exists = current.some((a) => a.id === id);
@@ -2505,155 +3067,434 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             : [...current, record],
         };
       });
-      return { ok: true, createdId: id };
+      return runV4TableOp({
+        table: 'finance_accounts',
+        op: 'upsert',
+        targetId: id,
+        clientMutationId: mutationId,
+        payload: {
+          id,
+          name: record.name,
+          kind: record.kind,
+          opening_balance: record.openingBalance,
+          credit_limit: record.creditLimit ?? null,
+          upi_enabled: record.upiEnabled,
+          is_default: Boolean(record.isDefault),
+          is_archived: Boolean(record.isArchived),
+          notes: record.notes ?? null,
+          client_mutation_id: mutationId,
+          updated_at: nowIso,
+        },
+        fallbackStateFn: (status) => {
+          commitState((prev) => ({
+            ...prev,
+            accounts: (prev.accounts ?? []).map((a) => (a.id === id ? { ...a, syncStatus: status } : a)),
+          }));
+        },
+        rollbackFn: () => {
+          commitState((prev) => ({ ...prev, accounts: prevAccounts }));
+        },
+      });
     },
-    [commitState],
+    [commitState, runV4TableOp, user],
   );
 
   const deleteAccount = useCallback(
-    (id: string): MutationResult => {
+    async (id: string): Promise<MutationResult> => {
+      const prevAccounts = dataRef.current.accounts ?? [];
       commitState((prev) => ({
         ...prev,
         accounts: (prev.accounts ?? []).filter((a) => a.id !== id),
       }));
-      return { ok: true };
+      return runV4TableOp({
+        table: 'finance_accounts',
+        op: 'delete',
+        targetId: id,
+        clientMutationId: uid(),
+        fallbackStateFn: () => {},
+        rollbackFn: () => {
+          commitState((prev) => ({ ...prev, accounts: prevAccounts }));
+        },
+      });
     },
-    [commitState],
+    [commitState, runV4TableOp],
   );
 
   const addUdharEntry = useCallback(
-    (entry: Omit<UdharEntry, 'id' | 'repaidAmount' | 'status' | 'repayments'>): MutationResult => {
+    async (entry: Omit<UdharEntry, 'id' | 'repaidAmount' | 'status' | 'repayments'>): Promise<MutationResult> => {
       if (!Number.isFinite(entry.principalAmount) || entry.principalAmount <= 0) {
         return { ok: false, error: 'Amount must be greater than zero.' };
       }
-      const id = `udhar-${uid()}`;
+      const id = uid();
+      const mutationId = entry.clientMutationId || `udhar-${id}`;
+      const nowIso = new Date().toISOString();
+      const prevUdhar = dataRef.current.udharEntries ?? [];
       const created: UdharEntry = {
         ...entry,
         id,
         repaidAmount: 0,
         status: 'open',
         repayments: [],
-        clientMutationId: entry.clientMutationId || uid(),
+        clientMutationId: mutationId,
+        updatedAt: nowIso,
+        syncStatus: user && supabase ? 'pending' : 'saved_device',
       };
       commitState((prev) => ({
         ...prev,
         udharEntries: [created, ...(prev.udharEntries ?? [])],
       }));
-      return { ok: true, createdId: id };
+      return runV4TableOp({
+        table: 'udhar_entries',
+        op: 'upsert',
+        targetId: id,
+        clientMutationId: mutationId,
+        payload: {
+          id,
+          person_name: created.personName,
+          direction: created.direction,
+          principal_amount: created.principalAmount,
+          repaid_amount: 0,
+          interest_amount: created.interestAmount ?? 0,
+          entry_date: created.entryDate,
+          due_date: created.dueDate ?? null,
+          status: 'open',
+          account_id: created.accountId ?? null,
+          payment_method: created.paymentMethod ?? 'upi',
+          notes: created.notes ?? null,
+          repayments: [],
+          client_mutation_id: mutationId,
+          updated_at: nowIso,
+        },
+        fallbackStateFn: (status) => {
+          commitState((prev) => ({
+            ...prev,
+            udharEntries: (prev.udharEntries ?? []).map((u) =>
+              u.id === id ? { ...u, syncStatus: status } : u,
+            ),
+          }));
+        },
+        rollbackFn: () => {
+          commitState((prev) => ({ ...prev, udharEntries: prevUdhar }));
+        },
+      });
     },
-    [commitState],
+    [commitState, runV4TableOp, user],
   );
 
   const recordUdharRepayment = useCallback(
-    (id: string, amount: number, note?: string, date?: string): MutationResult => {
+    async (id: string, amount: number, note?: string, date?: string): Promise<MutationResult> => {
       if (!Number.isFinite(amount) || amount <= 0) {
         return { ok: false, error: 'Repayment amount must be greater than zero.' };
       }
-      let found = false;
+      const prevUdhar = dataRef.current.udharEntries ?? [];
+      const target = prevUdhar.find((u) => u.id === id);
+      if (!target) return { ok: false, error: 'Udhar entry not found.' };
+
+      const nowIso = new Date().toISOString();
+      const nextRepaid = Math.min(target.principalAmount, addMoney(target.repaidAmount, amount));
+      const nextStatus: UdharEntry['status'] =
+        nextRepaid >= target.principalAmount ? 'settled' : nextRepaid > 0 ? 'partial' : 'open';
+      const nextRepayments = [
+        ...target.repayments,
+        {
+          id: `rep-${uid()}`,
+          amount,
+          date: date || todayIso(dataRef.current.profile.timezone || DEFAULT_TIMEZONE),
+          note,
+        },
+      ];
+      const updated: UdharEntry = {
+        ...target,
+        repaidAmount: nextRepaid,
+        status: nextStatus,
+        repayments: nextRepayments,
+        updatedAt: nowIso,
+        syncStatus: user && supabase ? 'pending' : 'saved_device',
+      };
       commitState((prev) => ({
         ...prev,
-        udharEntries: (prev.udharEntries ?? []).map((u) => {
-          if (u.id !== id) return u;
-          found = true;
-          const nextRepaid = Math.min(u.principalAmount, addMoney(u.repaidAmount, amount));
-          const status =
-            nextRepaid >= u.principalAmount ? 'settled' : nextRepaid > 0 ? 'partial' : 'open';
-          return {
-            ...u,
-            repaidAmount: nextRepaid,
-            status,
-            repayments: [
-              ...u.repayments,
-              {
-                id: `rep-${uid()}`,
-                amount,
-                date: date || todayIso(prev.profile.timezone || DEFAULT_TIMEZONE),
-                note,
-              },
-            ],
-          };
-        }),
+        udharEntries: (prev.udharEntries ?? []).map((u) => (u.id === id ? updated : u)),
       }));
-      return found ? { ok: true, createdId: id } : { ok: false, error: 'Udhar entry not found.' };
+      return runV4TableOp({
+        table: 'udhar_entries',
+        op: 'upsert',
+        targetId: id,
+        clientMutationId: updated.clientMutationId || `udhar-${id}`,
+        payload: {
+          id,
+          person_name: updated.personName,
+          direction: updated.direction,
+          principal_amount: updated.principalAmount,
+          repaid_amount: updated.repaidAmount,
+          interest_amount: updated.interestAmount ?? 0,
+          entry_date: updated.entryDate,
+          due_date: updated.dueDate ?? null,
+          status: updated.status,
+          account_id: updated.accountId ?? null,
+          payment_method: updated.paymentMethod ?? 'upi',
+          notes: updated.notes ?? null,
+          repayments: updated.repayments,
+          client_mutation_id: updated.clientMutationId || `udhar-${id}`,
+          updated_at: nowIso,
+        },
+        fallbackStateFn: (status) => {
+          commitState((prev) => ({
+            ...prev,
+            udharEntries: (prev.udharEntries ?? []).map((u) =>
+              u.id === id ? { ...u, syncStatus: status } : u,
+            ),
+          }));
+        },
+        rollbackFn: () => {
+          commitState((prev) => ({ ...prev, udharEntries: prevUdhar }));
+        },
+      });
     },
-    [commitState],
+    [commitState, runV4TableOp, user],
   );
 
   const settleUdharEntry = useCallback(
-    (id: string): MutationResult => {
-      commitState((prev) => ({
-        ...prev,
-        udharEntries: (prev.udharEntries ?? []).map((u) => {
-          if (u.id !== id) return u;
-          const remaining = subtractMoney(u.principalAmount, u.repaidAmount);
-          return {
-            ...u,
-            repaidAmount: u.principalAmount,
-            status: 'settled',
-            repayments:
-              remaining > 0
-                ? [
-                    ...u.repayments,
-                    {
-                      id: `rep-${uid()}`,
-                      amount: remaining,
-                      date: todayIso(prev.profile.timezone || DEFAULT_TIMEZONE),
-                      note: 'Full settlement',
-                    },
-                  ]
-                : u.repayments,
-          };
-        }),
-      }));
-      return { ok: true };
+    async (id: string): Promise<MutationResult> => {
+      const prevUdhar = dataRef.current.udharEntries ?? [];
+      const target = prevUdhar.find((u) => u.id === id);
+      if (!target) return { ok: false, error: 'Udhar entry not found.' };
+      const remaining = subtractMoney(target.principalAmount, target.repaidAmount);
+      if (remaining > 0) {
+        return recordUdharRepayment(
+          id,
+          remaining,
+          'Full settlement',
+          todayIso(dataRef.current.profile.timezone || DEFAULT_TIMEZONE),
+        );
+      }
+      return { ok: true, createdId: id };
     },
-    [commitState],
+    [recordUdharRepayment],
   );
 
   const deleteUdharEntry = useCallback(
-    (id: string): MutationResult => {
+    async (id: string): Promise<MutationResult> => {
+      const prevUdhar = dataRef.current.udharEntries ?? [];
       commitState((prev) => ({
         ...prev,
         udharEntries: (prev.udharEntries ?? []).filter((u) => u.id !== id),
       }));
-      return { ok: true };
+      return runV4TableOp({
+        table: 'udhar_entries',
+        op: 'delete',
+        targetId: id,
+        clientMutationId: uid(),
+        fallbackStateFn: () => {},
+        rollbackFn: () => {
+          commitState((prev) => ({ ...prev, udharEntries: prevUdhar }));
+        },
+      });
     },
-    [commitState],
+    [commitState, runV4TableOp],
   );
 
   const addRecurringRule = useCallback(
-    (rule: Omit<RecurringRule, 'id'>): MutationResult => {
-      const id = `rec-${uid()}`;
+    async (rule: Omit<RecurringRule, 'id'>): Promise<MutationResult> => {
+      const id = uid();
+      const mutationId = rule.clientMutationId || `rec-${id}`;
+      const nowIso = new Date().toISOString();
+      const prevRules = dataRef.current.recurringRules ?? [];
+      const created: RecurringRule = {
+        ...rule,
+        id,
+        clientMutationId: mutationId,
+        updatedAt: nowIso,
+        syncStatus: user && supabase ? 'pending' : 'saved_device',
+      };
       commitState((prev) => ({
         ...prev,
-        recurringRules: [{ ...rule, id }, ...(prev.recurringRules ?? [])],
+        recurringRules: [created, ...(prev.recurringRules ?? [])],
       }));
-      return { ok: true, createdId: id };
+      return runV4TableOp({
+        table: 'recurring_rules',
+        op: 'upsert',
+        targetId: id,
+        clientMutationId: mutationId,
+        payload: {
+          id,
+          description: created.description,
+          amount: created.amount,
+          category: created.category,
+          transaction_type: created.transactionType,
+          payment_method: created.paymentMethod,
+          account_id: created.accountId ?? null,
+          frequency: created.frequency,
+          day_of_month: created.dayOfMonth ?? null,
+          next_due_date: created.nextDueDate,
+          active: created.active,
+          notes: created.notes ?? null,
+          client_mutation_id: mutationId,
+          updated_at: nowIso,
+        },
+        fallbackStateFn: (status) => {
+          commitState((prev) => ({
+            ...prev,
+            recurringRules: (prev.recurringRules ?? []).map((r) =>
+              r.id === id ? { ...r, syncStatus: status } : r,
+            ),
+          }));
+        },
+        rollbackFn: () => {
+          commitState((prev) => ({ ...prev, recurringRules: prevRules }));
+        },
+      });
     },
-    [commitState],
+    [commitState, runV4TableOp, user],
   );
 
   const toggleRecurringRule = useCallback(
-    (id: string, active: boolean): MutationResult => {
+    async (id: string, active: boolean): Promise<MutationResult> => {
+      const prevRules = dataRef.current.recurringRules ?? [];
+      const target = prevRules.find((r) => r.id === id);
+      if (!target) return { ok: false, error: 'Recurring rule not found.' };
+      const nowIso = new Date().toISOString();
+      const updated: RecurringRule = {
+        ...target,
+        active,
+        updatedAt: nowIso,
+        syncStatus: user && supabase ? 'pending' : 'saved_device',
+      };
       commitState((prev) => ({
         ...prev,
-        recurringRules: (prev.recurringRules ?? []).map((r) => (r.id === id ? { ...r, active } : r)),
+        recurringRules: (prev.recurringRules ?? []).map((r) => (r.id === id ? updated : r)),
       }));
-      return { ok: true };
+      return runV4TableOp({
+        table: 'recurring_rules',
+        op: 'upsert',
+        targetId: id,
+        clientMutationId: updated.clientMutationId || `rec-${id}`,
+        payload: {
+          id,
+          description: updated.description,
+          amount: updated.amount,
+          category: updated.category,
+          transaction_type: updated.transactionType,
+          payment_method: updated.paymentMethod,
+          account_id: updated.accountId ?? null,
+          frequency: updated.frequency,
+          day_of_month: updated.dayOfMonth ?? null,
+          next_due_date: updated.nextDueDate,
+          active: updated.active,
+          notes: updated.notes ?? null,
+          client_mutation_id: updated.clientMutationId || `rec-${id}`,
+          updated_at: nowIso,
+        },
+        fallbackStateFn: (status) => {
+          commitState((prev) => ({
+            ...prev,
+            recurringRules: (prev.recurringRules ?? []).map((r) =>
+              r.id === id ? { ...r, syncStatus: status } : r,
+            ),
+          }));
+        },
+        rollbackFn: () => {
+          commitState((prev) => ({ ...prev, recurringRules: prevRules }));
+        },
+      });
     },
-    [commitState],
+    [commitState, runV4TableOp, user],
   );
 
   const deleteRecurringRule = useCallback(
-    (id: string): MutationResult => {
+    async (id: string): Promise<MutationResult> => {
+      const prevRules = dataRef.current.recurringRules ?? [];
       commitState((prev) => ({
         ...prev,
         recurringRules: (prev.recurringRules ?? []).filter((r) => r.id !== id),
       }));
-      return { ok: true };
+      return runV4TableOp({
+        table: 'recurring_rules',
+        op: 'delete',
+        targetId: id,
+        clientMutationId: uid(),
+        fallbackStateFn: () => {},
+        rollbackFn: () => {
+          commitState((prev) => ({ ...prev, recurringRules: prevRules }));
+        },
+      });
     },
-    [commitState],
+    [commitState, runV4TableOp],
   );
+
+  const exportV4LocalBackup = useCallback(() => {
+    if (!user) return;
+    const raw = localStorage.getItem(`paisabachao-v4-legacy-local:${user.id}`);
+    const content = raw || JSON.stringify({
+      accounts: dataRef.current.accounts ?? [],
+      udharEntries: dataRef.current.udharEntries ?? [],
+      recurringRules: dataRef.current.recurringRules ?? [],
+      billReminders: dataRef.current.billReminders ?? [],
+    }, null, 2);
+    downloadTextFile(`paisabachao-local-v4-backup-${todayIso()}.json`, content, 'application/json');
+  }, [user]);
+
+  const dismissV4LocalImport = useCallback(() => {
+    if (user) {
+      try {
+        localStorage.setItem(isV4LocalImportKey(user.id), 'dismissed');
+      } catch {
+        // ignore
+      }
+    }
+    setV4LocalImportPreview(null);
+  }, [user]);
+
+  const applyV4LocalImport = useCallback(async () => {
+    if (!user || !supabase || !v4LocalImportPreview || !v4LocalImportPreview.hasData) return;
+    const token = scopeGuardRef.current.capture();
+    let failed = 0;
+    let deviceOnly = false;
+    try {
+      for (const a of v4LocalImportPreview.accountsToImport) {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
+        const r = await upsertAccount({
+          ...a,
+          id: isValidUuid(a.id) ? a.id : undefined,
+        });
+        if (!r.ok) failed += 1;
+        if (r.savedLocalOnly) deviceOnly = true;
+      }
+      for (const u of v4LocalImportPreview.udharToImport) {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
+        const r = await addUdharEntry(u);
+        if (!r.ok) failed += 1;
+        if (r.savedLocalOnly) deviceOnly = true;
+      }
+      for (const rec of v4LocalImportPreview.recurringToImport) {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
+        const r = await addRecurringRule(rec);
+        if (!r.ok) failed += 1;
+        if (r.savedLocalOnly) deviceOnly = true;
+      }
+      for (const b of v4LocalImportPreview.billsToImport) {
+        if (!scopeGuardRef.current.isCurrent(token)) return;
+        const r = await addBillReminder(b);
+        if (!r.ok) failed += 1;
+        if (r.savedLocalOnly) deviceOnly = true;
+      }
+      if (deviceOnly) {
+        pushToast('Cloud tables are not migrated yet — local records were kept untouched.', 'info');
+        return;
+      }
+      if (failed > 0) {
+        pushToast(`Import partially failed (${failed} item(s)). Local backup was kept safe.`, 'error');
+        return;
+      }
+      localStorage.setItem(isV4LocalImportKey(user.id), 'imported');
+      localStorage.removeItem(`paisabachao-v4-legacy-local:${user.id}`);
+      setV4LocalImportPreview(null);
+      await refreshCloudData();
+      pushToast('Local Accounts, Udhar, Recurring & Bills imported to cloud without duplicates.', 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Local import failed — local records kept safe.', 'error');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addRecurringRule, addUdharEntry, pushToast, refreshCloudData, upsertAccount, user, v4LocalImportPreview]);
 
   const learnMerchantCategory = useCallback(
     (merchant: string, category: string) => {
@@ -2728,10 +3569,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pendingSyncCount,
         offlineSyncState,
         retryOfflineSync,
+        refreshCloudData,
         hasPendingV1Migration,
         guestMigrationPreview,
         applyGuestToAccountMigration,
         dismissGuestToAccountMigration,
+        v4LocalImportPreview,
+        applyV4LocalImport,
+        dismissV4LocalImport,
+        exportV4LocalBackup,
         toasts,
         pushToast,
         dismissToast,

@@ -5,6 +5,7 @@ interface ThemeContextValue {
   theme: ThemeMode;
   resolvedTheme: 'light' | 'dark';
   setTheme: (mode: ThemeMode) => void;
+  applyRemoteTheme: (mode: ThemeMode) => void;
   toggleTheme: () => void;
 }
 
@@ -53,6 +54,19 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch {
       // ignore
     }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('paisabachao-local-theme-changed', { detail: mode }));
+    }
+  };
+
+  const applyRemoteTheme = (mode: ThemeMode) => {
+    if (mode !== 'light' && mode !== 'dark' && mode !== 'system') return;
+    setThemeState((prev) => (prev === mode ? prev : mode));
+    try {
+      localStorage.setItem(STORAGE_KEY, mode);
+    } catch {
+      // ignore
+    }
   };
 
   const toggleTheme = () => {
@@ -60,7 +74,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   return (
-    <ThemeContext.Provider value={{ theme, resolvedTheme, setTheme, toggleTheme }}>
+    <ThemeContext.Provider value={{ theme, resolvedTheme, setTheme, applyRemoteTheme, toggleTheme }}>
       {children}
     </ThemeContext.Provider>
   );

@@ -1,0 +1,278 @@
+import type {
+  AppDataState,
+  BillReminder,
+  FinanceAccount,
+  RecurringRule,
+  UdharEntry,
+} from '@/types/domain';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(id: string | null | undefined): boolean {
+  return Boolean(id && UUID_RE.test(id));
+}
+
+/**
+ * Advances a recurring due date safely across shorter months (e.g., Jan 31 -> Feb 28 / Feb 29,
+ * never skipping February into March!).
+ */
+export function advanceDueDateSafe(
+  dueDateIso: string,
+  frequency: 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'yearly',
+  anchorDayOfMonth?: number | null,
+): string {
+  const m = dueDateIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return dueDateIso;
+  const year = Number(m[1]);
+  const month = Number(m[2]) - 1; // 0-based
+  const day = Number(m[3]);
+  const targetAnchor = anchorDayOfMonth && anchorDayOfMonth >= 1 && anchorDayOfMonth <= 31 ? anchorDayOfMonth : day;
+
+  if (frequency === 'daily') {
+    const dt = new Date(Date.UTC(year, month, day + 1));
+    return dt.toISOString().slice(0, 10);
+  }
+  if (frequency === 'weekly') {
+    const dt = new Date(Date.UTC(year, month, day + 7));
+    return dt.toISOString().slice(0, 10);
+  }
+  const monthDelta = frequency === 'monthly' ? 1 : frequency === 'quarterly' ? 3 : 12;
+  const totalMonths = year * 12 + month + monthDelta;
+  const nextYear = Math.floor(totalMonths / 12);
+  const nextMonth = totalMonths % 12;
+  const maxDay = new Date(Date.UTC(nextYear, nextMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(targetAnchor, maxDay);
+  return `${nextYear}-${String(nextMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+/**
+ * Detects whether a cloud record was modified more recently than the local base version
+ * the user started editing, preventing silent last-write-wins overwrites across devices.
+ */
+export function hasRecordConflict(params: {
+  baseUpdatedAt?: string | null;
+  remoteUpdatedAt?: string | null;
+}): boolean {
+  if (!params.baseUpdatedAt || !params.remoteUpdatedAt) return false;
+  const baseMs = Date.parse(params.baseUpdatedAt);
+  const remoteMs = Date.parse(params.remoteUpdatedAt);
+  if (!Number.isFinite(baseMs) || !Number.isFinite(remoteMs)) return false;
+  return remoteMs > baseMs + 1000;
+}
+
+export interface V4LocalImportPreview {
+  hasData: boolean;
+  accountsToImport: FinanceAccount[];
+  udharToImport: UdharEntry[];
+  recurringToImport: RecurringRule[];
+  billsToImport: BillReminder[];
+  skippedDuplicates: number;
+}
+
+function stableMutationKey(prefix: string, rawId: string, fallback: string): string {
+  return `${prefix}:${rawId || fallback}`;
+}
+
+function fingerprintAccount(a: FinanceAccount): string {
+  return `${a.name.trim().toLowerCase()}|${a.kind}`;
+}
+
+function fingerprintUdhar(u: UdharEntry): string {
+  return `${u.personName.trim().toLowerCase()}|${u.direction}|${Math.round(u.principalAmount * 100)}|${u.entryDate}`;
+}
+
+function fingerprintRecurring(r: RecurringRule): string {
+  return `${r.description.trim().toLowerCase()}|${Math.round(r.amount * 100)}|${r.frequency}|${r.dayOfMonth ?? ''}`;
+}
+
+function fingerprintBill(b: BillReminder): string {
+  return `${b.title.trim().toLowerCase()}|${Math.round(b.amount * 100)}|${b.category}|${b.dueDate}`;
+}
+
+/**
+ * Builds a duplicate-free one-time preview for importing legacy device-local V4 records
+ * (Accounts, Udhar, Recurring Rules, Bill Reminders) into the currently signed-in account.
+ * Never overwrites existing cloud rows; running import twice produces zero duplicates.
+ */
+export function buildV4LocalImportPreview(params: {
+  localAccounts?: FinanceAccount[];
+  localUdhar?: UdharEntry[];
+  localRecurring?: RecurringRule[];
+  localBills?: BillReminder[];
+  cloudState: Pick<AppDataState, 'accounts' | 'udharEntries' | 'recurringRules' | 'billReminders'>;
+}): V4LocalImportPreview {
+  const cloudAccounts = params.cloudState.accounts ?? [];
+  const cloudUdhar = params.cloudState.udharEntries ?? [];
+  const cloudRecurring = params.cloudState.recurringRules ?? [];
+  const cloudBills = params.cloudState.billReminders ?? [];
+
+  let skippedDuplicates = 0;
+
+  const accMutSet = new Set(cloudAccounts.map((a) => a.clientMutationId).filter(Boolean));
+  const accFpSet = new Set(cloudAccounts.map(fingerprintAccount));
+  const accIdSet = new Set(cloudAccounts.map((a) => a.id));
+  const accountsToImport: FinanceAccount[] = [];
+  for (const a of params.localAccounts ?? []) {
+    // Skip untouched auto-seeded defaults so new accounts don't duplicate default Cash/Bank
+    const mutKey = a.clientMutationId || stableMutationKey('local-acc', a.id, fingerprintAccount(a));
+    if (accIdSet.has(a.id) || accMutSet.has(mutKey) || accFpSet.has(fingerprintAccount(a))) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    accountsToImport.push({ ...a, clientMutationId: mutKey });
+  }
+
+  const udharMutSet = new Set(cloudUdhar.map((u) => u.clientMutationId).filter(Boolean));
+  const udharFpSet = new Set(cloudUdhar.map(fingerprintUdhar));
+  const udharIdSet = new Set(cloudUdhar.map((u) => u.id));
+  const udharToImport: UdharEntry[] = [];
+  for (const u of params.localUdhar ?? []) {
+    const mutKey = u.clientMutationId || stableMutationKey('local-udhar', u.id, fingerprintUdhar(u));
+    if (udharIdSet.has(u.id) || udharMutSet.has(mutKey) || udharFpSet.has(fingerprintUdhar(u))) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    udharToImport.push({ ...u, clientMutationId: mutKey });
+  }
+
+  const recMutSet = new Set(cloudRecurring.map((r) => r.clientMutationId).filter(Boolean));
+  const recFpSet = new Set(cloudRecurring.map(fingerprintRecurring));
+  const recIdSet = new Set(cloudRecurring.map((r) => r.id));
+  const recurringToImport: RecurringRule[] = [];
+  for (const r of params.localRecurring ?? []) {
+    const mutKey = r.clientMutationId || stableMutationKey('local-rec', r.id, fingerprintRecurring(r));
+    if (recIdSet.has(r.id) || recMutSet.has(mutKey) || recFpSet.has(fingerprintRecurring(r))) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    recurringToImport.push({ ...r, clientMutationId: mutKey });
+  }
+
+  const billMutSet = new Set(cloudBills.map((b) => b.clientMutationId).filter(Boolean));
+  const billFpSet = new Set(cloudBills.map(fingerprintBill));
+  const billIdSet = new Set(cloudBills.map((b) => b.id));
+  const billsToImport: BillReminder[] = [];
+  for (const b of params.localBills ?? []) {
+    const mutKey = b.clientMutationId || stableMutationKey('local-bill', b.id, fingerprintBill(b));
+    if (billIdSet.has(b.id) || billMutSet.has(mutKey) || billFpSet.has(fingerprintBill(b))) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    billsToImport.push({ ...b, clientMutationId: mutKey });
+  }
+
+  const hasData =
+    accountsToImport.length > 0 ||
+    udharToImport.length > 0 ||
+    recurringToImport.length > 0 ||
+    billsToImport.length > 0;
+
+  return {
+    hasData,
+    accountsToImport,
+    udharToImport,
+    recurringToImport,
+    billsToImport,
+    skippedDuplicates,
+  };
+}
+
+export type SyncDisplayStatus =
+  | 'synced'
+  | 'pending_sync'
+  | 'device_only'
+  | 'sync_failed';
+
+export function getSyncDisplayLabel(status: SyncDisplayStatus, lang: 'en' | 'hi' | 'hg' | 'gu' = 'en'): string {
+  switch (status) {
+    case 'synced':
+      return lang === 'hi' ? 'सिंक हो गया' : lang === 'gu' ? 'સિંક થયું' : lang === 'hg' ? 'Synced' : 'Synced';
+    case 'pending_sync':
+      return lang === 'hi' ? 'सिंक पेंडिंग है' : lang === 'gu' ? 'સિંક બાકી છે' : lang === 'hg' ? 'Pending sync' : 'Pending sync';
+    case 'device_only':
+      return lang === 'hi'
+        ? 'सिर्फ इस डिवाइस पर सेव'
+        : lang === 'gu'
+          ? 'ફક્ત આ ઉપકરણ પર સેવ'
+          : lang === 'hg'
+            ? 'Sirf is device par saved'
+            : 'Saved on this device only';
+    case 'sync_failed':
+      return lang === 'hi' ? 'सिंक विफल' : lang === 'gu' ? 'સિંક નિષ્ફળ' : lang === 'hg' ? 'Sync failed' : 'Sync failed';
+  }
+}
+
+export function isV4LocalImportKey(userId: string): string {
+  return `paisabachao-v4-local-import-done:${userId}`;
+}
+
+export interface GenericSyncOutboxItem {
+  id: string;
+  table: 'finance_accounts' | 'udhar_entries' | 'recurring_rules' | 'bill_reminders';
+  op: 'upsert' | 'delete';
+  targetId: string;
+  clientMutationId: string;
+  payload?: Record<string, unknown>;
+  createdAt: string;
+  attempts: number;
+  lastError?: string | null;
+}
+
+const GENERIC_OUTBOX_PREFIX = 'paisabachao-v4-sync-outbox:';
+
+export function readV4Outbox(
+  userId: string,
+  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined' ? window.localStorage : null,
+): GenericSyncOutboxItem[] {
+  if (!storage || !userId || userId === 'guest') return [];
+  try {
+    const raw = storage.getItem(`${GENERIC_OUTBOX_PREFIX}${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as GenericSyncOutboxItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeV4Outbox(
+  userId: string,
+  items: GenericSyncOutboxItem[],
+  storage: Pick<Storage, 'setItem'> | null = typeof window !== 'undefined' ? window.localStorage : null,
+): void {
+  if (!storage || !userId || userId === 'guest') return;
+  try {
+    storage.setItem(`${GENERIC_OUTBOX_PREFIX}${userId}`, JSON.stringify(items));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function enqueueV4Outbox(
+  userId: string,
+  item: GenericSyncOutboxItem,
+  storage: Storage | null = typeof window !== 'undefined' ? window.localStorage : null,
+): void {
+  const prev = readV4Outbox(userId, storage);
+  // Dedupe repeated updates to the same targetId + op by keeping latest payload
+  const filtered = prev.filter(
+    (x) => !(x.table === item.table && x.targetId === item.targetId && x.op === item.op),
+  );
+  writeV4Outbox(userId, [...filtered, item], storage);
+}
+
+export function clearV4OutboxForSignOut(
+  storage: Storage | null = typeof window !== 'undefined' ? window.localStorage : null,
+): void {
+  if (!storage) return;
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const k = storage.key(i);
+      if (k && k.startsWith(GENERIC_OUTBOX_PREFIX)) toRemove.push(k);
+    }
+    for (const k of toRemove) storage.removeItem(k);
+  } catch {
+    // ignore
+  }
+}

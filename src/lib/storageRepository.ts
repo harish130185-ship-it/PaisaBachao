@@ -12,15 +12,19 @@ import {
   type ExpenseCategory,
   type ExpenseEntry,
   type FamilyGroup,
+  type FinanceAccount,
   type IncomeEntry,
   type OfferEntry,
   type PriceQuoteItem,
   type RechargePlan,
+  type RecurringRule,
   type SavedBasketComparison,
   type SavingsGoal,
   type ShoppingItem,
   type ShoppingList,
   type StoreConfigItem,
+  type ThemeMode,
+  type UdharEntry,
   type UserProfile,
   type WishlistItem,
 } from '@/types/domain';
@@ -226,6 +230,9 @@ export async function loadSupabaseState(
     billRemRes,
     billHistRes,
     savedCompRes,
+    accountsRes,
+    udharRes,
+    recurringRes,
   ] = await Promise.all([
     supabase.from('expense_categories').select('*').eq('user_id', userId),
     supabase.from('incomes').select('*').eq('user_id', userId).order('received_date', { ascending: false }),
@@ -239,10 +246,14 @@ export async function loadSupabaseState(
     supabase.from('recharge_plans').select('*').eq('user_id', userId),
     supabase.from('offers').select('*').eq('user_id', userId),
     supabase.from('family_members').select('*'),
-    // Optional V3 tables: soft-fallback if migration 0005 hasn't been applied yet
+    // Optional V3 tables (0005)
     supabase.from('bill_reminders').select('*').eq('user_id', userId).order('due_date', { ascending: true }),
     supabase.from('bill_records').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
     supabase.from('saved_basket_comparisons').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+    // Optional V4 tables (0006): owner-scoped
+    supabase.from('finance_accounts').select('*').eq('user_id', userId).order('created_at', { ascending: true }),
+    supabase.from('udhar_entries').select('*').eq('user_id', userId).order('entry_date', { ascending: false }),
+    supabase.from('recurring_rules').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
   ]);
 
   const queryErrors = [
@@ -461,6 +472,13 @@ export async function loadSupabaseState(
       profileRow?.dashboard_prefs && typeof profileRow.dashboard_prefs === 'object'
         ? profileRow.dashboard_prefs
         : (scopedPrefs.dashboardSections ?? defaults.profile.dashboardSections),
+    themeMode:
+      profileRow?.theme_mode === 'light' ||
+      profileRow?.theme_mode === 'dark' ||
+      profileRow?.theme_mode === 'system'
+        ? (profileRow.theme_mode as ThemeMode)
+        : undefined,
+    updatedAt: profileRow?.updated_at ?? undefined,
   };
 
   const incomes: IncomeEntry[] = (incRes.data ?? []).map((i) => ({
@@ -519,8 +537,72 @@ export async function loadSupabaseState(
         linkedExpenseId: b.linked_expense_id,
         notes: b.notes ?? undefined,
         paymentHistory: Array.isArray(b.payment_history) ? b.payment_history : [],
+        clientMutationId: b.client_mutation_id ?? undefined,
+        updatedAt: b.updated_at ?? undefined,
+        syncStatus: 'synced',
       }))
-    : (scopedPrefs.billReminders ?? []);
+    : (scopedPrefs.billReminders ?? []).map((b) => ({ ...b, syncStatus: 'saved_device' }));
+
+  const accounts: FinanceAccount[] = !accountsRes.error && accountsRes.data
+    ? accountsRes.data.map((a) => ({
+        id: a.id,
+        name: a.name,
+        kind: a.kind,
+        openingBalance: Number(a.opening_balance ?? 0),
+        creditLimit: a.credit_limit !== null && a.credit_limit !== undefined ? Number(a.credit_limit) : null,
+        upiEnabled: Boolean(a.upi_enabled),
+        isDefault: Boolean(a.is_default),
+        isArchived: Boolean(a.is_archived),
+        notes: a.notes ?? undefined,
+        clientMutationId: a.client_mutation_id ?? undefined,
+        updatedAt: a.updated_at ?? undefined,
+        syncStatus: 'synced',
+      }))
+    : (scopedPrefs.accounts?.length ? scopedPrefs.accounts : []).map((a) => ({
+        ...a,
+        syncStatus: 'saved_device',
+      }));
+
+  const udharEntries: UdharEntry[] = !udharRes.error && udharRes.data
+    ? udharRes.data.map((u) => ({
+        id: u.id,
+        personName: u.person_name,
+        direction: u.direction,
+        principalAmount: Number(u.principal_amount),
+        repaidAmount: Number(u.repaid_amount ?? 0),
+        interestAmount: u.interest_amount !== null && u.interest_amount !== undefined ? Number(u.interest_amount) : undefined,
+        entryDate: u.entry_date,
+        dueDate: u.due_date ?? null,
+        status: u.status,
+        accountId: u.account_id ?? null,
+        paymentMethod: u.payment_method ?? 'upi',
+        notes: u.notes ?? undefined,
+        repayments: Array.isArray(u.repayments) ? u.repayments : [],
+        clientMutationId: u.client_mutation_id ?? undefined,
+        updatedAt: u.updated_at ?? undefined,
+        syncStatus: 'synced',
+      }))
+    : (scopedPrefs.udharEntries ?? []).map((u) => ({ ...u, syncStatus: 'saved_device' }));
+
+  const recurringRules: RecurringRule[] = !recurringRes.error && recurringRes.data
+    ? recurringRes.data.map((r) => ({
+        id: r.id,
+        description: r.description,
+        amount: Number(r.amount),
+        category: r.category,
+        transactionType: r.transaction_type,
+        paymentMethod: r.payment_method ?? 'upi',
+        accountId: r.account_id ?? null,
+        frequency: r.frequency,
+        dayOfMonth: r.day_of_month ?? null,
+        nextDueDate: r.next_due_date,
+        active: Boolean(r.active),
+        notes: r.notes ?? undefined,
+        clientMutationId: r.client_mutation_id ?? undefined,
+        updatedAt: r.updated_at ?? undefined,
+        syncStatus: 'synced',
+      }))
+    : (scopedPrefs.recurringRules ?? []).map((r) => ({ ...r, syncStatus: 'saved_device' }));
 
   const billHistory: BillHistoryEntry[] = !billHistRes.error && billHistRes.data
     ? billHistRes.data.map((bh) => ({
@@ -646,9 +728,9 @@ export async function loadSupabaseState(
     offers,
     familyGroup,
     localFamilyLabels: familyLabels,
-    accounts: scopedPrefs.accounts?.length ? scopedPrefs.accounts : defaults.accounts,
-    udharEntries: scopedPrefs.udharEntries ?? defaults.udharEntries,
-    recurringRules: scopedPrefs.recurringRules ?? defaults.recurringRules,
+    accounts,
+    udharEntries,
+    recurringRules,
     merchantCategoryRules: scopedPrefs.merchantCategoryRules ?? defaults.merchantCategoryRules,
     backupSettings: scopedPrefs.backupSettings ?? defaults.backupSettings,
     backupHistory: scopedPrefs.backupHistory ?? defaults.backupHistory,

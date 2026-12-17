@@ -14,7 +14,7 @@ export type TransactionType =
   | 'interest'
   | 'cc_payment';
 export type FamilyRole = 'owner' | 'admin' | 'editor' | 'member' | 'viewer' | 'restricted';
-export type SyncStatus = 'synced' | 'pending' | 'failed';
+export type SyncStatus = 'synced' | 'pending' | 'saved_device' | 'failed';
 export type EntrySource =
   | 'manual'
   | 'voice'
@@ -152,6 +152,8 @@ export interface UserProfile {
   voiceModeConsent?: boolean;
   favoriteCategories?: string[];
   dashboardSections?: DashboardSectionPrefs;
+  themeMode?: ThemeMode;
+  updatedAt?: string;
 }
 
 export interface DashboardSectionPrefs {
@@ -173,6 +175,9 @@ export interface FinanceAccount {
   isDefault?: boolean;
   isArchived?: boolean;
   notes?: string;
+  clientMutationId?: string;
+  updatedAt?: string;
+  syncStatus?: SyncStatus;
 }
 
 export interface UdharRepayment {
@@ -200,6 +205,8 @@ export interface UdharEntry {
   notes?: string;
   repayments: UdharRepayment[];
   clientMutationId?: string;
+  updatedAt?: string;
+  syncStatus?: SyncStatus;
 }
 
 export interface RecurringRule {
@@ -215,6 +222,9 @@ export interface RecurringRule {
   nextDueDate: string;
   active: boolean;
   notes?: string;
+  clientMutationId?: string;
+  updatedAt?: string;
+  syncStatus?: SyncStatus;
 }
 
 export interface BackupSettings {
@@ -349,6 +359,9 @@ export interface BillReminder {
   linkedExpenseId?: string | null;
   notes?: string;
   paymentHistory: BillPaymentRecord[];
+  clientMutationId?: string;
+  updatedAt?: string;
+  syncStatus?: SyncStatus;
 }
 
 export interface BillHistoryEntry {

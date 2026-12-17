@@ -22,6 +22,7 @@ import {
   Moon,
   Percent,
   PiggyBank,
+  Plus,
   ReceiptIndianRupee,
   RefreshCw,
   RotateCw,
@@ -104,10 +105,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     pendingSyncCount,
     offlineSyncState,
     retryOfflineSync,
+    refreshCloudData,
     hasPendingV1Migration,
     guestMigrationPreview,
     applyGuestToAccountMigration,
     dismissGuestToAccountMigration,
+    v4LocalImportPreview,
+    applyV4LocalImport,
+    dismissV4LocalImport,
+    exportV4LocalBackup,
     migrateV1Now,
     dismissV1Migration,
     updateProfile,
@@ -291,9 +297,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       ? `${t(lang, 'waitingInternet')}${pendingSyncCount > 0 ? ` (${pendingSyncCount})` : ''}`
       : offlineSyncState === 'sync_failed'
         ? t(lang, 'syncFailedRetry')
-        : offlineSyncState === 'saved_device' && pendingSyncCount > 0
-          ? `${t(lang, 'savedDevice')} (${pendingSyncCount})`
-          : t(lang, 'cloudSynced');
+        : offlineSyncState === 'device_only'
+          ? 'Saved on this device only'
+          : offlineSyncState === 'saved_device' && pendingSyncCount > 0
+            ? `${t(lang, 'savedDevice')} (${pendingSyncCount})`
+            : t(lang, 'cloudSynced');
 
   return (
     <div className="min-h-screen bg-[var(--pb-bg)] text-[var(--pb-text-primary)]">
@@ -383,6 +391,37 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             >
               <Download className="h-4 w-4" />
               {t(lang, 'installApp')}
+            </button>
+          ) : null}
+
+          {/* Visible Quick + Add Action (Mobile & Desktop) */}
+          <button
+            type="button"
+            onClick={() => setAddSheetOpen(true)}
+            aria-label={
+              lang === 'hi'
+                ? 'खर्च या आय जोड़ें'
+                : lang === 'gu'
+                  ? 'ખર્ચ અથવા આવક ઉમેરો'
+                  : lang === 'hg'
+                    ? 'Add expense ya income'
+                    : 'Add expense or income'
+            }
+            className="inline-flex h-12 min-w-[48px] items-center justify-center gap-1 rounded-xl bg-[#087F5B] px-3 text-xs font-extrabold text-white shadow-sm hover:bg-[#065F46]"
+          >
+            <Plus className="h-4 w-4" />
+            <span className="hidden sm:inline">Add</span>
+          </button>
+
+          {user ? (
+            <button
+              type="button"
+              onClick={() => void refreshCloudData()}
+              aria-label="Refresh cloud data"
+              title="Refresh cloud data"
+              className="hidden sm:flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--pb-border)] hover:bg-[var(--pb-surface-muted)]"
+            >
+              <RefreshCw className="h-4 w-4" />
             </button>
           ) : null}
 
@@ -708,6 +747,50 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </div>
           ) : null}
 
+          {v4LocalImportPreview && v4LocalImportPreview.hasData ? (
+            <div className="no-print pb-card border-2 border-[#087F5B] p-4 space-y-3">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <div className="text-sm font-extrabold text-[#087F5B] dark:text-emerald-300">
+                    Existing Local Accounts, Udhar &amp; EMI Found — Import to Cloud?
+                  </div>
+                  <p className="mt-0.5 text-xs text-[var(--pb-text-secondary)]">
+                    Found {v4LocalImportPreview.accountsToImport.length} account(s),{' '}
+                    {v4LocalImportPreview.udharToImport.length} Udhar entry(s),{' '}
+                    {v4LocalImportPreview.recurringToImport.length} recurring rule(s), and{' '}
+                    {v4LocalImportPreview.billsToImport.length} bill reminder(s).
+                    {v4LocalImportPreview.skippedDuplicates > 0
+                      ? ` (${v4LocalImportPreview.skippedDuplicates} duplicates skipped automatically.)`
+                      : ' Existing cloud rows will not be overwritten.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap shrink-0 gap-2">
+                  <button
+                    type="button"
+                    onClick={exportV4LocalBackup}
+                    className="pb-btn-secondary text-xs px-3"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Backup JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void applyV4LocalImport()}
+                    className="pb-btn-primary text-xs px-4"
+                  >
+                    Import to Account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={dismissV4LocalImport}
+                    className="pb-btn-secondary text-xs px-3"
+                  >
+                    Later
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {hasPendingV1Migration ? (
             <div className="no-print flex flex-col gap-3 rounded-2xl border border-[#087F5B]/30 bg-[#E8F8F0] p-4 sm:flex-row sm:items-center sm:justify-between dark:bg-emerald-950/60">
               <div>
@@ -807,16 +890,27 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </button>
       </nav>
 
-      {/* Desktop floating Voice Entry trigger (prominent without covering content) */}
-      <button
-        type="button"
-        onClick={() => setVoiceSheetOpen(true)}
-        aria-label="Bolkar Entry Karein"
-        className="no-print fixed bottom-6 right-6 z-30 hidden lg:inline-flex min-h-[56px] items-center gap-2.5 rounded-full bg-[var(--pb-mic-accent,#E65100)] px-5 py-3 text-sm font-extrabold text-white shadow-xl transition-transform hover:scale-[1.02] active:scale-[0.98]"
-      >
-        <Mic className="h-5 w-5" />
-        <span>Bolkar Entry</span>
-      </button>
+      {/* Desktop floating Quick Add + Voice Entry controls */}
+      <div className="no-print fixed bottom-6 right-6 z-30 hidden lg:flex items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => setAddSheetOpen(true)}
+          aria-label="Add Expense or Income"
+          className="inline-flex min-h-[52px] items-center gap-2 rounded-full border border-[var(--pb-border)] bg-[var(--pb-surface)] px-4 py-2.5 text-sm font-extrabold text-[var(--pb-text-primary)] shadow-lg hover:bg-[var(--pb-surface-muted)]"
+        >
+          <Plus className="h-5 w-5 text-[#087F5B]" />
+          <span>Add</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setVoiceSheetOpen(true)}
+          aria-label="Bolkar Entry Karein"
+          className="inline-flex min-h-[56px] items-center gap-2.5 rounded-full bg-[var(--pb-mic-accent,#E65100)] px-5 py-3 text-sm font-extrabold text-white shadow-xl transition-transform hover:scale-[1.02] active:scale-[0.98]"
+        >
+          <Mic className="h-5 w-5" />
+          <span>Bolkar Entry</span>
+        </button>
+      </div>
 
       {/* Central Add Bottom Action Sheet */}
       {addSheetOpen ? (

@@ -215,6 +215,7 @@ export function clearAuthenticatedCachesOnSignOut(storage: Storage | null = getS
       if (
         k.startsWith(USER_CACHE_PREFIX) ||
         k.startsWith(USER_OUTBOX_PREFIX) ||
+        k.startsWith('paisabachao-v4-sync-outbox:') ||
         (k.startsWith('paisabachao-v3-review-drafts:') && k !== 'paisabachao-v3-review-drafts:guest') ||
         (k.startsWith('paisabachao-v3-review-approved-refs:') && k !== 'paisabachao-v3-review-approved-refs:guest')
       ) {
