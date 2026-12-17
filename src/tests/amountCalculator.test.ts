@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   evaluateAmountExpression,
@@ -175,5 +177,39 @@ describe('safe amount field calculator', () => {
     expect(insertCalculatorToken('2030', '+', 2, 2)).toEqual({ value: '20+30', caret: 3 });
     expect(insertCalculatorToken('20+30', '×', null, null)).toEqual({ value: '20+30×', caret: 6 });
     expect(insertCalculatorToken('20+99', '÷', 3, 5)).toEqual({ value: '20+÷', caret: 4 });
+  });
+
+  it('keeps direct-Save evaluation accurate, leaves divide-by-zero intact without saving, and never uses eval or new Function', () => {
+    // Incomplete trailing operator inserted by toolbar is NOT valid yet (and stays raw on blur)
+    const afterTap = insertCalculatorToken('20', '+', 2, 2);
+    expect(afterTap).toEqual({ value: '20+', caret: 3 });
+    expect(resolveAmountOnBlurOrDone(afterTap.value).nextValue).toBe('20+');
+
+    // Direct Save evaluates latest formula without needing prior blur
+    const directSave = evaluateAmountExpression('20+30*2');
+    expect(directSave).toEqual({ ok: true, value: 80, formatted: '80.00' });
+
+    // Divide-by-zero stays verbatim in input with localized error (no save)
+    const divZeroBlur = resolveAmountOnBlurOrDone('250/0', 'hi');
+    expect(divZeroBlur.nextValue).toBe('250/0');
+    expect(divZeroBlur.error).toContain('शून्य');
+    const divZeroSave = evaluateAmountExpression('250÷0', 'hg');
+    expect(divZeroSave.ok).toBe(false);
+    if (!divZeroSave.ok) {
+      expect(divZeroSave.errorCode).toBe('divide_by_zero');
+      expect(divZeroSave.error).toContain('0');
+    }
+
+    // Security check: parser and input component never use eval or new Function
+    const parserSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/lib/amountCalculator.ts'),
+      'utf8',
+    );
+    const inputSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/expenses/AmountCalculatorInput.tsx'),
+      'utf8',
+    );
+    expect(parserSrc).not.toMatch(/\beval\s*\(|new\s+Function\s*\(/);
+    expect(inputSrc).not.toMatch(/\beval\s*\(|new\s+Function\s*\(/);
   });
 });
