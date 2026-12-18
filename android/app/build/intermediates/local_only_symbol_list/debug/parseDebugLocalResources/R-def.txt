@@ -1,0 +1,16 @@
+R_DEF: Internal format may change without notice
+local
+drawable ic_launcher_background
+drawable ic_launcher_foreground
+mipmap ic_launcher
+mipmap ic_launcher_round
+string app_name
+string notification_listener_label
+string shortcut_add_long
+string shortcut_add_short
+string shortcut_voice_long
+string shortcut_voice_short
+style Theme.PaisaBachao
+xml backup_rules
+xml data_extraction_rules
+xml shortcuts
