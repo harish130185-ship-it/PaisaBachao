@@ -6,7 +6,11 @@ import type {
   UdharEntry,
   UdharRepayment,
 } from '@/types/domain';
-import { isValidUuid, type V4LocalImportPreview } from './cloudSyncHelpers';
+import {
+  doUdharRepaymentsAgree,
+  isValidUuid,
+  type V4LocalImportPreview,
+} from './cloudSyncHelpers';
 import { fromPaise, toPaise } from './finance';
 import { isNetworkLikelyError } from './offlineSync';
 import { sha256HexPrefix } from './paymentNotificationParser';
@@ -35,6 +39,7 @@ export interface V4ImportDbAdapter {
 
 export type V4ImportOverallStatus =
   | 'verified'
+  | 'needs_review'
   | 'offline'
   | 'missing_schema'
   | 'partial_failure'
@@ -296,6 +301,36 @@ function verifyBillRow(expected: BillReminder, row: Record<string, unknown>): bo
   );
 }
 
+function cloudRowToUdharEntry(row: Record<string, unknown>): UdharEntry {
+  const entryDate = normalizeText(row.entry_date);
+  const rawStatus = normalizeText(row.status);
+  const status: UdharEntry['status'] =
+    rawStatus === 'settled' || rawStatus === 'partial' || rawStatus === 'open'
+      ? rawStatus
+      : 'open';
+  return {
+    id: normalizeText(row.id),
+    personName: normalizeText(row.person_name),
+    direction: normalizeText(row.direction) === 'received' ? 'received' : 'given',
+    principalAmount: fromPaise(toPaise(Number(row.principal_amount ?? 0))),
+    repaidAmount: fromPaise(toPaise(Number(row.repaid_amount ?? 0))),
+    interestAmount:
+      row.interest_amount !== null && row.interest_amount !== undefined
+        ? fromPaise(toPaise(Number(row.interest_amount)))
+        : undefined,
+    entryDate,
+    dueDate: normalizeNullableText(row.due_date),
+    status,
+    accountId: normalizeNullableText(row.account_id),
+    paymentMethod: (normalizeText(row.payment_method) || 'upi') as UdharEntry['paymentMethod'],
+    notes: normalizeNullableText(row.notes) ?? undefined,
+    repayments: normalizeRepayments(row.repayments, entryDate),
+    clientMutationId: normalizeNullableText(row.client_mutation_id) ?? undefined,
+    updatedAt: normalizeNullableText(row.updated_at) ?? undefined,
+    syncStatus: 'synced',
+  };
+}
+
 function findCloudRowByIdMutOrFp(
   rows: Array<Record<string, unknown>>,
   targetId: string,
@@ -342,6 +377,7 @@ export async function executeV4LocalImport(params: {
       hasData: false,
       accountsToImport: [],
       udharToImport: [],
+      udharConflicts: [],
       recurringToImport: [],
       billsToImport: [],
       skippedDuplicates: preview.skippedDuplicates,
@@ -508,8 +544,56 @@ export async function executeV4LocalImport(params: {
     return { ok: true, value: trimmed };
   };
 
-  // Phase 2: Import Udhar entries via dedicated path preserving repayments, status, notes & mapped accountId
+  // Phase 2: Import Udhar entries via dedicated path preserving repayments, status, notes & mapped accountId.
+  // A fingerprint match alone is ONLY a possible duplicate: skip only if repayment amount, history & status agree.
   const cloudUdhar = existingRows.get('udhar_entries') ?? [];
+  const pushConflict = (local: UdharEntry, cloudRow: Record<string, unknown>, localNormalized?: NormalizedImportUdhar) => {
+    const cloudEntry = cloudRowToUdharEntry(cloudRow);
+    const localRepaid = localNormalized ? localNormalized.repaidAmount : local.repaidAmount;
+    const localStatus = localNormalized ? localNormalized.status : local.status;
+    result.unconfirmed.udharConflicts.push({
+      local,
+      cloud: cloudEntry,
+      reason: 'repayment_mismatch',
+    });
+    result.errors.push(
+      `Udhar "${local.personName}": needs review (local ₹${localRepaid} repaid / ${localStatus} vs cloud ₹${cloudEntry.repaidAmount} repaid / ${cloudEntry.status}).`,
+    );
+  };
+
+  // Re-check any already-flagged conflicts from preview so they stay visible until reconciled
+  for (const conflict of preview.udharConflicts ?? []) {
+    if (!isCurrent()) return result;
+    const u = conflict.local;
+    const fp = fpUdhar(u.personName, u.direction, u.principalAmount, u.entryDate);
+    const mutId = u.clientMutationId || `local-udhar:${u.id || fp}`;
+    const targetId = isValidUuid(u.id) ? u.id : deterministicImportUuid(userId, 'udhar', mutId);
+    const match = findCloudRowByIdMutOrFp(
+      cloudUdhar,
+      targetId,
+      mutId,
+      fp,
+      (r) =>
+        fpUdhar(
+          normalizeText(r.person_name),
+          normalizeText(r.direction),
+          Number(r.principal_amount ?? 0),
+          normalizeText(r.entry_date),
+        ),
+    );
+    if (!match) {
+      result.unconfirmed.udharConflicts.push(conflict);
+      result.errors.push(`Udhar "${u.personName}": conflict remains unresolved (cloud row changed or missing).`);
+      continue;
+    }
+    const cloudEntry = cloudRowToUdharEntry(match.row);
+    if (doUdharRepaymentsAgree(u, cloudEntry)) {
+      result.skippedExistingCounts.udhar += 1;
+    } else {
+      pushConflict(u, match.row);
+    }
+  }
+
   for (const u of preview.udharToImport) {
     if (!isCurrent()) return result;
     const fp = fpUdhar(u.personName, u.direction, u.principalAmount, u.entryDate);
@@ -538,6 +622,14 @@ export async function executeV4LocalImport(params: {
         ),
     );
     if (match) {
+      const cloudEntry = cloudRowToUdharEntry(match.row);
+      const agrees = doUdharRepaymentsAgree(normalized, cloudEntry);
+      if (!agrees) {
+        // Differing repayment amount, history, or status -> NEEDS REVIEW!
+        // Never overwrite cloud row, never insert a second loan, never mark batch verified.
+        pushConflict(u, match.row, normalized);
+        continue;
+      }
       if (match.matchedByIdentity) {
         expectedUdharToVerify.push({
           local: u,
@@ -545,7 +637,7 @@ export async function executeV4LocalImport(params: {
           normalized,
         });
       } else {
-        // Pre-existing cloud row matched by fingerprint only -> do NOT overwrite!
+        // Fingerprint match ONLY skipped when repayment amount, history, and status ALL agree.
         result.skippedExistingCounts.udhar += 1;
       }
       continue;
@@ -810,11 +902,13 @@ export async function executeV4LocalImport(params: {
   }
 
   result.accountIdMap = Object.fromEntries(accountIdMap.entries());
+  const conflictCount = result.unconfirmed.udharConflicts.length;
   const unconfirmedTotal =
     result.unconfirmed.accountsToImport.length +
     result.unconfirmed.udharToImport.length +
     result.unconfirmed.recurringToImport.length +
-    result.unconfirmed.billsToImport.length;
+    result.unconfirmed.billsToImport.length +
+    conflictCount;
   result.unconfirmed.hasData = unconfirmedTotal > 0;
 
   if (sawMissingSchema) {
@@ -822,6 +916,10 @@ export async function executeV4LocalImport(params: {
     result.snapshotSafeToClear = false;
   } else if (sawOffline && unconfirmedTotal > 0) {
     result.status = 'offline';
+    result.snapshotSafeToClear = false;
+  } else if (conflictCount > 0) {
+    // NEVER mark batch verified or allow clearing snapshot while any Udhar conflict remains
+    result.status = 'needs_review';
     result.snapshotSafeToClear = false;
   } else if (readBackFailed && unconfirmedTotal > 0) {
     result.status = 'verification_failed';

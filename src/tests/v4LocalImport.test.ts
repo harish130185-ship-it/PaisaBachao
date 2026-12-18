@@ -407,7 +407,7 @@ describe('V4 local import dedicated path (Udhar preservation, account mapping & 
     expect(depRes.unconfirmed.udharToImport).toHaveLength(1);
   });
 
-  it('never overwrites pre-existing cloud Udhar matched by fingerprint and supports deterministic UUID fallback without client_mutation_id', async () => {
+  it('flags cloud ₹800 vs local ₹200 repayment mismatch as needs_review without overwriting cloud', async () => {
     const db = createSyntheticDb();
     db.tables.udhar_entries.push({
       id: '99999999-9999-4999-8999-999999999999',
@@ -449,9 +449,15 @@ describe('V4 local import dedicated path (Udhar preservation, account mapping & 
       isOnline: true,
       adapter: db.adapter,
     });
-    expect(res.status).toBe('verified');
-    expect(res.skippedExistingCounts.udhar).toBe(1);
+    expect(res.status).toBe('needs_review');
+    expect(res.snapshotSafeToClear).toBe(false);
+    expect(res.unconfirmed.hasData).toBe(true);
+    expect(res.unconfirmed.udharConflicts).toHaveLength(1);
+    expect(res.unconfirmed.udharConflicts[0]?.local.repaidAmount).toBe(200);
+    expect(res.unconfirmed.udharConflicts[0]?.cloud.repaidAmount).toBe(800);
+    expect(res.skippedExistingCounts.udhar).toBe(0);
     expect(db.insertLog).toHaveLength(0);
+    expect(db.tables.udhar_entries).toHaveLength(1);
     expect(db.tables.udhar_entries[0]?.repaid_amount).toBe(800);
     expect(db.tables.udhar_entries[0]?.notes).toBe('Cloud updated note');
 
@@ -460,5 +466,288 @@ describe('V4 local import dedicated path (Udhar preservation, account mapping & 
     const uuid2 = deterministicImportUuid(USER_ID, 'udhar', 'local-udhar:abc');
     expect(uuid1).toBe(uuid2);
     expect(uuid1).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  });
+
+  it('regression 1: cloud ₹0 repaid vs local ₹500 repaid + unrelated item imports unrelated once, keeps conflict visible & snapshot intact', async () => {
+    const db = createSyntheticDb();
+    db.tables.udhar_entries.push({
+      id: '88888888-8888-4888-8888-888888888888',
+      user_id: USER_ID,
+      person_name: 'Ramesh',
+      direction: 'given',
+      principal_amount: 1250,
+      repaid_amount: 0,
+      interest_amount: 0,
+      entry_date: '2026-12-01',
+      due_date: '2026-12-31',
+      status: 'open',
+      account_id: null,
+      payment_method: 'upi',
+      notes: null,
+      repayments: [],
+      client_mutation_id: 'cloud-orig-ramesh',
+    });
+
+    const localUdhar: UdharEntry[] = [
+      {
+        id: 'local-ramesh-500',
+        personName: 'Ramesh',
+        direction: 'given',
+        principalAmount: 1250,
+        repaidAmount: 500,
+        entryDate: '2026-12-01',
+        dueDate: '2026-12-31',
+        status: 'partial',
+        repayments: [{ id: 'rep-500', amount: 500, date: '2026-12-10', note: 'UPI repaid' }],
+      },
+    ];
+    const unrelatedRecurring: RecurringRule[] = [
+      {
+        id: 'rec-unrelated-1',
+        description: 'Gym Fee',
+        amount: 999,
+        category: 'Other',
+        transactionType: 'expense',
+        paymentMethod: 'upi',
+        frequency: 'monthly',
+        dayOfMonth: 1,
+        nextDueDate: '2027-01-01',
+        active: true,
+      },
+    ];
+
+    // Preview check must surface conflict (NOT silently skip as duplicate!)
+    const preview = buildV4LocalImportPreview({
+      localUdhar,
+      localRecurring: unrelatedRecurring,
+      cloudState: {
+        accounts: [],
+        udharEntries: [
+          {
+            id: '88888888-8888-4888-8888-888888888888',
+            personName: 'Ramesh',
+            direction: 'given',
+            principalAmount: 1250,
+            repaidAmount: 0,
+            entryDate: '2026-12-01',
+            dueDate: '2026-12-31',
+            status: 'open',
+            repayments: [],
+          },
+        ],
+        recurringRules: [],
+        billReminders: [],
+      },
+    });
+    expect(preview.hasData).toBe(true);
+    expect(preview.udharToImport).toHaveLength(0);
+    expect(preview.udharConflicts).toHaveLength(1);
+    expect(preview.udharConflicts[0]?.local.repaidAmount).toBe(500);
+    expect(preview.udharConflicts[0]?.cloud.repaidAmount).toBe(0);
+    expect(preview.skippedDuplicates).toBe(0);
+    expect(preview.recurringToImport).toHaveLength(1);
+
+    // Import execution imports unrelated recurring once, keeps conflict visible, leaves cloud untouched & snapshot intact
+    const run = await executeV4LocalImport({
+      userId: USER_ID,
+      preview,
+      isOnline: true,
+      adapter: db.adapter,
+    });
+    expect(run.status).toBe('needs_review');
+    expect(run.snapshotSafeToClear).toBe(false);
+    expect(run.verifiedCounts.recurring).toBe(1);
+    expect(run.unconfirmed.hasData).toBe(true);
+    expect(run.unconfirmed.recurringToImport).toHaveLength(0);
+    expect(run.unconfirmed.udharConflicts).toHaveLength(1);
+    expect(run.unconfirmed.udharConflicts[0]?.local.repaidAmount).toBe(500);
+    expect(run.unconfirmed.udharConflicts[0]?.cloud.repaidAmount).toBe(0);
+    expect(db.tables.recurring_rules).toHaveLength(1);
+    expect(db.tables.udhar_entries).toHaveLength(1);
+    expect(db.tables.udhar_entries[0]?.repaid_amount).toBe(0);
+    expect(db.tables.udhar_entries[0]?.repayments).toEqual([]);
+  });
+
+  it('regression 2: exact duplicate with matching repayment amount, history & status skips without duplicate row', async () => {
+    const db = createSyntheticDb();
+    db.tables.udhar_entries.push({
+      id: '77777777-7777-4777-8777-777777777777',
+      user_id: USER_ID,
+      person_name: 'Ramesh',
+      direction: 'given',
+      principal_amount: 1250,
+      repaid_amount: 500,
+      interest_amount: 0,
+      entry_date: '2026-12-01',
+      due_date: '2026-12-31',
+      status: 'partial',
+      account_id: null,
+      payment_method: 'upi',
+      notes: null,
+      repayments: [{ id: 'rep-500', amount: 500, date: '2026-12-10', note: 'UPI' }],
+      client_mutation_id: 'other-mut',
+    });
+
+    const localUdhar: UdharEntry[] = [
+      {
+        id: 'local-exact-dup',
+        personName: 'Ramesh',
+        direction: 'given',
+        principalAmount: 1250,
+        repaidAmount: 500,
+        entryDate: '2026-12-01',
+        dueDate: '2026-12-31',
+        status: 'partial',
+        repayments: [{ id: 'rep-500', amount: 500, date: '2026-12-10', note: 'UPI' }],
+      },
+    ];
+
+    const preview = buildV4LocalImportPreview({
+      localUdhar,
+      cloudState: {
+        accounts: [],
+        udharEntries: [
+          {
+            id: '77777777-7777-4777-8777-777777777777',
+            personName: 'Ramesh',
+            direction: 'given',
+            principalAmount: 1250,
+            repaidAmount: 500,
+            entryDate: '2026-12-01',
+            dueDate: '2026-12-31',
+            status: 'partial',
+            repayments: [{ id: 'rep-500', amount: 500, date: '2026-12-10', note: 'UPI' }],
+          },
+        ],
+        recurringRules: [],
+        billReminders: [],
+      },
+    });
+    expect(preview.udharConflicts).toHaveLength(0);
+    expect(preview.udharToImport).toHaveLength(0);
+    expect(preview.skippedDuplicates).toBe(1);
+    expect(preview.hasData).toBe(false);
+
+    // Even if passed directly into executeV4LocalImport with an empty cloud preview, it safely skips without duplicating
+    const directRes = await executeV4LocalImport({
+      userId: USER_ID,
+      preview: {
+        hasData: true,
+        accountsToImport: [],
+        udharToImport: localUdhar,
+        udharConflicts: [],
+        recurringToImport: [],
+        billsToImport: [],
+        skippedDuplicates: 0,
+      },
+      isOnline: true,
+      adapter: db.adapter,
+    });
+    expect(directRes.status).toBe('verified');
+    expect(directRes.snapshotSafeToClear).toBe(true);
+    expect(directRes.skippedExistingCounts.udhar).toBe(1);
+    expect(db.insertLog).toHaveLength(0);
+    expect(db.tables.udhar_entries).toHaveLength(1);
+  });
+
+  it('regression 4: retry after partial import never re-inserts verified records and keeps unresolved conflicts in review', async () => {
+    let failBill = true;
+    const db = createSyntheticDb({
+      failInsertWhen: (table) =>
+        failBill && table === 'bill_reminders' ? { code: '500', message: 'Temporary error' } : null,
+    });
+    db.tables.udhar_entries.push({
+      id: '66666666-6666-4666-8666-666666666666',
+      user_id: USER_ID,
+      person_name: 'Ramesh',
+      direction: 'given',
+      principal_amount: 1250,
+      repaid_amount: 0,
+      interest_amount: 0,
+      entry_date: '2026-12-01',
+      due_date: null,
+      status: 'open',
+      account_id: null,
+      payment_method: 'upi',
+      notes: null,
+      repayments: [],
+      client_mutation_id: 'cloud-ramesh',
+    });
+
+    const preview = buildV4LocalImportPreview({
+      localUdhar: [
+        {
+          id: 'local-ramesh-conflict',
+          personName: 'Ramesh',
+          direction: 'given',
+          principalAmount: 1250,
+          repaidAmount: 500,
+          entryDate: '2026-12-01',
+          status: 'partial',
+          repayments: [{ id: 'rp-500', amount: 500, date: '2026-12-10' }],
+        },
+      ],
+      localRecurring: [
+        {
+          id: 'rec-ok-1',
+          description: 'Internet Plan',
+          amount: 799,
+          category: 'Internet',
+          transactionType: 'expense',
+          paymentMethod: 'upi',
+          frequency: 'monthly',
+          dayOfMonth: 5,
+          nextDueDate: '2027-01-05',
+          active: true,
+        },
+      ],
+      localBills: [
+        {
+          id: 'bill-retry-1',
+          title: 'Water Bill',
+          category: 'Water',
+          amount: 350,
+          dueDate: '2027-01-12',
+          frequency: 'monthly',
+          reminderDaysBefore: 3,
+          isPaid: false,
+          paymentHistory: [],
+        },
+      ],
+      cloudState: { accounts: [], udharEntries: [], recurringRules: [], billReminders: [] },
+    });
+
+    // Run 1: recurring succeeds, bill fails, Ramesh conflict detected directly from cloud
+    const run1 = await executeV4LocalImport({
+      userId: USER_ID,
+      preview,
+      isOnline: true,
+      adapter: db.adapter,
+    });
+    expect(run1.status).toBe('needs_review');
+    expect(run1.snapshotSafeToClear).toBe(false);
+    expect(run1.verifiedCounts.recurring).toBe(1);
+    expect(run1.unconfirmed.recurringToImport).toHaveLength(0);
+    expect(run1.unconfirmed.billsToImport).toHaveLength(1);
+    expect(run1.unconfirmed.udharConflicts).toHaveLength(1);
+
+    // Run 2: bill now succeeds -> recurring is NOT re-inserted; Ramesh conflict stays in needs_review!
+    failBill = false;
+    db.insertLog.length = 0;
+    const run2 = await executeV4LocalImport({
+      userId: USER_ID,
+      preview: run1.unconfirmed,
+      isOnline: true,
+      adapter: db.adapter,
+    });
+    expect(run2.status).toBe('needs_review');
+    expect(run2.snapshotSafeToClear).toBe(false);
+    expect(db.insertLog).toHaveLength(1);
+    expect(db.insertLog[0]?.table).toBe('bill_reminders');
+    expect(db.tables.recurring_rules).toHaveLength(1);
+    expect(db.tables.bill_reminders).toHaveLength(1);
+    expect(db.tables.udhar_entries).toHaveLength(1);
+    expect(db.tables.udhar_entries[0]?.repaid_amount).toBe(0);
+    expect(run2.unconfirmed.udharConflicts).toHaveLength(1);
   });
 });

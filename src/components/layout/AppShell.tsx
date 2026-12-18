@@ -748,20 +748,36 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           ) : null}
 
           {v4LocalImportPreview && v4LocalImportPreview.hasData ? (
-            <div className="no-print pb-card border-2 border-[#087F5B] p-4 space-y-3">
+            <div
+              className={`no-print pb-card border-2 p-4 space-y-3 ${
+                v4LocalImportPreview.udharConflicts.length > 0
+                  ? 'border-amber-500'
+                  : 'border-[#087F5B]'
+              }`}
+            >
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <div className="text-sm font-extrabold text-[#087F5B] dark:text-emerald-300">
-                    Existing Local Accounts, Udhar &amp; EMI Found — Import to Cloud?
+                  <div
+                    className={`text-sm font-extrabold ${
+                      v4LocalImportPreview.udharConflicts.length > 0
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-[#087F5B] dark:text-emerald-300'
+                    }`}
+                  >
+                    {v4LocalImportPreview.udharConflicts.length > 0
+                      ? 'Local Udhar Import — Needs review'
+                      : 'Existing Local Accounts, Udhar & EMI Found — Import to Cloud?'}
                   </div>
                   <p className="mt-0.5 text-xs text-[var(--pb-text-secondary)]">
                     Found {v4LocalImportPreview.accountsToImport.length} account(s),{' '}
                     {v4LocalImportPreview.udharToImport.length} Udhar entry(s),{' '}
                     {v4LocalImportPreview.recurringToImport.length} recurring rule(s), and{' '}
                     {v4LocalImportPreview.billsToImport.length} bill reminder(s).
-                    {v4LocalImportPreview.skippedDuplicates > 0
-                      ? ` (${v4LocalImportPreview.skippedDuplicates} duplicates skipped automatically.)`
-                      : ' Existing cloud rows will not be overwritten.'}
+                    {v4LocalImportPreview.udharConflicts.length > 0
+                      ? ` ${v4LocalImportPreview.udharConflicts.length} Udhar conflict(s) need review — cloud rows were not overwritten and local snapshot + Backup JSON remain kept safe.`
+                      : v4LocalImportPreview.skippedDuplicates > 0
+                        ? ` (${v4LocalImportPreview.skippedDuplicates} exact duplicates skipped automatically.)`
+                        : ' Existing cloud rows will not be overwritten.'}
                   </p>
                 </div>
                 <div className="flex flex-wrap shrink-0 gap-2">
@@ -772,13 +788,19 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   >
                     <Download className="h-3.5 w-3.5" /> Backup JSON
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void applyV4LocalImport()}
-                    className="pb-btn-primary text-xs px-4"
-                  >
-                    Import to Account
-                  </button>
+                  {v4LocalImportPreview.accountsToImport.length +
+                    v4LocalImportPreview.udharToImport.length +
+                    v4LocalImportPreview.recurringToImport.length +
+                    v4LocalImportPreview.billsToImport.length >
+                  0 ? (
+                    <button
+                      type="button"
+                      onClick={() => void applyV4LocalImport()}
+                      className="pb-btn-primary text-xs px-4"
+                    >
+                      Import to Account
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={dismissV4LocalImport}
@@ -788,6 +810,43 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   </button>
                 </div>
               </div>
+              {v4LocalImportPreview.udharConflicts.length > 0 ? (
+                <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 dark:border-amber-900/60 dark:bg-amber-950/30">
+                  {v4LocalImportPreview.udharConflicts.map((c) => {
+                    const localOut = Math.max(0, c.local.principalAmount - c.local.repaidAmount);
+                    const cloudOut = Math.max(0, c.cloud.principalAmount - c.cloud.repaidAmount);
+                    return (
+                      <div
+                        key={c.local.id}
+                        className="rounded-lg border border-amber-200/80 bg-[var(--pb-surface)] p-2.5 text-xs space-y-1 dark:border-amber-900/50"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-extrabold">
+                            {c.local.personName} ({c.local.direction === 'given' ? 'Given' : 'Received'}) • {c.local.entryDate}
+                          </span>
+                          <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-900/60 dark:text-amber-200">
+                            Needs review
+                          </span>
+                        </div>
+                        <div className="grid gap-1 sm:grid-cols-2 text-[var(--pb-text-secondary)]">
+                          <div>
+                            <span className="font-bold text-[var(--pb-text-primary)]">Local:</span>{' '}
+                            {formatMoney(c.local.principalAmount, currency)} • Repaid{' '}
+                            {formatMoney(c.local.repaidAmount, currency)} • Left{' '}
+                            {formatMoney(localOut, currency)} • {c.local.status} ({c.local.repayments.length} repayment(s))
+                          </div>
+                          <div>
+                            <span className="font-bold text-[var(--pb-text-primary)]">Cloud:</span>{' '}
+                            {formatMoney(c.cloud.principalAmount, currency)} • Repaid{' '}
+                            {formatMoney(c.cloud.repaidAmount, currency)} • Left{' '}
+                            {formatMoney(cloudOut, currency)} • {c.cloud.status} ({c.cloud.repayments.length} repayment(s))
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
           ) : null}
 
