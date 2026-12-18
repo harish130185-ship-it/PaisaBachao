@@ -3513,12 +3513,32 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
         return;
       }
+      if (outcome.status === 'needs_review') {
+        // Keep snapshot & Backup JSON intact; never mark batch verified while a conflict remains
+        setV4LocalImportPreview(outcome.unconfirmed);
+        const verifiedOther =
+          outcome.verifiedCounts.accounts +
+          outcome.verifiedCounts.udhar +
+          outcome.verifiedCounts.recurring +
+          outcome.verifiedCounts.bills;
+        if (verifiedOther > 0) {
+          await refreshCloudData();
+        }
+        pushToast(
+          `Needs review: ${outcome.unconfirmed.udharConflicts.length} Udhar conflict(s) differ from cloud${
+            verifiedOther > 0 ? ` (${verifiedOther} other record(s) verified)` : ''
+          }. Cloud rows were not overwritten and local snapshot + Backup JSON were kept safe.`,
+          'info',
+        );
+        return;
+      }
       if (!outcome.snapshotSafeToClear || outcome.status !== 'verified') {
         // Keep snapshot & Backup JSON intact; narrow preview so retry targets ONLY unconfirmed records
         setV4LocalImportPreview(outcome.unconfirmed.hasData ? outcome.unconfirmed : v4LocalImportPreview);
         const remainingCount =
           outcome.unconfirmed.accountsToImport.length +
           outcome.unconfirmed.udharToImport.length +
+          outcome.unconfirmed.udharConflicts.length +
           outcome.unconfirmed.recurringToImport.length +
           outcome.unconfirmed.billsToImport.length;
         pushToast(

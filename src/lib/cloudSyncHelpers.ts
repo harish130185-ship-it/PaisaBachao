@@ -60,13 +60,82 @@ export function hasRecordConflict(params: {
   return remoteMs > baseMs + 1000;
 }
 
+export interface V4UdharImportConflict {
+  local: UdharEntry;
+  cloud: UdharEntry;
+  reason: 'repayment_mismatch';
+}
+
 export interface V4LocalImportPreview {
   hasData: boolean;
   accountsToImport: FinanceAccount[];
   udharToImport: UdharEntry[];
+  udharConflicts: V4UdharImportConflict[];
   recurringToImport: RecurringRule[];
   billsToImport: BillReminder[];
   skippedDuplicates: number;
+}
+
+function normalizeUdharStatusForCompare(u: Pick<UdharEntry, 'principalAmount' | 'repaidAmount' | 'status'>): UdharEntry['status'] {
+  if (u.status === 'open' || u.status === 'partial' || u.status === 'settled') {
+    return u.status;
+  }
+  const principalPaise = Math.max(0, Math.round((Number(u.principalAmount) || 0) * 100));
+  const repaidPaise = Math.max(0, Math.round((Number(u.repaidAmount) || 0) * 100));
+  if (principalPaise > 0 && repaidPaise >= principalPaise) return 'settled';
+  if (repaidPaise > 0) return 'partial';
+  return 'open';
+}
+
+function normalizeRepaymentsForCompare(
+  raw: UdharEntry['repayments'] | undefined,
+  fallbackDate: string,
+): Array<{ id: string; amountPaise: number; date: string; note: string | null }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ id: string; amountPaise: number; date: string; note: string | null }> = [];
+  raw.forEach((item, idx) => {
+    if (!item || typeof item !== 'object') return;
+    const amt = Number(item.amount);
+    if (!Number.isFinite(amt) || amt <= 0) return;
+    const note = typeof item.note === 'string' && item.note.trim() ? item.note.trim() : null;
+    out.push({
+      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `rep-import-${idx + 1}`,
+      amountPaise: Math.round(amt * 100),
+      date: typeof item.date === 'string' && item.date.trim() ? item.date.trim() : fallbackDate,
+      note,
+    });
+  });
+  return out;
+}
+
+/**
+ * Confirms whether two Udhar records agree on repayment amount, repayment history, and status.
+ * A fingerprint match alone is ONLY a possible duplicate; differing repayment state must be
+ * surfaced as a conflict ("Needs review") rather than silently skipped.
+ */
+export function doUdharRepaymentsAgree(
+  local: Pick<UdharEntry, 'principalAmount' | 'repaidAmount' | 'status' | 'repayments' | 'entryDate'>,
+  cloud: Pick<UdharEntry, 'principalAmount' | 'repaidAmount' | 'status' | 'repayments' | 'entryDate'>,
+): boolean {
+  const localRepaidPaise = Math.max(0, Math.round((Number(local.repaidAmount) || 0) * 100));
+  const cloudRepaidPaise = Math.max(0, Math.round((Number(cloud.repaidAmount) || 0) * 100));
+  if (localRepaidPaise !== cloudRepaidPaise) return false;
+
+  if (normalizeUdharStatusForCompare(local) !== normalizeUdharStatusForCompare(cloud)) {
+    return false;
+  }
+
+  const localHistory = normalizeRepaymentsForCompare(local.repayments, local.entryDate);
+  const cloudHistory = normalizeRepaymentsForCompare(cloud.repayments, cloud.entryDate);
+  if (localHistory.length !== cloudHistory.length) return false;
+  for (let i = 0; i < localHistory.length; i += 1) {
+    const l = localHistory[i];
+    const c = cloudHistory[i];
+    if (l.id !== c.id || l.amountPaise !== c.amountPaise || l.date !== c.date || l.note !== c.note) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function stableMutationKey(prefix: string, rawId: string, fallback: string): string {
@@ -122,14 +191,32 @@ export function buildV4LocalImportPreview(params: {
     accountsToImport.push({ ...a, clientMutationId: mutKey });
   }
 
-  const udharMutSet = new Set(cloudUdhar.map((u) => u.clientMutationId).filter(Boolean));
-  const udharFpSet = new Set(cloudUdhar.map(fingerprintUdhar));
-  const udharIdSet = new Set(cloudUdhar.map((u) => u.id));
+  const udharById = new Map(cloudUdhar.map((u) => [u.id, u]));
+  const udharByMut = new Map<string, UdharEntry>();
+  const udharByFp = new Map<string, UdharEntry>();
+  for (const cu of cloudUdhar) {
+    if (cu.clientMutationId) udharByMut.set(cu.clientMutationId, cu);
+    const fp = fingerprintUdhar(cu);
+    if (!udharByFp.has(fp)) udharByFp.set(fp, cu);
+  }
   const udharToImport: UdharEntry[] = [];
+  const udharConflicts: V4UdharImportConflict[] = [];
   for (const u of params.localUdhar ?? []) {
     const mutKey = u.clientMutationId || stableMutationKey('local-udhar', u.id, fingerprintUdhar(u));
-    if (udharIdSet.has(u.id) || udharMutSet.has(mutKey) || udharFpSet.has(fingerprintUdhar(u))) {
-      skippedDuplicates += 1;
+    const matchedCloud =
+      udharById.get(u.id) ??
+      udharByMut.get(mutKey) ??
+      udharByFp.get(fingerprintUdhar(u));
+    if (matchedCloud) {
+      if (doUdharRepaymentsAgree(u, matchedCloud)) {
+        skippedDuplicates += 1;
+      } else {
+        udharConflicts.push({
+          local: { ...u, clientMutationId: mutKey },
+          cloud: matchedCloud,
+          reason: 'repayment_mismatch',
+        });
+      }
       continue;
     }
     udharToImport.push({ ...u, clientMutationId: mutKey });
@@ -164,6 +251,7 @@ export function buildV4LocalImportPreview(params: {
   const hasData =
     accountsToImport.length > 0 ||
     udharToImport.length > 0 ||
+    udharConflicts.length > 0 ||
     recurringToImport.length > 0 ||
     billsToImport.length > 0;
 
@@ -171,6 +259,7 @@ export function buildV4LocalImportPreview(params: {
     hasData,
     accountsToImport,
     udharToImport,
+    udharConflicts,
     recurringToImport,
     billsToImport,
     skippedDuplicates,
