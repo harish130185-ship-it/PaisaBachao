@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PaisaBachao</string>
+    <string name="notification_listener_label">PaisaBachao Payment Alerts (Optional)</string>
+    <string name="shortcut_add_long">Add a manual expense quickly</string>
+    <string name="shortcut_add_short">Quick Expense</string>
+    <string name="shortcut_voice_long">Speak an expense or query</string>
+    <string name="shortcut_voice_short">Bolkar Entry</string>
+    <style name="Theme.PaisaBachao" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#087F5B</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
