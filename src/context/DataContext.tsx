@@ -43,6 +43,7 @@ import {
   writeV4Outbox,
   type V4LocalImportPreview,
 } from '@/lib/cloudSyncHelpers';
+import { executeV4LocalImport } from '@/lib/v4LocalImport';
 import {
   buildCloudLoadFallbackState,
   createBlankAccountState,
@@ -3447,54 +3448,108 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const applyV4LocalImport = useCallback(async () => {
     if (!user || !supabase || !v4LocalImportPreview || !v4LocalImportPreview.hasData) return;
     const token = scopeGuardRef.current.capture();
-    let failed = 0;
-    let deviceOnly = false;
+    const isOnlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    const legacySnapshotKey = `paisabachao-v4-legacy-local:${user.id}`;
+    let allLocalAccounts: FinanceAccount[] = v4LocalImportPreview.accountsToImport;
     try {
-      for (const a of v4LocalImportPreview.accountsToImport) {
-        if (!scopeGuardRef.current.isCurrent(token)) return;
-        const r = await upsertAccount({
-          ...a,
-          id: isValidUuid(a.id) ? a.id : undefined,
-        });
-        if (!r.ok) failed += 1;
-        if (r.savedLocalOnly) deviceOnly = true;
+      const rawLegacy = localStorage.getItem(legacySnapshotKey);
+      if (rawLegacy) {
+        const parsedLegacy = JSON.parse(rawLegacy);
+        if (Array.isArray(parsedLegacy?.accounts)) {
+          allLocalAccounts = parsedLegacy.accounts as FinanceAccount[];
+        }
       }
-      for (const u of v4LocalImportPreview.udharToImport) {
-        if (!scopeGuardRef.current.isCurrent(token)) return;
-        const r = await addUdharEntry(u);
-        if (!r.ok) failed += 1;
-        if (r.savedLocalOnly) deviceOnly = true;
-      }
-      for (const rec of v4LocalImportPreview.recurringToImport) {
-        if (!scopeGuardRef.current.isCurrent(token)) return;
-        const r = await addRecurringRule(rec);
-        if (!r.ok) failed += 1;
-        if (r.savedLocalOnly) deviceOnly = true;
-      }
-      for (const b of v4LocalImportPreview.billsToImport) {
-        if (!scopeGuardRef.current.isCurrent(token)) return;
-        const r = await addBillReminder(b);
-        if (!r.ok) failed += 1;
-        if (r.savedLocalOnly) deviceOnly = true;
-      }
-      if (deviceOnly) {
-        pushToast('Cloud tables are not migrated yet — local records were kept untouched.', 'info');
+    } catch {
+      // Keep preview accounts if snapshot parsing fails
+    }
+
+    try {
+      const client = supabase;
+      const outcome = await executeV4LocalImport({
+        userId: user.id,
+        preview: v4LocalImportPreview,
+        allLocalAccounts,
+        isOnline: isOnlineNow,
+        isStillCurrent: () => scopeGuardRef.current.isCurrent(token),
+        adapter: {
+          selectRows: async (table, ownerId) => {
+            const { data: rows, error } = await client
+              .from(table)
+              .select('*')
+              .eq('user_id', ownerId);
+            return {
+              data: (rows as Array<Record<string, unknown>> | null) ?? null,
+              error: error ? { message: error.message, code: error.code } : null,
+            };
+          },
+          insertRow: async (table, payload) => {
+            const { data: row, error } = await client
+              .from(table)
+              .insert(payload)
+              .select()
+              .single();
+            return {
+              data: (row as Record<string, unknown> | null) ?? null,
+              error: error ? { message: error.message, code: error.code } : null,
+            };
+          },
+        },
+      });
+      if (!scopeGuardRef.current.isCurrent(token)) return;
+
+      if (outcome.status === 'offline') {
+        setV4LocalImportPreview(outcome.unconfirmed);
+        pushToast(
+          'Offline — local snapshot and Backup JSON kept safe. Retry import once online.',
+          'info',
+        );
         return;
       }
-      if (failed > 0) {
-        pushToast(`Import partially failed (${failed} item(s)). Local backup was kept safe.`, 'error');
+      if (outcome.status === 'missing_schema') {
+        setV4LocalImportPreview(outcome.unconfirmed);
+        pushToast(
+          'Cloud tables are not migrated yet — local records and Backup JSON were kept untouched.',
+          'info',
+        );
         return;
       }
+      if (!outcome.snapshotSafeToClear || outcome.status !== 'verified') {
+        // Keep snapshot & Backup JSON intact; narrow preview so retry targets ONLY unconfirmed records
+        setV4LocalImportPreview(outcome.unconfirmed.hasData ? outcome.unconfirmed : v4LocalImportPreview);
+        const remainingCount =
+          outcome.unconfirmed.accountsToImport.length +
+          outcome.unconfirmed.udharToImport.length +
+          outcome.unconfirmed.recurringToImport.length +
+          outcome.unconfirmed.billsToImport.length;
+        pushToast(
+          `Import incomplete — ${remainingCount} item(s) could not be verified in cloud. Local snapshot and Backup JSON kept safe; retry to import only unconfirmed items.`,
+          'error',
+        );
+        return;
+      }
+
       localStorage.setItem(isV4LocalImportKey(user.id), 'imported');
-      localStorage.removeItem(`paisabachao-v4-legacy-local:${user.id}`);
+      localStorage.removeItem(legacySnapshotKey);
       setV4LocalImportPreview(null);
       await refreshCloudData();
-      pushToast('Local Accounts, Udhar, Recurring & Bills imported to cloud without duplicates.', 'success');
+      const verifiedTotal =
+        outcome.verifiedCounts.accounts +
+        outcome.verifiedCounts.udhar +
+        outcome.verifiedCounts.recurring +
+        outcome.verifiedCounts.bills;
+      pushToast(
+        `Verified & imported ${verifiedTotal} record(s) to cloud (repayments, statuses & account links preserved).`,
+        'success',
+      );
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Local import failed — local records kept safe.', 'error');
+      pushToast(
+        err instanceof Error
+          ? `${err.message} — local snapshot kept safe.`
+          : 'Local import failed — local records and Backup JSON kept safe.',
+        'error',
+      );
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [addRecurringRule, addUdharEntry, pushToast, refreshCloudData, upsertAccount, user, v4LocalImportPreview]);
+  }, [pushToast, refreshCloudData, user, v4LocalImportPreview]);
 
   const learnMerchantCategory = useCallback(
     (merchant: string, category: string) => {

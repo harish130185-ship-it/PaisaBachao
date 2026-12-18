@@ -11,10 +11,9 @@ import { dirname, resolve } from 'node:path';
  *     --sha256 "AA:BB:CC:..." \
  *     --out public/.well-known/assetlinks.json
  *
- * Multiple signing keys (e.g., Play App Signing + upload key + debug test key) may be passed
- * by repeating --sha256 or passing a comma-separated list.
- *
- * IMPORTANT: Do NOT deploy placeholder or fake release fingerprints to production.
+ * For Google Play, pass ONLY the App signing key certificate SHA-256 (NOT the upload key).
+ * For a direct release APK, pass the certificate SHA-256 that actually signed that APK.
+ * Never put a fake or debug fingerprint on paisabachao.railplus.in; use a separate staging domain for debug testing.
  * Retrieve the real SHA-256 from Google Play Console (App Integrity) or `keytool -list -v`.
  */
 
