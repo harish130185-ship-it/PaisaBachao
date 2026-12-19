@@ -97,6 +97,7 @@ export const OnboardingPage: React.FC = () => {
                     ['en', 'English', 'Simple everyday English'],
                     ['hi', 'हिंदी (Hindi)', 'सरल और साफ हिंदी'],
                     ['hg', 'Hinglish', 'Hindi in English script (Aasaan)'],
+                    ['gu', 'ગુજરાતી (Gujarati)', 'સરળ ગુજરાતી ભાષા'],
                   ] as const
                 ).map(([code, title, desc]) => {
                   const active = language === code;
@@ -208,10 +209,13 @@ export const OnboardingPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-bold">Monthly Budget (₹)</label>
+                <label htmlFor="onboarding-monthly-budget" className="mb-1.5 block text-sm font-bold">
+                  Monthly Budget (₹)
+                </label>
                 <div className="flex items-center gap-2 rounded-2xl border-2 border-[var(--pb-border)] px-4 py-2 focus-within:border-[#087F5B]">
                   <span className="text-2xl font-extrabold text-[#087F5B]">₹</span>
                   <input
+                    id="onboarding-monthly-budget"
                     type="number"
                     min={0}
                     step={500}

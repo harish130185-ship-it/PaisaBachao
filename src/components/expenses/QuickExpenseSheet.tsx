@@ -15,10 +15,12 @@ import {
   X,
 } from 'lucide-react';
 import { useData } from '@/context/DataContext';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { AmountCalculatorInput } from '@/components/expenses/AmountCalculatorInput';
 import { evaluateAmountExpression } from '@/lib/amountCalculator';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
-import { formatMoneyClean, todayIso } from '@/lib/format';
+import { formatMoneyClean, formatShortIndianDate, todayIso } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import {
   parseNaturalLanguageTransactions,
@@ -49,6 +51,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
   const tz = data.profile.timezone;
   const today = todayIso(tz);
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const amountRef = useRef<HTMLInputElement | null>(null);
   const rawAmountRef = useRef('');
   const submittingRef = useRef(false);
@@ -75,6 +78,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
   const [showOptional, setShowOptional] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
   // Natural Language Quick Entry
   const [nlText, setNlText] = useState('');
@@ -90,6 +94,49 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
       (window as unknown as Record<string, unknown>).SpeechRecognition ||
         (window as unknown as Record<string, unknown>).webkitSpeechRecognition,
     );
+
+  const hasDirtyDraft = Boolean(
+    rawAmountRef.current.trim() ||
+      amount.trim() ||
+      description.trim() ||
+      notes.trim() ||
+      nlText.trim() ||
+      nlDrafts.length > 0,
+  );
+
+  const discardAndClose = () => {
+    setConfirmDiscardOpen(false);
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    setListening(false);
+    rawAmountRef.current = '';
+    setAmount('');
+    setAmountError(null);
+    setDescription('');
+    setNotes('');
+    setNlText('');
+    setNlDrafts([]);
+    setNlClarify(null);
+    onClose();
+  };
+
+  const requestClose = () => {
+    if (hasDirtyDraft) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    discardAndClose();
+  };
+
+  const { maxHeightPx } = useAccessibleDialog({
+    open,
+    dialogRef,
+    initialFocusRef: initialMode === 'nl' ? undefined : amountRef,
+    onClose: requestClose,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -107,11 +154,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
     setDate(today);
     setErrorMsg(null);
     setAmountError(null);
-    setTimeout(() => {
-      if (initialMode !== 'nl') {
-        amountRef.current?.focus();
-      }
-    }, 60);
+    setConfirmDiscardOpen(false);
   }, [open, initialMode, data.profile.lastPaymentMethod, today]);
 
   if (!open) return null;
@@ -352,18 +395,21 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={t(lang, 'quickAddTitle')}
       className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
-      onClick={onClose}
+      onClick={requestClose}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t(lang, 'quickAddTitle')}
+        tabIndex={-1}
+        style={maxHeightPx ? { maxHeight: `${maxHeightPx}px` } : undefined}
         className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[var(--pb-surface)] text-[var(--pb-text-primary)] shadow-2xl border border-[var(--pb-border)] pb-safe-bottom"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Sheet Header */}
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-5 py-4">
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-4 py-3">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -394,9 +440,9 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
 
           <button
             type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="flex h-12 w-12 items-center justify-center rounded-xl text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+            onClick={requestClose}
+            aria-label={t(lang, 'closeBtn')}
+            className="flex h-11 w-11 items-center justify-center rounded-xl text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
           >
             <X className="h-5 w-5" />
           </button>
@@ -451,14 +497,31 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
               </div>
             ) : null}
 
-            {/* Giant ₹ Amount Field with Safe Calculator */}
+            {/* Giant ₹ Amount Field with Safe Calculator + Inline Today/Date */}
             <div>
-              <label
-                htmlFor="sheet-expense-amount"
-                className="mb-1.5 block text-sm font-semibold text-[var(--pb-text-secondary)]"
-              >
-                {t(lang, 'amountLabel')}
-              </label>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="sheet-expense-amount"
+                  className="block text-sm font-semibold text-[var(--pb-text-secondary)]"
+                >
+                  {t(lang, 'amountLabel')}
+                </label>
+                <label
+                  htmlFor="sheet-expense-date-inline"
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2.5 text-xs font-bold text-[var(--pb-text-primary)] hover:border-[#087F5B]"
+                >
+                  <span className="sr-only">{t(lang, 'dateLabel')}</span>
+                  <span>{date === today ? t(lang, 'todayLabel') : formatShortIndianDate(date)}</span>
+                  <input
+                    id="sheet-expense-date-inline"
+                    type="date"
+                    aria-label={t(lang, 'dateLabel')}
+                    value={date}
+                    onChange={(e) => setDate(e.target.value)}
+                    className="w-[106px] bg-transparent text-[11px] font-semibold text-[var(--pb-text-secondary)] focus:outline-none"
+                  />
+                </label>
+              </div>
               <AmountCalculatorInput
                 id="sheet-expense-amount"
                 variant="sheet"
@@ -495,10 +558,11 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
             {entryMode === 'income' ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-sm font-semibold text-[var(--pb-text-secondary)]">
+                  <label htmlFor="sheet-income-source" className="mb-1 block text-sm font-semibold text-[var(--pb-text-secondary)]">
                     {lang === 'hi' ? 'आय का स्रोत' : lang === 'hg' ? 'Income kahan se aayi?' : 'Income Source'}
                   </label>
                   <input
+                    id="sheet-income-source"
                     type="text"
                     required
                     value={incomeSource}
@@ -508,10 +572,11 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-sm font-semibold text-[var(--pb-text-secondary)]">
+                  <label htmlFor="sheet-income-frequency" className="mb-1 block text-sm font-semibold text-[var(--pb-text-secondary)]">
                     Frequency
                   </label>
                   <select
+                    id="sheet-income-frequency"
                     value={incomeFreq}
                     onChange={(e) => setIncomeFreq(e.target.value as 'monthly' | 'weekly' | 'one-time')}
                     className="pb-input"
@@ -525,7 +590,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
             ) : (
               <>
                 {/* Recognizable Category Grid */}
-                <div>
+                <div className="scroll-mt-20">
                   <div className="mb-2 flex items-center justify-between text-sm font-semibold text-[var(--pb-text-secondary)]">
                     <span>{t(lang, 'categoryLabel')}</span>
                     {entryMode === 'expense' ? (
@@ -634,8 +699,9 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
               {showOptional ? (
                 <div className="mt-2 grid gap-3 rounded-2xl bg-[var(--pb-surface-muted)] p-3.5 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1 block text-xs font-semibold">{t(lang, 'dateLabel')}</label>
+                    <label htmlFor="sheet-opt-date" className="mb-1 block text-xs font-semibold">{t(lang, 'dateLabel')}</label>
                     <input
+                      id="sheet-opt-date"
                       type="date"
                       value={date}
                       onChange={(e) => setDate(e.target.value)}
@@ -643,8 +709,9 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-semibold">Family Member</label>
+                    <label htmlFor="sheet-opt-member" className="mb-1 block text-xs font-semibold">Family Member</label>
                     <select
+                      id="sheet-opt-member"
                       value={memberLabel}
                       onChange={(e) => setMemberLabel(e.target.value)}
                       className="pb-input"
@@ -658,8 +725,9 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                   </div>
                   {entryMode !== 'income' ? (
                     <div>
-                      <label className="mb-1 block text-xs font-semibold">Visibility</label>
+                      <label htmlFor="sheet-opt-visibility" className="mb-1 block text-xs font-semibold">Visibility</label>
                       <select
+                        id="sheet-opt-visibility"
                         value={visibility}
                         onChange={(e) => setVisibility(e.target.value as 'private' | 'family')}
                         className="pb-input"
@@ -670,8 +738,9 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                     </div>
                   ) : null}
                   <div>
-                    <label className="mb-1 block text-xs font-semibold">Notes</label>
+                    <label htmlFor="sheet-opt-notes" className="mb-1 block text-xs font-semibold">Notes</label>
                     <input
+                      id="sheet-opt-notes"
                       type="text"
                       value={notes}
                       onChange={(e) => setNotes(e.target.value)}
@@ -738,6 +807,8 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
 
             <div className="space-y-2">
               <textarea
+                id="sheet-nl-input"
+                aria-label="Natural language transaction input"
                 rows={3}
                 value={nlText}
                 onChange={(e) => setNlText(e.target.value)}
@@ -838,6 +909,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                       />
                       {d.kind === 'expense' ? (
                         <select
+                          aria-label="Category"
                           value={d.category}
                           onChange={(e) =>
                             setNlDrafts((prev) =>
@@ -855,6 +927,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                       ) : null}
                       <input
                         type="date"
+                        aria-label="Date"
                         value={d.date}
                         onChange={(e) =>
                           setNlDrafts((prev) =>
@@ -880,6 +953,17 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmDiscardOpen}
+        title={t(lang, 'unsavedDraftTitle')}
+        description={t(lang, 'unsavedDraftDesc')}
+        confirmLabel={t(lang, 'discardDraft')}
+        cancelLabel={t(lang, 'keepEditing')}
+        destructive
+        onCancel={() => setConfirmDiscardOpen(false)}
+        onConfirm={discardAndClose}
+      />
     </div>
   );
 };

@@ -11,6 +11,7 @@ const FOCUSABLE_SELECTOR = [
 
 // Global LIFO stack so Escape and Back button ALWAYS close only the topmost open sheet/dialog
 const openDialogStack: symbol[] = [];
+let dialogHistorySeq = 0;
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
@@ -70,10 +71,11 @@ export function useAccessibleDialog({
     // Push a lightweight history entry so mobile Back closes the top sheet instead of leaving the page
     let historyEntryPushed = false;
     let closedViaPopstate = false;
+    const dialogHistoryKey = `pb-dlg-${++dialogHistorySeq}`;
     try {
       if (typeof window !== 'undefined' && window.history && typeof window.history.pushState === 'function') {
         const curState = window.history.state && typeof window.history.state === 'object' ? window.history.state : {};
-        window.history.pushState({ ...curState, __pbDialogId: dialogId.description ?? 'pb' }, '');
+        window.history.pushState({ ...curState, __pbDialogId: dialogHistoryKey }, '');
         historyEntryPushed = true;
       }
     } catch {
@@ -167,10 +169,14 @@ export function useAccessibleDialog({
       }
       setMaxHeightPx(null);
 
-      // Clean up the pushed history entry when closed via X/Escape/Save instead of Back
+      // Clean up the pushed history entry only if it is still the active entry (never undo route navigation)
       if (historyEntryPushed && !closedViaPopstate) {
         try {
-          if (window.history.state && typeof window.history.state === 'object' && window.history.state.__pbDialogId) {
+          if (
+            window.history.state &&
+            typeof window.history.state === 'object' &&
+            (window.history.state as { __pbDialogId?: string }).__pbDialogId === dialogHistoryKey
+          ) {
             window.history.back();
           }
         } catch {

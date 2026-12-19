@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useData } from '@/context/DataContext';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import {
   parseVoiceUtterance,
@@ -34,7 +35,7 @@ import {
   type SavedVoiceRecord,
 } from '@/lib/voiceBatchManager';
 import { formatMoneyClean, todayIso, DEFAULT_TIMEZONE } from '@/lib/format';
-import { getCategoryLabel, getPaymentMethodLabel } from '@/lib/i18n';
+import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import type { LanguageCode, PaymentMethod } from '@/types/domain';
 
 export type VoiceUiState = 'ready' | 'listening' | 'processing' | 'review' | 'saved' | 'error';
@@ -279,6 +280,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   const [commandResult, setCommandResult] = useState<Extract<VoiceCommandResult, { matched: true }> | null>(null);
   const [savedSummary, setSavedSummary] = useState('');
   const [saving, setSaving] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
   const localizedVoiceErr = useCallback(
     (code: 'denied' | 'no_speech' | 'start_fail' | 'other', raw?: string): string => {
@@ -336,17 +338,28 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     }
   }, []);
 
-  const handleClose = useCallback(() => {
+  const hasDirtyDraft = uiState !== 'saved' && (Boolean(transcript.trim()) || drafts.length > 0);
+
+  const handleDiscardAndClose = useCallback(() => {
+    setConfirmDiscardOpen(false);
     // Invalidate active session token so late speech callbacks NEVER preview or trigger Quick Save
     sessionGuardRef.current.cancelSession();
     stopAnyRecognition();
     onClose();
   }, [onClose, stopAnyRecognition]);
 
+  const handleClose = useCallback(() => {
+    if (hasDirtyDraft) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    handleDiscardAndClose();
+  }, [handleDiscardAndClose, hasDirtyDraft]);
+
   const { maxHeightPx } = useAccessibleDialog({
     open,
     dialogRef,
-    initialFocusRef: inputRef,
+    focusContainerFirst: true,
     onClose: handleClose,
   });
 
@@ -908,10 +921,11 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     setEditingId(null);
     setCommandResult(null);
     setSavedSummary('');
+    setConfirmDiscardOpen(false);
     setUiState('ready');
     if (autoStartListening && getVoiceEngineAvailability() !== 'manual_only') {
-      const id = window.setTimeout(() => startListeningRef.current(), 180);
-      return () => window.clearTimeout(id);
+      // Invoke directly so browsers preserve the user gesture chain as closely as possible
+      startListeningRef.current();
     }
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -972,9 +986,9 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--pb-border)] px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-2.5 border-b border-[var(--pb-border)] px-4 py-2.5">
           <div className="min-w-0">
-            <h2 id="pb-voice-sheet-title" className="text-lg font-extrabold leading-tight">
+            <h2 id="pb-voice-sheet-title" className="text-base sm:text-lg font-extrabold leading-tight">
               {copy.title}
             </h2>
             <p className="text-xs font-medium text-[var(--pb-text-secondary)]">
@@ -985,16 +999,16 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
             type="button"
             onClick={handleClose}
             aria-label="Close voice entry"
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[var(--pb-border)] hover:bg-[var(--pb-surface-muted)]"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--pb-border)] hover:bg-[var(--pb-surface-muted)]"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Scrollable body */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 space-y-3">
           {/* Mic hero control + state indicator */}
-          <div className="flex flex-col items-center justify-center gap-3 rounded-2xl bg-[var(--pb-surface-muted)] px-4 py-5 text-center">
+          <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl bg-[var(--pb-surface-muted)] px-3.5 py-4 text-center">
             <button
               type="button"
               onClick={uiState === 'listening' ? stopAnyRecognition : startListening}
@@ -1066,8 +1080,42 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                     ? `${copy.savedTitle} ${savedSummary}`
                     : uiState === 'error'
                       ? errorMsg || copy.errorTitle
-                      : copy.tapSpeak}
+                      : engineKind === 'manual_only'
+                        ? copy.manualOnlyHint
+                        : copy.tapSpeak}
             </p>
+
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+              {uiState === 'ready' && engineKind !== 'manual_only' ? (
+                <button
+                  type="button"
+                  onClick={startListening}
+                  className="pb-btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
+                >
+                  <Mic className="h-4 w-4" />
+                  <span>{t(lang, 'startListening')}</span>
+                </button>
+              ) : null}
+              {uiState === 'error' && engineKind !== 'manual_only' ? (
+                <button
+                  type="button"
+                  onClick={startListening}
+                  className="pb-btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  <span>{t(lang, 'retry')}</span>
+                </button>
+              ) : null}
+              {uiState !== 'listening' ? (
+                <button
+                  type="button"
+                  onClick={() => inputRef.current?.focus()}
+                  className="pb-btn-secondary min-h-[44px] px-3.5 text-xs sm:text-sm"
+                >
+                  {t(lang, 'typeInstead')}
+                </button>
+              ) : null}
+            </div>
 
             <p className="text-[11px] text-[var(--pb-text-secondary)]">
               {engineKind === 'native_android'
@@ -1130,7 +1178,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                       setTranscript(ex);
                       void processTranscript(ex);
                     }}
-                    className="rounded-full border border-[var(--pb-border)] bg-[var(--pb-surface)] px-3 py-1.5 text-xs font-medium hover:border-[#087F5B] hover:text-[#087F5B]"
+                    className="min-h-[40px] rounded-full border border-[var(--pb-border)] bg-[var(--pb-surface)] px-3 py-1.5 text-xs font-medium hover:border-[#087F5B] hover:text-[#087F5B]"
                   >
                     {ex}
                   </button>
@@ -1431,7 +1479,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
         </div>
 
         {/* Sticky footer actions */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--pb-border)] px-5 py-3 pb-safe-bottom">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--pb-border)] px-4 py-2.5 pb-safe-bottom">
           <div className="flex gap-2">
             <button
               type="button"
@@ -1474,6 +1522,17 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
           ) : null}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmDiscardOpen}
+        title={t(lang, 'unsavedDraftTitle')}
+        description={t(lang, 'unsavedDraftDesc')}
+        confirmLabel={t(lang, 'discardDraft')}
+        cancelLabel={t(lang, 'keepEditing')}
+        destructive
+        onCancel={() => setConfirmDiscardOpen(false)}
+        onConfirm={handleDiscardAndClose}
+      />
     </div>
   );
 };

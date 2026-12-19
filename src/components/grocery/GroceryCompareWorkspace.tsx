@@ -125,6 +125,9 @@ export const GroceryCompareWorkspace: React.FC<{
   const currency = data.profile.currency;
 
   const [step, setStep] = useState<GroceryFlowStep>(initialStep);
+  useEffect(() => {
+    setStep(initialStep);
+  }, [initialStep]);
   const [demoDataset, setDemoDataset] = useState<SampleDemoDataset | null>(null);
   const isDemoMode = demoDataset !== null;
 
@@ -507,8 +510,17 @@ export const GroceryCompareWorkspace: React.FC<{
       {/* Header + Demo Trigger */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="pb-heading-screen">{t(lang, 'compare')}</h1>
-          <p className="text-sm text-[var(--pb-text-secondary)]">
+          <div className="mb-1 inline-flex items-center gap-1.5 rounded-full bg-[#E8F8F0] px-2.5 py-0.5 text-[11px] font-bold text-[#065F46] dark:bg-emerald-950 dark:text-emerald-200">
+            {step === 'list'
+              ? 'Step 1 of 3 · Grocery List'
+              : step === 'prices'
+                ? 'Step 2 of 3 · Compare Prices'
+                : 'Step 3 of 3 · Smart Basket Results'}
+          </div>
+          <h1 className="pb-heading-screen">
+            {step === 'list' ? t(lang, 'grocery') : t(lang, 'compare')}
+          </h1>
+          <p className="pb-secondary-text">
             {lang === 'hi'
               ? 'आइटम जोड़ें, स्टोर के दाम मिलाएं और सही फाइनल बिल देखें।'
               : lang === 'hg'
@@ -579,10 +591,11 @@ export const GroceryCompareWorkspace: React.FC<{
               type="button"
               role="tab"
               aria-selected={active}
+              aria-current={active ? 'step' : undefined}
               onClick={() => setStep(key)}
-              className={`min-h-[48px] rounded-xl px-2 py-2 text-center text-xs sm:text-sm font-bold transition-colors ${
+              className={`min-h-[44px] rounded-xl px-2 py-2 text-center text-xs sm:text-sm font-bold transition-colors ${
                 active
-                  ? 'bg-[#087F5B] text-white shadow-sm'
+                  ? 'bg-[#087F5B] text-white shadow-sm ring-2 ring-[#087F5B]/30'
                   : 'text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]'
               }`}
             >

@@ -227,7 +227,11 @@ export const DashboardPage: React.FC = () => {
             initialMode={sheetMode ?? 'expense'}
             onClose={() => setSheetMode(null)}
           />
-          <VoiceEntrySheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />
+          <VoiceEntrySheet
+        open={voiceOpen}
+        autoStartListening
+        onClose={() => setVoiceOpen(false)}
+      />
         </>
       ) : (
         <div className="space-y-3 sm:space-y-4">
@@ -879,7 +883,11 @@ export const DashboardPage: React.FC = () => {
         initialMode={sheetMode ?? 'expense'}
         onClose={() => setSheetMode(null)}
       />
-      <VoiceEntrySheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />
+      <VoiceEntrySheet
+        open={voiceOpen}
+        autoStartListening
+        onClose={() => setVoiceOpen(false)}
+      />
     </AppShell>
   );
 };
