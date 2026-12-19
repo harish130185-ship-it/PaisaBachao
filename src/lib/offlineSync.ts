@@ -238,6 +238,53 @@ export interface FlushOutboxResult {
 }
 
 /**
+ * Merges pending offline expense mutations (adds, updates, deletes) onto a freshly pulled
+ * cloud expense list so realtime refreshes or reconnect pulls never drop pending edits
+ * or resurrect locally deleted items before the outbox flushes.
+ */
+export function mergePendingExpensesIntoCloud(
+  cloudExpenses: ExpenseEntry[],
+  queue: OutboxMutation[],
+): ExpenseEntry[] {
+  if (!queue.length) return cloudExpenses;
+  const deletedIds = new Set(
+    queue.filter((m) => m.kind === 'delete_expense').map((m) => m.targetId),
+  );
+  const updateMap = new Map<string, Partial<ExpenseEntry>>();
+  for (const m of queue) {
+    if (m.kind === 'update_expense' && m.patch) {
+      updateMap.set(m.targetId, { ...(updateMap.get(m.targetId) ?? {}), ...m.patch });
+    }
+  }
+  const existingIds = new Set(cloudExpenses.map((e) => e.id));
+  const existingMutIds = new Set(
+    cloudExpenses.map((e) => e.clientMutationId).filter((x): x is string => Boolean(x)),
+  );
+  const pendingAdds = queue
+    .filter(
+      (m) =>
+        m.kind === 'add_expense' &&
+        m.expense &&
+        !deletedIds.has(m.targetId) &&
+        !existingIds.has(m.expense.id) &&
+        !(m.clientMutationId && existingMutIds.has(m.clientMutationId)),
+    )
+    .map((m) => {
+      const patch = updateMap.get(m.targetId);
+      return patch ? { ...m.expense!, ...patch, syncStatus: 'pending' as const } : { ...m.expense!, syncStatus: 'pending' as const };
+    });
+
+  const mergedCloud = cloudExpenses
+    .filter((e) => !deletedIds.has(e.id))
+    .map((e) => {
+      const patch = updateMap.get(e.id);
+      return patch ? { ...e, ...patch, syncStatus: 'pending' as const } : e;
+    });
+
+  return pendingAdds.length > 0 ? [...pendingAdds, ...mergedCloud] : mergedCloud;
+}
+
+/**
  * Replays queued offline expense mutations sequentially with duplicate prevention.
  */
 export async function flushExpenseOutbox(params: {

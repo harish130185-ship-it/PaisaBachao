@@ -41,6 +41,7 @@ export const BackupRestoreCard: React.FC = () => {
     updateBackupSettings,
     appendBackupLog,
     restoreAppDataSnapshot,
+    restoreCloudMerge,
     pushToast,
   } = useData();
 
@@ -212,27 +213,71 @@ export const BackupRestoreCard: React.FC = () => {
     }
   };
 
-  const handleExecuteRestore = (mode: 'merge' | 'replace') => {
-    if (!pendingRestore) return;
+  const [restoreResultMsg, setRestoreResultMsg] = useState<{
+    status: 'verified' | 'needs_review' | 'partial_failure' | 'offline' | 'error';
+    text: string;
+  } | null>(null);
+
+  const handleExecuteRestore = async (mode: 'merge' | 'replace') => {
+    if (!pendingRestore || working) return;
+    setWorking(true);
+    setRestoreResultMsg(null);
     try {
-      // Automatic pre-restore safety backup download so user can always roll back
-      const safetyPayload = buildSanitizedBackupPayload(data, user ? 'server_synced' : 'device_local');
+      if (mode === 'replace') {
+        if (user) {
+          pushToast(
+            'Cloud Replace is disabled for signed-in accounts to prevent accidental cross-device data loss. Use Merge Safely instead.',
+            'info',
+          );
+          return;
+        }
+        // Guest Mode local replace with automatic pre-restore safety backup copy
+        const safetyPayload = buildSanitizedBackupPayload(data, 'device_local');
+        downloadTextFile(
+          `PaisaBachao_PRE_RESTORE_SAFETY_${Date.now()}.json`,
+          JSON.stringify(safetyPayload, null, 2),
+          'application/json',
+        );
+        const prevSnapshot = restoreAppDataSnapshot(pendingRestore.payload.data);
+        setPendingRestore(null);
+        setRestorePassphrase('');
+        pushToast(
+          'Guest data replaced locally from backup. Pre-restore safety copy downloaded.',
+          'success',
+          {
+            label: 'Rollback',
+            onClick: () => {
+              restoreAppDataSnapshot(prevSnapshot);
+              pushToast('Rolled back to pre-restore state.', 'info');
+            },
+          },
+        );
+        return;
+      }
+
+      if (user) {
+        const res = await restoreCloudMerge(pendingRestore.payload.data);
+        setRestoreResultMsg({ status: res.status, text: res.message });
+        if (res.status === 'verified') {
+          setPendingRestore(null);
+          setRestorePassphrase('');
+        }
+        return;
+      }
+
+      // Guest Mode local merge
+      const safetyPayload = buildSanitizedBackupPayload(data, 'device_local');
       downloadTextFile(
         `PaisaBachao_PRE_RESTORE_SAFETY_${Date.now()}.json`,
         JSON.stringify(safetyPayload, null, 2),
         'application/json',
       );
-      const nextState =
-        mode === 'merge'
-          ? mergeBackupIntoState(data, pendingRestore.payload.data)
-          : pendingRestore.payload.data;
+      const nextState = mergeBackupIntoState(data, pendingRestore.payload.data);
       const prevSnapshot = restoreAppDataSnapshot(nextState);
       setPendingRestore(null);
       setRestorePassphrase('');
       pushToast(
-        mode === 'merge'
-          ? 'Backup merged cleanly (duplicates skipped). Pre-restore safety copy downloaded.'
-          : 'Data replaced from backup. Pre-restore safety copy downloaded.',
+        'Backup merged locally (duplicates skipped). Pre-restore safety copy downloaded.',
         'success',
         {
           label: 'Rollback',
@@ -243,7 +288,11 @@ export const BackupRestoreCard: React.FC = () => {
         },
       );
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Restore failed.', 'error');
+      const msg = err instanceof Error ? err.message : 'Restore failed.';
+      setRestoreResultMsg({ status: 'error', text: msg });
+      pushToast(msg, 'error');
+    } finally {
+      setWorking(false);
     }
   };
 
@@ -464,6 +513,21 @@ export const BackupRestoreCard: React.FC = () => {
           </label>
         </div>
 
+        {restoreResultMsg ? (
+          <div
+            role={restoreResultMsg.status === 'verified' ? 'status' : 'alert'}
+            className={`rounded-xl border p-3 text-xs font-medium ${
+              restoreResultMsg.status === 'verified'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100'
+                : restoreResultMsg.status === 'needs_review' || restoreResultMsg.status === 'offline'
+                  ? 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100'
+                  : 'border-red-300 bg-red-50 text-red-950 dark:border-red-800 dark:bg-red-950/40 dark:text-red-100'
+            }`}
+          >
+            {restoreResultMsg.text}
+          </div>
+        ) : null}
+
         {pendingRestore ? (
           <div className="rounded-xl bg-emerald-50/70 p-3.5 text-xs space-y-2 dark:bg-emerald-950/35">
             <div className="font-extrabold">Preview: {pendingRestore.fileName}</div>
@@ -471,25 +535,39 @@ export const BackupRestoreCard: React.FC = () => {
               Expenses: {pendingRestore.preview.recordCounts.expenses ?? 0} ({pendingRestore.preview.newExpensesCount} new,{' '}
               {pendingRestore.preview.skippedDuplicateExpenses} duplicates skipped on merge) • Udhar:{' '}
               {pendingRestore.preview.recordCounts.udharEntries ?? 0} • Accounts:{' '}
-              {pendingRestore.preview.recordCounts.accounts ?? 0}
+              {pendingRestore.preview.recordCounts.accounts ?? 0} • Incomes:{' '}
+              {pendingRestore.preview.recordCounts.incomes ?? 0}
             </div>
+            {user ? (
+              <p className="text-[11px] text-[var(--pb-text-secondary)]">
+                Merge Safely inserts only missing records into your Supabase account and verifies read-back before showing success. Cloud Replace is disabled for signed-in accounts because atomic full-account wipe/replace across devices is unsafe.
+              </p>
+            ) : null}
             <div className="flex flex-wrap gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => handleExecuteRestore('merge')}
+                disabled={working}
+                onClick={() => void handleExecuteRestore('merge')}
                 className="pb-btn-primary min-h-[44px] px-4 text-xs"
               >
-                Merge Safely (Recommended)
+                {working ? 'Verifying & Restoring…' : 'Merge Safely (Recommended)'}
               </button>
               <button
                 type="button"
-                onClick={() => handleExecuteRestore('replace')}
-                className="inline-flex min-h-[44px] items-center rounded-xl bg-rose-600 px-4 text-xs font-bold text-white"
+                disabled={working || Boolean(user)}
+                title={
+                  user
+                    ? 'Disabled for signed-in cloud accounts to prevent unsafe partial wipes. Use Merge Safely.'
+                    : 'Replace local Guest Mode data with this backup'
+                }
+                onClick={() => void handleExecuteRestore('replace')}
+                className="inline-flex min-h-[44px] items-center rounded-xl bg-rose-600 px-4 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-45"
               >
-                Replace Existing Data
+                {user ? 'Replace Disabled (Cloud Safety)' : 'Replace Existing Data'}
               </button>
               <button
                 type="button"
+                disabled={working}
                 onClick={() => setPendingRestore(null)}
                 className="pb-btn-secondary min-h-[44px] px-3 text-xs"
               >

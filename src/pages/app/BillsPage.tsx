@@ -30,6 +30,7 @@ export const BillsPage: React.FC = () => {
     data,
     addBillReminder,
     markBillReminderPaid,
+    payingBillIds,
     deleteBillReminder,
     updateProfile,
     pushToast,
@@ -120,41 +121,60 @@ export const BillsPage: React.FC = () => {
         </div>
 
         {/* Add Reminder Form */}
-        <form onSubmit={handleAdd} className="pb-card p-5 space-y-4">
+        <form onSubmit={handleAdd} className="pb-card p-3.5 sm:p-5 space-y-3">
           <h2 className="pb-heading-section">Add Bill / EMI / Subscription Reminder</h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <input
-              type="text"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Bill name (e.g. BESCOM Electricity)"
-              className="pb-input"
-            />
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value as BillCategory)}
-              className="pb-input"
-            >
-              {BILL_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-            <input
-              type="number"
-              required
-              min={1}
-              step="0.01"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="Amount ₹"
-              className="pb-input"
-            />
             <div>
-              <label className="mb-1 block text-xs font-semibold">Due Date</label>
+              <label htmlFor="bill-title" className="mb-1 block text-xs font-semibold">
+                Bill / EMI Name
+              </label>
               <input
+                id="bill-title"
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. BESCOM Electricity, Home Loan EMI"
+                className="pb-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bill-category" className="mb-1 block text-xs font-semibold">
+                Category
+              </label>
+              <select
+                id="bill-category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value as BillCategory)}
+                className="pb-input"
+              >
+                {BILL_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="bill-amount" className="mb-1 block text-xs font-semibold">
+                Amount (₹)
+              </label>
+              <input
+                id="bill-amount"
+                type="number"
+                required
+                min="0.01"
+                step="0.01"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="Amount ₹"
+                className="pb-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bill-due-date" className="mb-1 block text-xs font-semibold">Due Date</label>
+              <input
+                id="bill-due-date"
                 type="date"
                 required
                 value={dueDate}
@@ -163,8 +183,9 @@ export const BillsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Frequency</label>
+              <label htmlFor="bill-frequency" className="mb-1 block text-xs font-semibold">Frequency</label>
               <select
+                id="bill-frequency"
                 value={frequency}
                 onChange={(e) =>
                   setFrequency(e.target.value as 'one-time' | 'monthly' | 'quarterly' | 'yearly')
@@ -178,8 +199,9 @@ export const BillsPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Remind Before</label>
+              <label htmlFor="bill-remind-before" className="mb-1 block text-xs font-semibold">Remind Before</label>
               <select
+                id="bill-remind-before"
                 value={reminderDaysBefore}
                 onChange={(e) => setReminderDaysBefore(Number(e.target.value) as 7 | 3 | 1 | 0)}
                 className="pb-input"
@@ -282,28 +304,37 @@ export const BillsPage: React.FC = () => {
                       {!b.isPaid ? (
                         <button
                           type="button"
+                          disabled={payingBillIds.includes(b.id)}
+                          aria-busy={payingBillIds.includes(b.id)}
                           onClick={async () => {
+                            const installmentDateLabel = formatIndianDate(b.dueDate, tz);
                             const r = await markBillReminderPaid(b.id, createExpOnPay);
                             if (r.ok) {
                               if (r.savedOffline) {
-                                pushToast('Marked paid offline — pending sync.', 'info');
+                                pushToast(`Marked ${installmentDateLabel} installment paid offline — pending sync.`, 'info');
                               } else if (r.savedLocalOnly) {
-                                pushToast('Marked paid on this device only.', 'info');
+                                pushToast(`Marked ${installmentDateLabel} installment paid on this device only.`, 'info');
                               } else {
                                 pushToast(
                                   createExpOnPay
-                                    ? 'Marked paid and added expense without duplicate.'
-                                    : 'Marked bill as paid.',
+                                    ? `Paid ${installmentDateLabel} installment and recorded expense (duplicate prevented).`
+                                    : `Marked ${installmentDateLabel} installment as paid.`,
                                   'success',
                                 );
                               }
                             } else {
-                              pushToast(r.error || 'Could not mark bill paid.', 'error');
+                              pushToast(
+                                r.error || 'Could not mark bill paid.',
+                                r.conflict ? 'info' : 'error',
+                              );
                             }
                           }}
                           className="pb-btn-primary min-h-[44px] px-4 text-xs"
                         >
-                          <CheckCircle2 className="h-4 w-4" /> Mark as Paid
+                          <CheckCircle2 className="h-4 w-4" />
+                          {payingBillIds.includes(b.id)
+                            ? `Paying ${formatIndianDate(b.dueDate, tz)}…`
+                            : `Mark Paid (${formatIndianDate(b.dueDate, tz)})`}
                         </button>
                       ) : null}
                     </div>

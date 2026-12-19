@@ -4,6 +4,7 @@ import type {
   FinanceAccount,
   RecurringRule,
   UdharEntry,
+  UserProfile,
 } from '@/types/domain';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -364,4 +365,111 @@ export function clearV4OutboxForSignOut(
   } catch {
     // ignore
   }
+}
+
+export function isMissingRpcError(errMsg: string): boolean {
+  return /could not find the function|function .* does not exist|PGRST202|42883/i.test(errMsg);
+}
+
+/**
+ * Builds a strictly partial Supabase `profiles` UPDATE payload containing ONLY the keys
+ * explicitly changed in `patch`. Prevents two devices changing different settings from
+ * stale copies from silently overwriting each other's unrelated preferences.
+ */
+export function buildPartialProfilePayload(
+  patch: Partial<UserProfile>,
+  nowIso = new Date().toISOString(),
+): {
+  base: Record<string, unknown>;
+  v3: Record<string, unknown>;
+  v4: Record<string, unknown>;
+  v42: Record<string, unknown>;
+  all: Record<string, unknown>;
+} {
+  const base: Record<string, unknown> = { updated_at: nowIso };
+  const v3: Record<string, unknown> = {};
+  const v4: Record<string, unknown> = {};
+  const v42: Record<string, unknown> = {};
+
+  if (patch.name !== undefined) base.name = patch.name;
+  if (patch.avatarUrl !== undefined) base.avatar_url = patch.avatarUrl;
+  if (patch.preferredLanguage !== undefined) base.preferred_language = patch.preferredLanguage;
+  if (patch.city !== undefined) base.city = patch.city || null;
+  if (patch.pinCode !== undefined) base.pin_code = patch.pinCode || null;
+  if (patch.monthlyBudget !== undefined) base.monthly_budget = patch.monthlyBudget;
+  if (patch.monthlyIncome !== undefined) base.monthly_income = patch.monthlyIncome;
+  if (patch.approxGroceryExpense !== undefined) base.approx_grocery_expense = patch.approxGroceryExpense;
+  if (patch.familySize !== undefined) base.family_size = patch.familySize;
+  if (patch.preferredPlatforms !== undefined) base.preferred_platforms = patch.preferredPlatforms;
+  if (patch.currency !== undefined) base.currency = patch.currency;
+  if (patch.notifications !== undefined) base.notifications = patch.notifications;
+  if (patch.onboardingCompleted !== undefined) base.onboarding_completed = patch.onboardingCompleted;
+  if (patch.onboardingSkipped !== undefined) base.onboarding_skipped = patch.onboardingSkipped;
+
+  if (patch.timezone !== undefined) v3.timezone = patch.timezone;
+  if (patch.largeTextMode !== undefined) v3.large_text_mode = patch.largeTextMode;
+  if (patch.easyMode !== undefined) v3.easy_mode = patch.easyMode;
+  if (patch.highContrastMode !== undefined) v3.high_contrast_mode = patch.highContrastMode;
+  if (patch.hideAmounts !== undefined) v3.hide_amounts = patch.hideAmounts;
+  if (patch.lastPaymentMethod !== undefined) v3.last_payment_method = patch.lastPaymentMethod;
+  if (patch.monthlyBudgets !== undefined) v3.monthly_budgets = patch.monthlyBudgets;
+  if (patch.primaryGoals !== undefined) v3.primary_goals = patch.primaryGoals;
+  if (patch.dismissedInsights !== undefined) v3.dismissed_insights = patch.dismissedInsights;
+
+  if (patch.simpleMode !== undefined) v4.simple_mode = patch.simpleMode;
+  if (patch.quickVoiceSave !== undefined) v4.quick_voice_save = patch.quickVoiceSave;
+  if (patch.favoriteCategories !== undefined) v4.favorite_categories = patch.favoriteCategories;
+  if (patch.dashboardSections !== undefined) v4.dashboard_prefs = patch.dashboardSections;
+  if (patch.themeMode !== undefined) v4.theme_mode = patch.themeMode;
+
+  if (patch.voiceGuidance !== undefined) v42.voice_guidance = patch.voiceGuidance;
+  if (patch.voiceModeConsent !== undefined) v42.voice_mode_consent = patch.voiceModeConsent;
+
+  return {
+    base,
+    v3,
+    v4,
+    v42,
+    all: { ...base, ...v3, ...v4, ...v42 },
+  };
+}
+
+/**
+ * Merges pending V4 outbox mutations (upserts & deletes) onto freshly loaded cloud rows
+ * so background/realtime pulls never clobber pending offline changes or resurrect deleted records.
+ */
+export function mergePendingV4RecordsIntoCloud<T extends { id: string; syncStatus?: 'synced' | 'pending' | 'saved_device' | 'failed' }>(
+  table: GenericSyncOutboxItem['table'],
+  cloudRecords: T[],
+  v4Outbox: GenericSyncOutboxItem[],
+  localFallbackRecords: T[] = [],
+): T[] {
+  const tableOps = v4Outbox.filter((item) => item.table === table);
+  if (tableOps.length === 0) return cloudRecords;
+
+  const deletedIds = new Set(tableOps.filter((x) => x.op === 'delete').map((x) => x.targetId));
+  const upsertedIds = new Set(tableOps.filter((x) => x.op === 'upsert').map((x) => x.targetId));
+  const localById = new Map(localFallbackRecords.map((r) => [r.id, r]));
+
+  const mergedCloud = cloudRecords
+    .filter((rec) => !deletedIds.has(rec.id))
+    .map((rec) => {
+      if (upsertedIds.has(rec.id) && localById.has(rec.id)) {
+        return { ...localById.get(rec.id)!, syncStatus: 'pending' as const };
+      }
+      return rec;
+    });
+
+  const cloudIdSet = new Set(cloudRecords.map((r) => r.id));
+  const pendingAdds: T[] = [];
+  for (const op of tableOps) {
+    if (op.op === 'upsert' && !deletedIds.has(op.targetId) && !cloudIdSet.has(op.targetId)) {
+      const localRec = localById.get(op.targetId);
+      if (localRec) {
+        pendingAdds.push({ ...localRec, syncStatus: 'pending' as const });
+      }
+    }
+  }
+
+  return pendingAdds.length > 0 ? [...pendingAdds, ...mergedCloud] : mergedCloud;
 }
