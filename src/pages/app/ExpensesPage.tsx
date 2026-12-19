@@ -245,11 +245,12 @@ export const ExpensesPage: React.FC = () => {
         if (categoryFilter !== 'ALL' && e.category !== categoryFilter) return false;
         if (memberFilter !== 'ALL' && e.memberLabel !== memberFilter) return false;
         if (searchTerm.trim()) {
-          const q = searchTerm.toLowerCase();
+          const q = searchTerm.trim().toLowerCase();
           if (
-            !e.description.toLowerCase().includes(q) &&
-            !e.category.toLowerCase().includes(q) &&
-            !e.memberLabel.toLowerCase().includes(q)
+            !(e.description ?? '').toLowerCase().includes(q) &&
+            !(e.category ?? '').toLowerCase().includes(q) &&
+            !(e.memberLabel ?? '').toLowerCase().includes(q) &&
+            !(e.notes ?? '').toLowerCase().includes(q)
           ) {
             return false;
           }
@@ -563,53 +564,57 @@ export const ExpensesPage: React.FC = () => {
                             key={exp.id}
                             className="relative rounded-2xl border border-[var(--pb-border)] p-3.5"
                           >
-                            <div className="flex items-start gap-2.5">
+                            <div className="flex items-start gap-2">
                               <button
                                 type="button"
                                 onClick={() => setDetailExpense(exp)}
-                                className="flex min-w-0 flex-1 items-start justify-between gap-2 text-left"
+                                className="min-w-0 flex-1 space-y-2 text-left"
                               >
-                                <div className="flex items-start gap-2.5 min-w-0">
-                                  <span
-                                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${getCategoryAccentClass(exp.category)}`}
-                                  >
-                                    <Icon className="h-5 w-5" />
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span
+                                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${getCategoryAccentClass(exp.category)}`}
+                                    >
+                                      <Icon className="h-5 w-5" />
+                                    </span>
+                                    <span className="truncate font-bold text-[var(--pb-text-secondary)]">
+                                      {getCategoryLabel(exp.category, lang)}
+                                    </span>
+                                  </div>
+                                  <span className={`shrink-0 whitespace-nowrap text-right font-extrabold tabular-nums ${amountColor}`}>
+                                    {amountPrefix}
+                                    {formatMoney(exp.amount, currency)}
                                   </span>
-                                  <div className="min-w-0">
-                                    <div className="font-bold break-words">
-                                      {exp.description}
-                                    </div>
-                                    <div className="mt-0.5 pb-secondary-text">
-                                      {getCategoryLabel(exp.category, lang)} · {formatIndianDate(exp.date, tz)}
-                                      {exp.paymentMethod && exp.paymentMethod !== 'other'
-                                        ? ` · ${getPaymentMethodLabel(exp.paymentMethod, lang)}`
-                                        : ''}
-                                    </div>
-                                    {isRefund || isTransfer || exp.syncStatus === 'pending' ? (
-                                      <div className="mt-1 flex flex-wrap gap-1">
-                                        {isRefund ? (
-                                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-bold text-[#065F46]">
-                                            {t(lang, 'refundBadge')}
-                                          </span>
-                                        ) : null}
-                                        {isTransfer ? (
-                                          <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[11px] font-bold text-[#1D4ED8]">
-                                            {tx === 'transfer' ? t(lang, 'transferBadge') : tx.replace('_', ' ')}
-                                          </span>
-                                        ) : null}
-                                        {exp.syncStatus === 'pending' ? (
-                                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-[#B45309]">
-                                            {t(lang, 'waitingInternet')}
-                                          </span>
-                                        ) : null}
-                                      </div>
+                                </div>
+                                <div className="font-bold leading-snug break-words">
+                                  {exp.description}
+                                </div>
+                                <div className="pb-secondary-text">
+                                  {formatIndianDate(exp.date, tz)}
+                                  {exp.paymentMethod && exp.paymentMethod !== 'other'
+                                    ? ` · ${getPaymentMethodLabel(exp.paymentMethod, lang)}`
+                                    : ''}
+                                  {exp.memberLabel ? ` · ${exp.memberLabel}` : ''}
+                                </div>
+                                {isRefund || isTransfer || exp.syncStatus === 'pending' ? (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {isRefund ? (
+                                      <span className="rounded bg-emerald-100 px-2 py-0.5 text-xs font-bold text-[#065F46]">
+                                        {t(lang, 'refundBadge')}
+                                      </span>
+                                    ) : null}
+                                    {isTransfer ? (
+                                      <span className="rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-[#1D4ED8]">
+                                        {tx === 'transfer' ? t(lang, 'transferBadge') : tx.replace('_', ' ')}
+                                      </span>
+                                    ) : null}
+                                    {exp.syncStatus === 'pending' ? (
+                                      <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-bold text-[#B45309]">
+                                        {t(lang, 'waitingInternet')}
+                                      </span>
                                     ) : null}
                                   </div>
-                                </div>
-                                <span className={`shrink-0 whitespace-nowrap text-right font-extrabold tabular-nums ${amountColor}`}>
-                                  {amountPrefix}
-                                  {formatMoney(exp.amount, currency)}
-                                </span>
+                                ) : null}
                               </button>
                               <button
                                 type="button"

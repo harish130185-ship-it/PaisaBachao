@@ -338,11 +338,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             {collapsed ? <ChevronRight className="h-5 w-5" /> : <ChevronLeft className="h-5 w-5" />}
           </button>
 
-          <Link to="/app" className="flex items-center gap-2.5 min-w-0">
+          <Link to="/app" aria-label="PaisaBachao Home" className="flex items-center gap-2.5 min-w-0">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#087F5B] text-lg font-extrabold text-white shadow-sm">
               ₹
             </span>
-            <div className="min-w-0 leading-tight">
+            <div className="hidden min-[420px]:block min-w-0 leading-tight">
               <div className="truncate text-base font-extrabold tracking-tight">
                 PaisaBachao
               </div>

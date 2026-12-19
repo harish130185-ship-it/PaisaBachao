@@ -12,6 +12,7 @@ const FOCUSABLE_SELECTOR = [
 // Global LIFO stack so Escape and Back button ALWAYS close only the topmost open sheet/dialog
 const openDialogStack: symbol[] = [];
 let dialogHistorySeq = 0;
+let pendingProgrammaticBacks = 0;
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
@@ -83,6 +84,11 @@ export function useAccessibleDialog({
     }
 
     const handlePopState = () => {
+      // Ignore asynchronous popstate events triggered by our own programmatic history.back() cleanup
+      if (pendingProgrammaticBacks > 0) {
+        pendingProgrammaticBacks -= 1;
+        return;
+      }
       if (!isTop()) return;
       closedViaPopstate = true;
       onCloseRef.current();
@@ -177,10 +183,14 @@ export function useAccessibleDialog({
             typeof window.history.state === 'object' &&
             (window.history.state as { __pbDialogId?: string }).__pbDialogId === dialogHistoryKey
           ) {
+            pendingProgrammaticBacks += 1;
             window.history.back();
+            window.setTimeout(() => {
+              if (pendingProgrammaticBacks > 0) pendingProgrammaticBacks -= 1;
+            }, 300);
           }
         } catch {
-          // ignore
+          pendingProgrammaticBacks = Math.max(0, pendingProgrammaticBacks - 1);
         }
       }
 
