@@ -5,6 +5,7 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { getSyncDisplayLabel, type SyncDisplayStatus } from '@/lib/cloudSyncHelpers';
+import { isBillPaidOnDate } from '@/lib/billPaymentGuard';
 import { formatIndianDate, formatMoneyClean, todayIso } from '@/lib/format';
 import { t } from '@/lib/i18n';
 import type { BillCategory } from '@/types/domain';
@@ -31,6 +32,7 @@ export const BillsPage: React.FC = () => {
     addBillReminder,
     markBillReminderPaid,
     payingBillIds,
+    pendingPayBillIds,
     deleteBillReminder,
     updateProfile,
     pushToast,
@@ -242,7 +244,10 @@ export const BillsPage: React.FC = () => {
         ) : (
           <div className="space-y-3">
             {data.billReminders.map((b) => {
-              const overdue = !b.isPaid && b.dueDate < today;
+              const paidToday = isBillPaidOnDate(b, today);
+              const isPaying = payingBillIds.includes(b.id);
+              const hasPendingPayment = !isGuest && pendingPayBillIds.includes(b.id);
+              const overdue = !b.isPaid && !paidToday && b.dueDate < today;
               return (
                 <div key={b.id} className="pb-card p-4 sm:p-5 space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -254,20 +259,30 @@ export const BillsPage: React.FC = () => {
                         </span>
                         <span
                           className={`rounded-lg px-2 py-0.5 text-xs font-bold ${
-                            b.isPaid
+                            b.isPaid || paidToday
                               ? 'bg-[#E8F8F0] text-[#065F46]'
-                              : overdue
-                                ? 'bg-red-100 text-[#C2413B]'
-                                : 'bg-amber-100 text-[#B45309]'
+                              : hasPendingPayment
+                                ? 'bg-amber-100 text-[#B45309]'
+                                : overdue
+                                  ? 'bg-red-100 text-[#C2413B]'
+                                  : 'bg-amber-100 text-[#B45309]'
                           }`}
                         >
-                          {b.isPaid ? 'Paid' : overdue ? 'Overdue' : 'Unpaid'}
+                          {b.isPaid
+                            ? 'Paid'
+                            : paidToday
+                              ? 'Paid today'
+                              : hasPendingPayment
+                                ? 'Payment pending'
+                                : overdue
+                                  ? 'Overdue'
+                                  : 'Unpaid'}
                         </span>
                         {(() => {
                           const mapped: SyncDisplayStatus =
                             isGuest || b.syncStatus === 'saved_device'
                               ? 'device_only'
-                              : b.syncStatus === 'pending'
+                              : b.syncStatus === 'pending' || hasPendingPayment
                                 ? 'pending_sync'
                                 : b.syncStatus === 'failed'
                                   ? 'sync_failed'
@@ -288,7 +303,10 @@ export const BillsPage: React.FC = () => {
                         })()}
                       </div>
                       <div className="mt-1 text-xs text-[var(--pb-text-secondary)]">
-                        Due: {formatIndianDate(b.dueDate, tz)} • {b.frequency} • Remind {b.reminderDaysBefore}d before
+                        {paidToday && !b.isPaid
+                          ? `Next due: ${formatIndianDate(b.dueDate, tz)} • Paid today`
+                          : `Due: ${formatIndianDate(b.dueDate, tz)}`}{' '}
+                        • {b.frequency} • Remind {b.reminderDaysBefore}d before
                       </div>
                     </div>
 
@@ -302,40 +320,65 @@ export const BillsPage: React.FC = () => {
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--pb-border)] pt-3">
                     <div className="flex flex-wrap gap-2">
                       {!b.isPaid ? (
-                        <button
-                          type="button"
-                          disabled={payingBillIds.includes(b.id)}
-                          aria-busy={payingBillIds.includes(b.id)}
-                          onClick={async () => {
-                            const installmentDateLabel = formatIndianDate(b.dueDate, tz);
-                            const r = await markBillReminderPaid(b.id, createExpOnPay);
-                            if (r.ok) {
-                              if (r.savedOffline) {
-                                pushToast(`Marked ${installmentDateLabel} installment paid offline — pending sync.`, 'info');
-                              } else if (r.savedLocalOnly) {
-                                pushToast(`Marked ${installmentDateLabel} installment paid on this device only.`, 'info');
+                        paidToday ? (
+                          <button
+                            type="button"
+                            disabled
+                            aria-disabled="true"
+                            className="pb-btn-secondary min-h-[44px] px-4 text-xs opacity-75 cursor-not-allowed"
+                          >
+                            <CheckCircle2 className="h-4 w-4 text-[#087F5B]" />
+                            Paid today
+                          </button>
+                        ) : hasPendingPayment ? (
+                          <button
+                            type="button"
+                            disabled
+                            aria-disabled="true"
+                            className="pb-btn-secondary min-h-[44px] px-4 text-xs opacity-75 cursor-not-allowed"
+                          >
+                            <CalendarClock className="h-4 w-4 text-[#B45309]" />
+                            Payment pending…
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isPaying}
+                            aria-busy={isPaying}
+                            onClick={async () => {
+                              const installmentDateLabel = formatIndianDate(b.dueDate, tz);
+                              const r = await markBillReminderPaid(b.id, createExpOnPay);
+                              if (r.ok) {
+                                if (r.savedLocalOnly) {
+                                  pushToast(
+                                    b.frequency !== 'one-time'
+                                      ? `Paid today (${installmentDateLabel} installment) on this device only.`
+                                      : `Marked ${installmentDateLabel} installment paid on this device only.`,
+                                    'info',
+                                  );
+                                } else {
+                                  pushToast(
+                                    createExpOnPay
+                                      ? `Paid today (${installmentDateLabel} installment) and recorded expense.`
+                                      : `Paid today (${installmentDateLabel} installment).`,
+                                    'success',
+                                  );
+                                }
                               } else {
                                 pushToast(
-                                  createExpOnPay
-                                    ? `Paid ${installmentDateLabel} installment and recorded expense (duplicate prevented).`
-                                    : `Marked ${installmentDateLabel} installment as paid.`,
-                                  'success',
+                                  r.error || 'Could not mark bill paid.',
+                                  r.conflict || r.savedOffline ? 'info' : 'error',
                                 );
                               }
-                            } else {
-                              pushToast(
-                                r.error || 'Could not mark bill paid.',
-                                r.conflict ? 'info' : 'error',
-                              );
-                            }
-                          }}
-                          className="pb-btn-primary min-h-[44px] px-4 text-xs"
-                        >
-                          <CheckCircle2 className="h-4 w-4" />
-                          {payingBillIds.includes(b.id)
-                            ? `Paying ${formatIndianDate(b.dueDate, tz)}…`
-                            : `Mark Paid (${formatIndianDate(b.dueDate, tz)})`}
-                        </button>
+                            }}
+                            className="pb-btn-primary min-h-[44px] px-4 text-xs"
+                          >
+                            <CheckCircle2 className="h-4 w-4" />
+                            {isPaying
+                              ? `Paying ${formatIndianDate(b.dueDate, tz)}…`
+                              : `Mark Paid (${formatIndianDate(b.dueDate, tz)})`}
+                          </button>
+                        )
                       ) : null}
                     </div>
                     <button

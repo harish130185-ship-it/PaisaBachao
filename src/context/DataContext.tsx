@@ -34,7 +34,11 @@ import {
   saveUserScopedCache,
 } from '@/lib/offlineSync';
 import {
-  advanceDueDateSafe,
+  applyLocalBillPayment,
+  canMarkBillPaid,
+  getPendingPayBillIds,
+} from '@/lib/billPaymentGuard';
+import {
   buildPartialProfilePayload,
   buildV4LocalImportPreview,
   enqueueV4Outbox,
@@ -160,6 +164,7 @@ interface DataContextValue {
   addBillReminder: (reminder: Omit<BillReminder, 'id' | 'paymentHistory'>) => Promise<MutationResult>;
   markBillReminderPaid: (id: string, createExpense: boolean) => Promise<MutationResult>;
   payingBillIds: string[];
+  pendingPayBillIds: string[];
   deleteBillReminder: (id: string) => Promise<MutationResult>;
   addBillHistoryRecord: (record: Omit<BillHistoryEntry, 'id' | 'createdAt'>) => Promise<MutationResult>;
   findDuplicateBill: (storeName: string, billDate: string, totalAmount: number) => BillHistoryEntry | null;
@@ -248,6 +253,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [offlineSyncState, setOfflineSyncState] = useState<OfflineSyncState>('synced');
   const [payingBillIds, setPayingBillIds] = useState<string[]>([]);
   const payingBillIdsRef = useRef<Set<string>>(new Set());
+  const [pendingPayBillIds, setPendingPayBillIds] = useState<string[]>([]);
   const refreshingRef = useRef<boolean>(false);
 
   const scopeId = user?.id ?? 'guest';
@@ -456,6 +462,30 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           } else {
             synced += 1;
           }
+        } else if (item.op === 'pay_bill_atomic' && item.table === 'bill_reminders' && item.payload) {
+          const rpcRes = await supabase.rpc('mark_bill_reminder_paid_atomic', item.payload);
+          if (rpcRes.error) {
+            if (isMissingRpcError(rpcRes.error.message)) {
+              missingTable = true;
+              failed += 1;
+              remaining.push({
+                ...item,
+                attempts: item.attempts + 1,
+                lastError: 'Migration 0009 required for safe atomic bill payment.',
+              });
+            } else {
+              failed += 1;
+              remaining.push({ ...item, attempts: item.attempts + 1, lastError: rpcRes.error.message });
+            }
+          } else {
+            const payload =
+              rpcRes.data && typeof rpcRes.data === 'object'
+                ? (rpcRes.data as Record<string, unknown>)
+                : {};
+            if (payload.status === 'paid') {
+              synced += 1;
+            }
+          }
         } else if (item.payload) {
           const payload = { ...item.payload, user_id: userId };
           const { error } = await supabase
@@ -483,6 +513,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
     writeV4Outbox(userId, remaining);
+    setPendingPayBillIds(getPendingPayBillIds(remaining));
     return { synced, failed, remaining: remaining.length, missingTable };
   }, []);
 
@@ -573,6 +604,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Preserve ALL pending offline mutations (adds, updates, deletes) across expenses & V4 tables
       const pendingExp = readOutbox(user.id);
       const pendingV4 = readV4Outbox(user.id);
+      setPendingPayBillIds(getPendingPayBillIds(pendingV4));
       const merged: AppDataState = {
         ...cloudState,
         expenses: mergePendingExpensesIntoCloud(cloudState.expenses, pendingExp),
@@ -839,6 +871,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (mergedState.profile.themeMode) {
           applyRemoteTheme(mergedState.profile.themeMode);
         }
+        setPendingPayBillIds(getPendingPayBillIds(pendingV4));
         setOfflineSyncState(
           pendingQ.length + pendingV4.length > 0
             ? navigator.onLine
@@ -1923,34 +1956,35 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     id: string,
     createExpense: boolean,
   ): Promise<MutationResult> => {
-    // Rapid-click / double-tap mutex per bill reminder
-    if (payingBillIdsRef.current.has(id)) {
-      return { ok: false, conflict: true, error: 'Payment is already being saved for this installment.' };
-    }
     const target = dataRef.current.billReminders.find((b) => b.id === id);
     if (!target) return { ok: false, error: 'Reminder not found' };
 
-    const installmentKey = `${target.id}:${target.dueDate}`;
-    const alreadyPaidInstallment =
-      target.isPaid ||
-      target.lastPaidInstallmentKey === installmentKey ||
-      target.paymentHistory.some((h) => h.installmentKey === installmentKey);
-    if (alreadyPaidInstallment) {
-      return {
-        ok: false,
-        conflict: true,
-        error: 'This installment is already marked as paid.',
-      };
+    const today = todayIso(dataRef.current.profile.timezone);
+    const queuedPendingIds =
+      user && supabase ? getPendingPayBillIds(readV4Outbox(user.id)) : [];
+    const eligibility = canMarkBillPaid(
+      target,
+      today,
+      payingBillIdsRef.current,
+      queuedPendingIds,
+    );
+    if (!eligibility.allowed) {
+      const error =
+        eligibility.reason === 'in_progress'
+          ? 'Payment is already being saved for this installment.'
+          : eligibility.reason === 'payment_pending'
+            ? 'Payment is pending sync — waiting for internet to verify safely without duplicates.'
+            : eligibility.reason === 'already_paid_today'
+              ? 'Already paid today. Next installment can be marked paid on a later day.'
+              : 'This installment is already marked as paid.';
+      return { ok: false, conflict: true, error };
     }
 
     payingBillIdsRef.current.add(id);
     setPayingBillIds(Array.from(payingBillIdsRef.current));
 
     try {
-      const today = todayIso(dataRef.current.profile.timezone);
-      const anchorDay =
-        target.anchorDayOfMonth ??
-        (Number(target.dueDate.slice(8, 10)) || null);
+      const installmentKey = eligibility.installmentKey;
       const expenseMutationId = `bill-pay-${target.id}-${target.dueDate}`;
       const mappedCat =
         target.category === 'Electricity' || target.category === 'Rent'
@@ -1966,10 +2000,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const pm = dataRef.current.profile.lastPaymentMethod ?? 'upi';
       const paymentRecId = `bp-${installmentKey}`;
 
-      // 1. Preferred cloud path: atomic PostgreSQL RPC (migration 0008) guarantees
-      //    at most 1 expense, 1 history row, and 1 due-date advance across two devices.
-      if (user && supabase && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-        const rpcRes = await supabase.rpc('mark_bill_reminder_paid_atomic', {
+      // 1. Signed-in accounts: require atomic PostgreSQL RPC (migration 0009) so expense creation,
+      //    history append, due-date advance, and account-timezone same-day lock succeed or roll back
+      //    together. Never fall back to a non-atomic two-step write that could duplicate expenses.
+      if (user && supabase) {
+        const rpcParams = {
           p_bill_id: id,
           p_expected_due_date: target.dueDate,
           p_paid_date: today,
@@ -1978,11 +2013,89 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           p_payment_method: pm,
           p_member_label: memberLabel,
           p_payment_record_id: paymentRecId,
-        });
+        };
+
+        const queuePendingAtomicPayment = (reason: string): MutationResult => {
+          enqueueV4Outbox(user.id, {
+            id: uid(),
+            table: 'bill_reminders',
+            op: 'pay_bill_atomic',
+            targetId: id,
+            clientMutationId: expenseMutationId,
+            payload: rpcParams,
+            createdAt: new Date().toISOString(),
+            attempts: 1,
+            lastError: reason,
+          });
+          const nextV4 = readV4Outbox(user.id);
+          setPendingPayBillIds(getPendingPayBillIds(nextV4));
+          setPendingSyncCount(readOutbox(user.id).length + nextV4.length);
+          setOfflineSyncState('waiting_internet');
+          return {
+            ok: false,
+            savedOffline: true,
+            error:
+              'Payment pending — waiting for internet to verify safely and prevent duplicate expenses.',
+          };
+        };
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          return queuePendingAtomicPayment('Offline — queued atomic bill payment RPC');
+        }
+
+        const rpcRes = await supabase.rpc('mark_bill_reminder_paid_atomic', rpcParams);
 
         if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
           const payload = rpcRes.data as Record<string, unknown>;
+          const applyAuthoritativeBill = () => {
+            if (typeof payload.due_date !== 'string') return;
+            commitState((prev) => ({
+              ...prev,
+              billReminders: prev.billReminders.map((b) =>
+                b.id === id
+                  ? {
+                      ...b,
+                      dueDate: payload.due_date as string,
+                      isPaid: Boolean(payload.is_paid),
+                      lastPaidDate:
+                        typeof payload.last_paid_date === 'string'
+                          ? payload.last_paid_date
+                          : b.lastPaidDate,
+                      lastPaidInstallmentKey:
+                        typeof payload.last_paid_installment_key === 'string'
+                          ? payload.last_paid_installment_key
+                          : b.lastPaidInstallmentKey,
+                      anchorDayOfMonth:
+                        typeof payload.anchor_day_of_month === 'number'
+                          ? payload.anchor_day_of_month
+                          : b.anchorDayOfMonth,
+                      linkedExpenseId:
+                        typeof payload.linked_expense_id === 'string'
+                          ? payload.linked_expense_id
+                          : b.linkedExpenseId,
+                      paymentHistory: Array.isArray(payload.payment_history)
+                        ? (payload.payment_history as BillReminder['paymentHistory'])
+                        : b.paymentHistory,
+                      updatedAt:
+                        typeof payload.updated_at === 'string' ? payload.updated_at : b.updatedAt,
+                      syncStatus: 'synced',
+                    }
+                  : b,
+              ),
+            }));
+          };
+
+          if (payload.status === 'already_paid_today') {
+            applyAuthoritativeBill();
+            await refreshCloudData();
+            return {
+              ok: false,
+              conflict: true,
+              error: 'Already paid today. Next installment was not charged again.',
+            };
+          }
           if (payload.status === 'already_paid') {
+            applyAuthoritativeBill();
             await refreshCloudData();
             return {
               ok: false,
@@ -1995,6 +2108,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return { ok: false, error: 'Bill reminder no longer exists.' };
           }
           if (payload.status === 'paid') {
+            applyAuthoritativeBill();
             await refreshCloudData();
             return {
               ok: true,
@@ -2003,16 +2117,29 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             };
           }
         }
-        // If RPC doesn't exist yet (migration 0008 not applied), fall through safely
-        if (rpcRes.error && !isMissingRpcError(rpcRes.error.message)) {
-          if (!isNetworkLikelyError(rpcRes.error.message)) {
-            return { ok: false, error: rpcRes.error.message };
+
+        if (rpcRes.error) {
+          if (isMissingRpcError(rpcRes.error.message)) {
+            return {
+              ok: false,
+              error:
+                'Payment left pending: apply migration 0009 on Supabase to safely prevent duplicate expenses.',
+            };
           }
+          if (isNetworkLikelyError(rpcRes.error.message)) {
+            return queuePendingAtomicPayment(rpcRes.error.message);
+          }
+          return { ok: false, error: rpcRes.error.message };
         }
+
+        return {
+          ok: false,
+          error: 'Payment could not be confirmed safely. Please refresh and try again.',
+        };
       }
 
-      // 2. Fallback path (Guest Mode, offline, or DB before migration 0008):
-      //    Deterministic clientMutationId + conditional optimistic lock on bill_reminders update.
+      // 2. Guest Mode (single-device local storage):
+      //    If linked expense save fails, leave the bill unpaid and unchanged.
       let expenseId: string | null = target.linkedExpenseId ?? null;
       const existingExpForInstallment = dataRef.current.expenses.find(
         (e) => e.clientMutationId === expenseMutationId,
@@ -2033,7 +2160,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           notes: `Bill paid from reminder #${target.id} [${installmentKey}]`,
           clientMutationId: expenseMutationId,
         });
-        // CRITICAL: If expense save failed, do NOT mark bill paid!
         if (!expRes.ok) {
           return {
             ok: false,
@@ -2047,140 +2173,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         expenseId = existingExpForInstallment.id;
       }
 
-      const paymentRec = {
-        id: paymentRecId,
-        paidDate: today,
-        amount: target.amount,
-        expenseId,
-        installmentKey,
-      };
-      const nextHistory = [paymentRec, ...target.paymentHistory];
-
-      // Safe month advancement (clamps Jan 31 -> Feb 28/29 and remembers anchorDayOfMonth)
-      let nextDueDate = target.dueDate;
-      let nextPaidState = true;
-      if (target.frequency !== 'one-time') {
-        nextDueDate = advanceDueDateSafe(target.dueDate, target.frequency, anchorDay);
-        nextPaidState = false;
-      }
-
-      const prevSnapshot = dataRef.current.billReminders;
       commitState((prev) => ({
         ...prev,
         billReminders: prev.billReminders.map((b) =>
           b.id === id
-            ? {
-                ...b,
-                isPaid: nextPaidState,
-                dueDate: nextDueDate,
-                anchorDayOfMonth: anchorDay,
-                lastPaidDate: today,
-                lastPaidInstallmentKey: installmentKey,
-                linkedExpenseId: expenseId,
-                paymentHistory: nextHistory,
-                syncStatus: user && supabase ? 'pending' : 'saved_device',
-              }
+            ? applyLocalBillPayment(b, {
+                paidDate: today,
+                expenseId,
+                paymentRecId,
+                syncStatus: 'saved_device',
+              })
             : b,
         ),
       }));
 
-      if (!user || !supabase) return { ok: true, savedLocalOnly: true };
-
-      const nowIso = new Date().toISOString();
-      const baseUpdate = {
-        is_paid: nextPaidState,
-        due_date: nextDueDate,
-        last_paid_date: today,
-        linked_expense_id: expenseId,
-        payment_history: nextHistory,
-        updated_at: nowIso,
-      };
-      const fullUpdate = {
-        ...baseUpdate,
-        anchor_day_of_month: anchorDay,
-        last_paid_installment_key: installmentKey,
-      };
-
-      // Conditional UPDATE ensures only the first click/device wins this installment
-      let updRes = await supabase
-        .from('bill_reminders')
-        .update(fullUpdate)
-        .eq('id', id)
-        .eq('user_id', user.id)
-        .eq('due_date', target.dueDate)
-        .eq('is_paid', false)
-        .select('id');
-
-      if (updRes.error && isMissingSchemaColumnError(updRes.error.message)) {
-        updRes = await supabase
-          .from('bill_reminders')
-          .update(baseUpdate)
-          .eq('id', id)
-          .eq('user_id', user.id)
-          .eq('due_date', target.dueDate)
-          .eq('is_paid', false)
-          .select('id');
-      }
-
-      if (updRes.error) {
-        if (isMissingTableError(updRes.error.message)) {
-          commitState((prev) => ({
-            ...prev,
-            billReminders: prev.billReminders.map((b) =>
-              b.id === id ? { ...b, syncStatus: 'saved_device' } : b,
-            ),
-          }));
-          setOfflineSyncState('device_only');
-          return { ok: true, savedLocalOnly: true, error: 'Saved on this device only (migration 0005 missing).' };
-        }
-        if (isNetworkLikelyError(updRes.error.message)) {
-          enqueueV4Outbox(user.id, {
-            id: uid(),
-            table: 'bill_reminders',
-            op: 'upsert',
-            targetId: id,
-            clientMutationId: target.clientMutationId || uid(),
-            payload: {
-              id,
-              title: target.title,
-              category: target.category,
-              amount: target.amount,
-              frequency: target.frequency,
-              reminder_days_before: target.reminderDaysBefore,
-              notes: target.notes ?? null,
-              ...baseUpdate,
-            },
-            createdAt: nowIso,
-            attempts: 1,
-            lastError: updRes.error.message,
-          });
-          setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
-          setOfflineSyncState('waiting_internet');
-          return { ok: true, savedOffline: true };
-        }
-        commitState((prev) => ({ ...prev, billReminders: prevSnapshot }));
-        setOfflineSyncState('sync_failed');
-        return { ok: false, error: updRes.error.message };
-      }
-
-      if (!updRes.data || updRes.data.length === 0) {
-        // Another device or concurrent click already updated this exact installment
-        commitState((prev) => ({ ...prev, billReminders: prevSnapshot }));
-        await refreshCloudData();
-        return {
-          ok: false,
-          conflict: true,
-          error: 'This installment was already paid on another device or click.',
-        };
-      }
-
-      commitState((prev) => ({
-        ...prev,
-        billReminders: prev.billReminders.map((b) =>
-          b.id === id ? { ...b, syncStatus: 'synced', updatedAt: nowIso } : b,
-        ),
-      }));
-      return { ok: true };
+      return { ok: true, savedLocalOnly: true, createdId: expenseId ?? undefined };
     } finally {
       payingBillIdsRef.current.delete(id);
       setPayingBillIds(Array.from(payingBillIdsRef.current));
@@ -4128,6 +4135,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         addBillReminder,
         markBillReminderPaid,
         payingBillIds,
+        pendingPayBillIds,
         deleteBillReminder,
         addBillHistoryRecord,
         findDuplicateBill,

@@ -299,7 +299,7 @@ export function isV4LocalImportKey(userId: string): string {
 export interface GenericSyncOutboxItem {
   id: string;
   table: 'finance_accounts' | 'udhar_entries' | 'recurring_rules' | 'bill_reminders';
-  op: 'upsert' | 'delete';
+  op: 'upsert' | 'delete' | 'pay_bill_atomic';
   targetId: string;
   clientMutationId: string;
   payload?: Record<string, unknown>;
