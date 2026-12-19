@@ -239,7 +239,79 @@ const DICT = {
     en: 'Could not delete from cloud. Expense restored.',
     hi: 'क्लाउड से हटाया नहीं जा सका। खर्च वापस कर दिया गया।',
     hg: 'Cloud delete fail hua. Kharcha wapas restore ho gaya.',
+    gu: 'ક્લાઉડમાંથી કાઢી શકાયું નહીં. ખર્ચ પાછો મૂકી દેવાયો.',
   },
+  noMatchingTitle: {
+    en: 'No matching transactions',
+    hi: 'कोई मिलते-जुलते लेन-देन नहीं मिले',
+    hg: 'Koi matching transactions nahi mile',
+    gu: 'કોઈ મેળ ખાતા વ્યવહારો મળ્યા નથી',
+  },
+  noMatchingDesc: {
+    en: 'Try changing your search or clearing the active filters.',
+    hi: 'अपनी खोज बदलें या फ़िल्टर साफ़ करें।',
+    hg: 'Search badlein ya filters clear karein.',
+    gu: 'તમારી શોધ બદલો અથવા ફિલ્ટર સાફ કરો.',
+  },
+  clearFilters: {
+    en: 'Clear filters',
+    hi: 'फ़िल्टर साफ़ करें',
+    hg: 'Clear filters',
+    gu: 'ફિલ્ટર સાફ કરો',
+  },
+  editBtn: { en: 'Edit', hi: 'बदलें', hg: 'Edit', gu: 'બદલો' },
+  deleteBtn: { en: 'Delete', hi: 'हटाएं', hg: 'Delete', gu: 'કાઢો' },
+  closeBtn: { en: 'Close', hi: 'बंद करें', hg: 'Close', gu: 'બંધ કરો' },
+  moreActions: { en: 'More actions', hi: 'और विकल्प', hg: 'More actions', gu: 'વધુ વિકલ્પો' },
+  detailsTitle: { en: 'Transaction Details', hi: 'लेन-देन विवरण', hg: 'Transaction Details', gu: 'વ્યવહાર વિગતો' },
+  keepEditing: { en: 'Keep editing', hi: 'लिखते रहें', hg: 'Keep editing', gu: 'લખવાનું ચાલુ રાખો' },
+  discardDraft: { en: 'Discard', hi: 'हटा दें', hg: 'Discard', gu: 'કાઢી નાખો' },
+  unsavedDraftTitle: {
+    en: 'Unsaved entry',
+    hi: 'अधूरी एंट्री सेव नहीं हुई',
+    hg: 'Entry abhi save nahi hui hai',
+    gu: 'એન્ટ્રી હજી સેવ થઈ નથી',
+  },
+  unsavedDraftDesc: {
+    en: 'Do you want to keep editing or discard what you entered?',
+    hi: 'क्या आप इसे लिखते रहना चाहते हैं या हटाना चाहते हैं?',
+    hg: 'Kya aap edit karna jaari rakhna chahte hain ya discard karein?',
+    gu: 'શું તમે ફેરફાર ચાલુ રાખવા માંગો છો કે કાઢી નાખવા માંગો છો?',
+  },
+  typeInstead: { en: 'Type instead', hi: 'लिखकर डालें', hg: 'Type karein', gu: 'લખીને ઉમેરો' },
+  startListening: { en: 'Start Listening', hi: 'सुनना शुरू करें', hg: 'Bolna Shuru Karein', gu: 'સાંભળવાનું શરૂ કરો' },
+  signInHeading: { en: 'Sign in', hi: 'साइन इन करें', hg: 'Sign in', gu: 'સાઇન ઇન' },
+  createAccountHeading: { en: 'Create account', hi: 'नया खाता बनाएं', hg: 'Create account', gu: 'નવું ખાતું બનાવો' },
+  showPassword: { en: 'Show password', hi: 'पासवर्ड दिखाएं', hg: 'Show password', gu: 'પાસવર્ડ બતાવો' },
+  hidePassword: { en: 'Hide password', hi: 'पासवर्ड छुपाएं', hg: 'Hide password', gu: 'પાસવર્ડ છુપાવો' },
+  incomeAddedUndo: {
+    en: 'Income recorded.',
+    hi: 'आय सेव हो गई।',
+    hg: 'Income save ho gayi.',
+    gu: 'આવક સેવ થઈ.',
+  },
+  incomeUpdatedConfirm: {
+    en: 'Income updated.',
+    hi: 'आय अपडेट हो गई।',
+    hg: 'Income update ho gayi.',
+    gu: 'આવક અપડેટ થઈ.',
+  },
+  incomeDeletedConfirm: {
+    en: 'Income removed.',
+    hi: 'आय हटा दी गई।',
+    hg: 'Income hata di gayi.',
+    gu: 'આવક દૂર થઈ.',
+  },
+  overBudgetShort: {
+    en: 'Over budget',
+    hi: 'बजट से अधिक',
+    hg: 'Budget se zyada',
+    gu: 'બજેટથી વધુ',
+  },
+  todayLabel: { en: 'Today', hi: 'आज', hg: 'Aaj', gu: 'આજે' },
+  refundBadge: { en: 'Refund', hi: 'रिफ़ंड', hg: 'Refund', gu: 'રિફંડ' },
+  transferBadge: { en: 'Transfer', hi: 'ट्रांसफर', hg: 'Transfer', gu: 'ટ્રાન્સફર' },
+  expenseBadge: { en: 'Expense', hi: 'खर्च', hg: 'Kharcha', gu: 'ખર્ચ' },
 
   // Smart Basket
   step1List: { en: '1. Add Items', hi: '1. आइटम जोड़ें', hg: '1. Items Jodein' },
@@ -616,6 +688,13 @@ export function getPaymentMethodLabel(method: PaymentMethod | undefined, lang: L
   if (!entry) return method;
   if (lang === 'gu') return entry.gu ?? entry.en;
   return entry[lang] ?? method;
+}
+
+export function getHtmlLangTag(lang: LanguageCode): string {
+  if (lang === 'hi') return 'hi';
+  if (lang === 'gu') return 'gu';
+  if (lang === 'hg') return 'hi-Latn';
+  return 'en';
 }
 
 const PASTE_REJECT_MESSAGES: Record<

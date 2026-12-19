@@ -313,37 +313,37 @@ export const AccountsUdharPage: React.FC = () => {
 
   return (
     <AppShell>
-      <div className="space-y-5">
+        <div className="space-y-3 sm:space-y-4">
         <div>
           <h1 className="pb-heading-screen">Accounts, Udhar Khata & Recurring</h1>
-          <p className="text-sm text-[var(--pb-text-secondary)]">
+          <p className="pb-secondary-text">
             Track Cash, Banks, Credit Cards, Wallets, person-wise Udhar loans, and recurring bills without double-counting expenses.
           </p>
         </div>
 
         {/* Net worth summary cards */}
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="pb-card p-4">
-            <div className="text-xs font-bold text-[var(--pb-text-secondary)]">Net Worth</div>
-            <div className="mt-1 text-xl font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+          <div className="pb-card p-3 sm:p-4">
+            <div className="pb-secondary-text font-bold">Net Worth</div>
+            <div className="mt-0.5 text-lg sm:text-xl font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
               {hideAmounts ? masked : formatMoneyClean(netWorth.netWorth, currency)}
             </div>
           </div>
-          <div className="pb-card p-4">
-            <div className="text-xs font-bold text-[var(--pb-text-secondary)]">Total Assets</div>
-            <div className="mt-1 text-xl font-extrabold tabular-nums">
+          <div className="pb-card p-3 sm:p-4">
+            <div className="pb-secondary-text font-bold">Total Assets</div>
+            <div className="mt-0.5 text-lg sm:text-xl font-extrabold tabular-nums">
               {hideAmounts ? masked : formatMoneyClean(netWorth.assetsTotal, currency)}
             </div>
           </div>
-          <div className="pb-card p-4">
-            <div className="text-xs font-bold text-[var(--pb-text-secondary)]">Udhar To Collect</div>
-            <div className="mt-1 text-xl font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
+          <div className="pb-card p-3 sm:p-4">
+            <div className="pb-secondary-text font-bold">Udhar To Collect</div>
+            <div className="mt-0.5 text-lg sm:text-xl font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
               {hideAmounts ? masked : formatMoneyClean(udharSummary.totalReceivable, currency)}
             </div>
           </div>
-          <div className="pb-card p-4">
-            <div className="text-xs font-bold text-[var(--pb-text-secondary)]">Debt / To Pay</div>
-            <div className="mt-1 text-xl font-extrabold tabular-nums text-[#C2413B]">
+          <div className="pb-card p-3 sm:p-4">
+            <div className="pb-secondary-text font-bold">Debt / To Pay</div>
+            <div className="mt-0.5 text-lg sm:text-xl font-extrabold tabular-nums text-[#C2413B]">
               {hideAmounts
                 ? masked
                 : formatMoneyClean(
@@ -696,9 +696,10 @@ export const AccountsUdharPage: React.FC = () => {
                         <div className="flex flex-wrap items-center gap-2">
                           <input
                             type="number"
-                            min="1"
+                            min="0.01"
                             step="0.01"
                             placeholder="Repayment ₹"
+                            aria-label={`Repayment amount for ${u.personName}`}
                             value={repayAmounts[u.id] ?? ''}
                             onChange={(e) =>
                               setRepayAmounts((prev) => ({ ...prev, [u.id]: e.target.value }))

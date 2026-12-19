@@ -54,6 +54,27 @@ export function formatIndianDate(isoDate: string, timeZone = DEFAULT_TIMEZONE): 
   }
 }
 
+export function formatShortIndianDate(isoDate: string, timeZone = DEFAULT_TIMEZONE): string {
+  if (!isoDate) return '';
+  try {
+    const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (match) {
+      const y = Number(match[1]);
+      const m = Number(match[2]) - 1;
+      const d = Number(match[3]);
+      const dt = new Date(Date.UTC(y, m, d, 12, 0, 0));
+      return dt.toLocaleDateString('en-IN', {
+        day: 'numeric',
+        month: 'short',
+        timeZone,
+      });
+    }
+    return formatIndianDate(isoDate, timeZone);
+  } catch {
+    return isoDate;
+  }
+}
+
 export function formatMonthHeading(monthPrefix: string, locale = 'en-IN'): string {
   const [yStr, mStr] = monthPrefix.split('-');
   const y = Number(yStr);

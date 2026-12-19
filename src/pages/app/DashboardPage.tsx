@@ -44,7 +44,6 @@ import {
 } from '@/lib/format';
 import {
   getCategoryLabel,
-  getPaymentMethodLabel,
   getTimeGreeting,
   t,
 } from '@/lib/i18n';
@@ -231,12 +230,12 @@ export const DashboardPage: React.FC = () => {
           <VoiceEntrySheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />
         </>
       ) : (
-        <div className="space-y-4 sm:space-y-5">
+        <div className="space-y-3 sm:space-y-4">
           {/* 1. Greeting and profile + Simple/Advanced toggle */}
-          <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <h1 className="pb-heading-screen truncate">{greeting.title}</h1>
-              <p className="text-sm text-[var(--pb-text-secondary)]">{greeting.subtitle}</p>
+              <p className="pb-secondary-text">{greeting.subtitle}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div
@@ -381,18 +380,18 @@ export const DashboardPage: React.FC = () => {
           {/* 4. Total available balance + 5. Monthly income, expense and savings */}
           <section
             aria-label="Balance and Monthly Summary"
-            className="pb-card overflow-hidden p-5 sm:p-6 space-y-4"
+            className="pb-card overflow-hidden p-3.5 sm:p-5 space-y-3"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <div className="text-xs font-bold uppercase tracking-wider text-[var(--pb-text-secondary)]">
+                <div className="pb-secondary-text font-bold uppercase tracking-wider">
                   {lang === 'hi'
                     ? 'कुल उपलब्ध बैलेंस'
                     : lang === 'gu'
                       ? 'કુલ ઉપલબ્ધ બેલેન્સ'
                       : 'Total Available Balance'}
                 </div>
-                <div className="mt-1 text-3xl sm:text-4xl font-extrabold tabular-nums tracking-tight text-[var(--pb-text-primary)]">
+                <div className="mt-0.5 text-2xl sm:text-3xl font-extrabold tabular-nums tracking-tight text-[var(--pb-text-primary)]">
                   {hideAmounts ? masked : formatMoneyClean(totalAvailableBalance, currency)}
                 </div>
               </div>
@@ -428,29 +427,29 @@ export const DashboardPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
-              <div className="rounded-2xl bg-emerald-50/70 p-3 dark:bg-emerald-950/35">
+            <div className="grid grid-cols-3 gap-2">
+              <div className="rounded-xl bg-emerald-50/70 p-2.5 dark:bg-emerald-950/35 min-w-0">
                 <div className="text-[11px] font-bold text-[#065F46] dark:text-emerald-300">
                   {lang === 'hi' ? 'आय' : lang === 'gu' ? 'આવક' : 'Income'}
                 </div>
-                <div className="mt-0.5 text-sm sm:text-base font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-200 truncate">
+                <div className="mt-0.5 text-xs sm:text-sm font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-200 truncate">
                   {hideAmounts ? '••••' : formatMoneyClean(summary.totalIncome, currency)}
                 </div>
               </div>
-              <div className="rounded-2xl bg-rose-50/70 p-3 dark:bg-rose-950/35">
+              <div className="rounded-xl bg-rose-50/70 p-2.5 dark:bg-rose-950/35 min-w-0">
                 <div className="text-[11px] font-bold text-[#991B1B] dark:text-rose-300">
                   {t(lang, 'totalExpenses')}
                 </div>
-                <div className="mt-0.5 text-sm sm:text-base font-extrabold tabular-nums text-[#C2413B] dark:text-rose-200 truncate">
+                <div className="mt-0.5 text-xs sm:text-sm font-extrabold tabular-nums text-[#C2413B] dark:text-rose-200 truncate">
                   {hideAmounts ? '••••' : formatMoneyClean(summary.netExpenses, currency)}
                 </div>
               </div>
-              <div className="rounded-2xl bg-[var(--pb-surface-muted)] p-3">
+              <div className="rounded-xl bg-[var(--pb-surface-muted)] p-2.5 min-w-0">
                 <div className="text-[11px] font-bold text-[var(--pb-text-secondary)]">
                   {lang === 'hi' ? 'बचत' : lang === 'gu' ? 'બચત' : 'Savings'}
                 </div>
                 <div
-                  className={`mt-0.5 text-sm sm:text-base font-extrabold tabular-nums truncate ${
+                  className={`mt-0.5 text-xs sm:text-sm font-extrabold tabular-nums truncate ${
                     monthSavings < 0 ? 'text-[#C2413B]' : 'text-[var(--pb-text-primary)]'
                   }`}
                 >
@@ -495,13 +494,20 @@ export const DashboardPage: React.FC = () => {
           </section>
 
           {/* 7. Remaining daily spending budget */}
-          <section aria-label="Daily Spending Budget" className="pb-card p-4 sm:p-5 space-y-3">
+          <section
+            aria-label="Daily Spending Budget"
+            className={`pb-card p-3.5 sm:p-4 space-y-2 ${
+              summary.budgetSource !== 'unavailable' && summary.remainingBudget < 0
+                ? 'border-red-300 bg-red-50/60 dark:border-red-800 dark:bg-red-950/30'
+                : ''
+            }`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-xs font-bold uppercase tracking-wider text-[var(--pb-text-secondary)]">
+                <div className="pb-secondary-text font-bold uppercase tracking-wider">
                   {t(lang, 'dailyBudgetLimit')}
                 </div>
-                <div className="mt-0.5 text-2xl font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
+                <div className="mt-0.5 text-xl font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
                   {summary.budgetSource === 'unavailable' || summary.suggestedDailyLimit === null
                     ? '—'
                     : hideAmounts
@@ -510,7 +516,13 @@ export const DashboardPage: React.FC = () => {
                 </div>
               </div>
               <div className="text-right text-xs text-[var(--pb-text-secondary)]">
-                <div className="font-bold text-[var(--pb-text-primary)]">
+                <div
+                  className={`font-bold tabular-nums ${
+                    summary.remainingBudget < 0
+                      ? 'text-[#C2413B] dark:text-red-300'
+                      : 'text-[var(--pb-text-primary)]'
+                  }`}
+                >
                   {hideAmounts
                     ? '••••'
                     : summary.remainingBudget < 0
@@ -621,15 +633,15 @@ export const DashboardPage: React.FC = () => {
 
           {/* 10. Recent five transactions */}
           {sections.showRecentTransactions ? (
-            <section className="pb-card p-5 space-y-3">
+            <section className="pb-card p-3.5 sm:p-4 space-y-2">
               <div className="flex items-center justify-between">
-                <h2 className="pb-heading-section flex items-center gap-2">
-                  <ReceiptIndianRupee className="h-5 w-5 text-[#087F5B]" />
+                <h2 className="pb-heading-section flex items-center gap-1.5">
+                  <ReceiptIndianRupee className="h-4 w-4 text-[#087F5B]" />
                   {t(lang, 'recentExpenses')}
                 </h2>
                 <Link
                   to="/app/expenses"
-                  className="inline-flex min-h-[44px] items-center text-sm font-bold text-[#087F5B] hover:underline dark:text-emerald-300"
+                  className="inline-flex min-h-[40px] items-center text-xs font-bold text-[#087F5B] hover:underline dark:text-emerald-300"
                 >
                   {t(lang, 'viewAll')}
                 </Link>
@@ -671,50 +683,46 @@ export const DashboardPage: React.FC = () => {
               ) : (
                 <ul className="divide-y divide-[var(--pb-border)]">
                   {recentTransactions.map((exp) => {
-                    const Icon = getCategoryIcon(exp.category);
-                    const isRefund = exp.transactionType === 'refund';
-                    const isTransfer = exp.transactionType === 'transfer';
+                    const tx = exp.transactionType ?? 'expense';
+                    const isRefund = tx === 'refund';
+                    const isTransfer =
+                      tx === 'transfer' ||
+                      tx === 'cc_payment' ||
+                      tx === 'goal_contribution' ||
+                      tx === 'loan_given' ||
+                      tx === 'loan_received' ||
+                      tx === 'loan_repayment';
                     return (
-                      <li key={exp.id} className="flex items-center justify-between gap-3 py-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span
-                            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${getCategoryAccentClass(exp.category)}`}
-                          >
-                            <Icon className="h-5 w-5" />
-                          </span>
-                          <div className="min-w-0">
-                            <div className="truncate font-bold text-sm sm:text-base">
-                              {exp.description}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--pb-text-secondary)]">
-                              <span>{isTransfer ? 'Transfer' : getCategoryLabel(exp.category, lang)}</span>
-                              <span>•</span>
-                              <span>{formatIndianDate(exp.date, tz)}</span>
-                              {exp.paymentMethod && exp.paymentMethod !== 'other' ? (
-                                <>
-                                  <span>•</span>
-                                  <span className="rounded bg-[var(--pb-surface-muted)] px-1.5 py-0.5 font-semibold">
-                                    {getPaymentMethodLabel(exp.paymentMethod, lang)}
-                                  </span>
-                                </>
-                              ) : null}
-                            </div>
-                          </div>
-                        </div>
-
-                        <span
-                          className={`shrink-0 text-base font-extrabold tabular-nums ${
-                            isRefund
-                              ? 'text-[#087F5B]'
-                              : isTransfer
-                                ? 'text-[var(--pb-info)]'
-                                : 'text-[var(--pb-text-primary)]'
-                          }`}
+                      <li key={exp.id}>
+                        <Link
+                          to="/app/expenses"
+                          className="pb-khata-row flex min-w-0 items-center justify-between gap-2 hover:bg-[var(--pb-surface-muted)]/60 rounded-lg px-1 -mx-1"
                         >
-                          {hideAmounts
-                            ? masked
-                            : `${isRefund ? '+' : ''}${formatMoneyClean(exp.amount, currency)}`}
-                        </span>
+                          <span className="pb-list-text min-w-0 flex-1 truncate">
+                            <span className="pb-secondary-text tabular-nums">
+                              {formatIndianDate(exp.date, tz).replace(/\s+\d{4}$/, '')}
+                            </span>
+                            <span className="mx-1 pb-secondary-text">·</span>
+                            <span className="font-semibold">{exp.description}</span>
+                            <span className="mx-1 pb-secondary-text">·</span>
+                            <span className="pb-secondary-text">
+                              {isTransfer ? 'Transfer' : isRefund ? 'Refund' : getCategoryLabel(exp.category, lang)}
+                            </span>
+                          </span>
+                          <span
+                            className={`pb-list-text shrink-0 whitespace-nowrap font-bold tabular-nums ${
+                              isRefund
+                                ? 'text-[#087F5B] dark:text-emerald-300'
+                                : isTransfer
+                                  ? 'text-[var(--pb-info)]'
+                                  : 'text-[var(--pb-text-primary)]'
+                            }`}
+                          >
+                            {hideAmounts
+                              ? masked
+                              : `${isRefund ? '+' : isTransfer ? '⇄ ' : ''}${formatMoneyClean(exp.amount, currency)}`}
+                          </span>
+                        </Link>
                       </li>
                     );
                   })}
