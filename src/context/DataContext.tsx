@@ -12,7 +12,6 @@ import {
 import {
   createDefaultAppState,
   detectPendingV1Data,
-  migrateV1ObjectToV2,
   runSafeBrowserV1Migration,
   V1_BACKUP_KEY,
   V1_MIGRATED_FLAG,
@@ -29,20 +28,36 @@ import {
   flushExpenseOutbox,
   isNetworkLikelyError,
   loadScopedUiPrefs,
+  mergePendingExpensesIntoCloud,
   readOutbox,
   saveScopedUiPrefs,
   saveUserScopedCache,
 } from '@/lib/offlineSync';
 import {
-  advanceDueDateSafe,
+  applyLocalBillPayment,
+  canMarkBillPaid,
+  getPendingPayBillIds,
+} from '@/lib/billPaymentGuard';
+import {
+  buildPartialProfilePayload,
   buildV4LocalImportPreview,
   enqueueV4Outbox,
+  isMissingRpcError,
   isValidUuid,
   isV4LocalImportKey,
+  mergePendingV4RecordsIntoCloud,
   readV4Outbox,
   writeV4Outbox,
   type V4LocalImportPreview,
 } from '@/lib/cloudSyncHelpers';
+import {
+  executeCloudMergeRestore,
+  parseBackupJsonToState,
+  type CloudRestoreDbAdapter,
+  type CloudRestoreResult,
+  type CloudRestoreTable,
+} from '@/lib/backupRestore';
+import { buildSanitizedBackupPayload, mergeBackupIntoState } from '@/lib/backupService';
 import { executeV4LocalImport } from '@/lib/v4LocalImport';
 import {
   buildCloudLoadFallbackState,
@@ -134,10 +149,13 @@ interface DataContextValue {
   updateCategoryLimit: (id: string, monthlyLimit: number | null) => Promise<MutationResult>;
   deleteCategory: (id: string) => Promise<MutationResult>;
   addIncome: (income: Omit<IncomeEntry, 'id'>) => Promise<MutationResult>;
+  updateIncome: (id: string, patch: Partial<Omit<IncomeEntry, 'id'>>) => Promise<MutationResult>;
   deleteIncome: (id: string) => Promise<MutationResult>;
+  restoreIncome: (entry: IncomeEntry) => Promise<MutationResult>;
   addExpense: (expense: Omit<ExpenseEntry, 'id'>) => Promise<MutationResult>;
   updateExpense: (id: string, patch: Partial<ExpenseEntry>) => Promise<MutationResult>;
   deleteExpense: (id: string) => Promise<MutationResult>;
+  restoreExpense: (entry: ExpenseEntry) => Promise<MutationResult>;
   addGoal: (goal: Omit<SavingsGoal, 'id'>) => Promise<MutationResult>;
   updateGoalSaved: (id: string, savedAmount: number) => Promise<MutationResult>;
   contributeToGoal: (id: string, amount: number, note?: string) => Promise<MutationResult>;
@@ -145,6 +163,8 @@ interface DataContextValue {
   deleteGoal: (id: string) => Promise<MutationResult>;
   addBillReminder: (reminder: Omit<BillReminder, 'id' | 'paymentHistory'>) => Promise<MutationResult>;
   markBillReminderPaid: (id: string, createExpense: boolean) => Promise<MutationResult>;
+  payingBillIds: string[];
+  pendingPayBillIds: string[];
   deleteBillReminder: (id: string) => Promise<MutationResult>;
   addBillHistoryRecord: (record: Omit<BillHistoryEntry, 'id' | 'createdAt'>) => Promise<MutationResult>;
   findDuplicateBill: (storeName: string, billDate: string, totalAmount: number) => BillHistoryEntry | null;
@@ -183,7 +203,8 @@ interface DataContextValue {
   removeFamilyMember: (memberId: string) => Promise<void>;
   uploadBillImagePrivately: (file: File) => Promise<string | null>;
   exportAllPersonalData: () => Promise<void>;
-  restoreFromBackupJson: (jsonText: string) => Promise<void>;
+  restoreFromBackupJson: (jsonText: string) => Promise<CloudRestoreResult>;
+  restoreCloudMerge: (incoming: AppDataState) => Promise<CloudRestoreResult>;
   upsertAccount: (account: Omit<FinanceAccount, 'id'> & { id?: string }) => Promise<MutationResult>;
   deleteAccount: (id: string) => Promise<MutationResult>;
   addUdharEntry: (entry: Omit<UdharEntry, 'id' | 'repaidAmount' | 'status' | 'repayments'>) => Promise<MutationResult>;
@@ -230,6 +251,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const [offlineSyncState, setOfflineSyncState] = useState<OfflineSyncState>('synced');
+  const [payingBillIds, setPayingBillIds] = useState<string[]>([]);
+  const payingBillIdsRef = useRef<Set<string>>(new Set());
+  const [pendingPayBillIds, setPendingPayBillIds] = useState<string[]>([]);
   const refreshingRef = useRef<boolean>(false);
 
   const scopeId = user?.id ?? 'guest';
@@ -438,6 +462,30 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           } else {
             synced += 1;
           }
+        } else if (item.op === 'pay_bill_atomic' && item.table === 'bill_reminders' && item.payload) {
+          const rpcRes = await supabase.rpc('mark_bill_reminder_paid_atomic', item.payload);
+          if (rpcRes.error) {
+            if (isMissingRpcError(rpcRes.error.message)) {
+              missingTable = true;
+              failed += 1;
+              remaining.push({
+                ...item,
+                attempts: item.attempts + 1,
+                lastError: 'Migration 0009 required for safe atomic bill payment.',
+              });
+            } else {
+              failed += 1;
+              remaining.push({ ...item, attempts: item.attempts + 1, lastError: rpcRes.error.message });
+            }
+          } else {
+            const payload =
+              rpcRes.data && typeof rpcRes.data === 'object'
+                ? (rpcRes.data as Record<string, unknown>)
+                : {};
+            if (payload.status === 'paid') {
+              synced += 1;
+            }
+          }
         } else if (item.payload) {
           const payload = { ...item.payload, user_id: userId };
           const { error } = await supabase
@@ -465,6 +513,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
     writeV4Outbox(userId, remaining);
+    setPendingPayBillIds(getPendingPayBillIds(remaining));
     return { synced, failed, remaining: remaining.length, missingTable };
   }, []);
 
@@ -552,23 +601,45 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       if (!scopeGuardRef.current.isCurrent(token)) return;
 
-      // Preserve any still-pending offline expense additions without overwriting them
+      // Preserve ALL pending offline mutations (adds, updates, deletes) across expenses & V4 tables
       const pendingExp = readOutbox(user.id);
-      const existingIds = new Set(cloudState.expenses.map((e) => e.id));
-      const pendingAdds = pendingExp
-        .filter((m) => m.kind === 'add_expense' && m.expense && !existingIds.has(m.expense.id))
-        .map((m) => m.expense!);
-      const merged: AppDataState =
-        pendingAdds.length > 0
-          ? { ...cloudState, expenses: [...pendingAdds, ...cloudState.expenses] }
-          : cloudState;
+      const pendingV4 = readV4Outbox(user.id);
+      setPendingPayBillIds(getPendingPayBillIds(pendingV4));
+      const merged: AppDataState = {
+        ...cloudState,
+        expenses: mergePendingExpensesIntoCloud(cloudState.expenses, pendingExp),
+        accounts: mergePendingV4RecordsIntoCloud(
+          'finance_accounts',
+          cloudState.accounts ?? [],
+          pendingV4,
+          dataRef.current.accounts ?? [],
+        ),
+        udharEntries: mergePendingV4RecordsIntoCloud(
+          'udhar_entries',
+          cloudState.udharEntries ?? [],
+          pendingV4,
+          dataRef.current.udharEntries ?? [],
+        ),
+        recurringRules: mergePendingV4RecordsIntoCloud(
+          'recurring_rules',
+          cloudState.recurringRules ?? [],
+          pendingV4,
+          dataRef.current.recurringRules ?? [],
+        ),
+        billReminders: mergePendingV4RecordsIntoCloud(
+          'bill_reminders',
+          cloudState.billReminders,
+          pendingV4,
+          dataRef.current.billReminders,
+        ),
+      };
 
       dataRef.current = merged;
       setData(merged);
       if (merged.profile.themeMode) {
         applyRemoteTheme(merged.profile.themeMode);
       }
-      const pendingTotal = pendingExp.length + readV4Outbox(user.id).length;
+      const pendingTotal = pendingExp.length + pendingV4.length;
       setPendingSyncCount(pendingTotal);
       if (pendingTotal === 0) setOfflineSyncState('synced');
     } catch {
@@ -633,6 +704,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       'udhar_entries',
       'recurring_rules',
       'bill_reminders',
+      'shopping_lists',
+      'shopping_items',
+      'store_configs',
+      'price_quotes',
+      'wishlist_items',
+      'offers',
+      'recharge_plans',
+      'saved_basket_comparisons',
+      'bill_records',
+      'product_price_history',
+      'family_groups',
+      'family_members',
+      'family_invites',
+      'backup_connections',
+      'backup_logs',
     ];
     for (const tbl of tables) {
       channel.on(
@@ -748,16 +834,35 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setV4LocalImportPreview(null);
         }
 
-        // Merge any unsynced offline items into visible state without duplicating
-        const existingIds = new Set(cloudState.expenses.map((e) => e.id));
-        const pendingAdds = pendingQ
-          .filter((m) => m.kind === 'add_expense' && m.expense && !existingIds.has(m.expense.id))
-          .map((m) => m.expense!);
-
-        const mergedState: AppDataState =
-          pendingAdds.length > 0
-            ? { ...cloudState, expenses: [...pendingAdds, ...cloudState.expenses] }
-            : cloudState;
+        // Merge any unsynced offline items into visible state without duplicating or resurrecting deletes
+        const mergedState: AppDataState = {
+          ...cloudState,
+          expenses: mergePendingExpensesIntoCloud(cloudState.expenses, pendingQ),
+          accounts: mergePendingV4RecordsIntoCloud(
+            'finance_accounts',
+            cloudState.accounts ?? [],
+            pendingV4,
+            dataRef.current.accounts ?? [],
+          ),
+          udharEntries: mergePendingV4RecordsIntoCloud(
+            'udhar_entries',
+            cloudState.udharEntries ?? [],
+            pendingV4,
+            dataRef.current.udharEntries ?? [],
+          ),
+          recurringRules: mergePendingV4RecordsIntoCloud(
+            'recurring_rules',
+            cloudState.recurringRules ?? [],
+            pendingV4,
+            dataRef.current.recurringRules ?? [],
+          ),
+          billReminders: mergePendingV4RecordsIntoCloud(
+            'bill_reminders',
+            cloudState.billReminders,
+            pendingV4,
+            dataRef.current.billReminders,
+          ),
+        };
 
         verifiedAccountIdRef.current = user.id;
         cloudLoadErrorRef.current = null;
@@ -766,6 +871,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (mergedState.profile.themeMode) {
           applyRemoteTheme(mergedState.profile.themeMode);
         }
+        setPendingPayBillIds(getPendingPayBillIds(pendingV4));
         setOfflineSyncState(
           pendingQ.length + pendingV4.length > 0
             ? navigator.onLine
@@ -951,7 +1057,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (params: {
       optimistic: (prev: AppDataState) => AppDataState;
       rollback: (prev: AppDataState, snapshot: AppDataState) => AppDataState;
-      cloudWork: (nextState: AppDataState) => Promise<void>;
+      cloudWork: (nextState: AppDataState) => Promise<string | void>;
+      localCreatedId?: string;
       retryFn?: () => Promise<MutationResult>;
       failMessage?: string;
     }): Promise<MutationResult> => {
@@ -960,15 +1067,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const next = commitState(params.optimistic);
 
       if (!user || !supabase) {
-        return { ok: true };
+        return { ok: true, createdId: params.localCreatedId };
       }
 
       try {
-        await params.cloudWork(next);
+        const cloudCreatedId = await params.cloudWork(next);
         if (!scopeGuardRef.current.isCurrent(token)) {
           return { ok: false, error: 'Account changed' };
         }
-        return { ok: true };
+        return { ok: true, createdId: cloudCreatedId ?? params.localCreatedId };
       } catch (err) {
         if (!scopeGuardRef.current.isCurrent(token)) {
           return { ok: false, error: 'Account changed' };
@@ -1127,6 +1234,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const updateProfile = async (patch: Partial<UserProfile>): Promise<MutationResult> => {
     const curMonth = currentMonthPrefix(patch.timezone || dataRef.current.profile.timezone || DEFAULT_TIMEZONE);
+    const shouldUpdateBudgets = patch.monthlyBudget !== undefined || patch.monthlyBudgets !== undefined;
     const mergedBudgets =
       patch.monthlyBudget !== undefined
         ? {
@@ -1138,75 +1246,42 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const enrichedPatch: Partial<UserProfile> = {
       ...patch,
-      monthlyBudgets: mergedBudgets,
+      ...(shouldUpdateBudgets ? { monthlyBudgets: mergedBudgets } : {}),
     };
 
+    const nowIso = new Date().toISOString();
     return runCloudOp({
-      optimistic: (prev) => ({ ...prev, profile: { ...prev.profile, ...enrichedPatch } }),
+      optimistic: (prev) => ({
+        ...prev,
+        profile: { ...prev.profile, ...enrichedPatch, updatedAt: nowIso },
+      }),
       rollback: (prev, snap) => ({ ...prev, profile: snap.profile }),
-      cloudWork: async (next) => {
-        const np = next.profile;
-        const basePayload = {
-          name: np.name,
-          avatar_url: np.avatarUrl,
-          preferred_language: np.preferredLanguage,
-          city: np.city || null,
-          pin_code: np.pinCode || null,
-          monthly_budget: np.monthlyBudget,
-          monthly_income: np.monthlyIncome,
-          approx_grocery_expense: np.approxGroceryExpense,
-          family_size: np.familySize,
-          preferred_platforms: np.preferredPlatforms,
-          currency: np.currency,
-          notifications: np.notifications,
-          onboarding_completed: np.onboardingCompleted,
-          onboarding_skipped: np.onboardingSkipped,
-          updated_at: new Date().toISOString(),
-        };
+      cloudWork: async () => {
+        const payloads = buildPartialProfilePayload(enrichedPatch, nowIso);
+        if (Object.keys(payloads.all).length <= 1) return;
 
-        const fullPayload = {
-          ...basePayload,
-          timezone: np.timezone,
-          large_text_mode: np.largeTextMode,
-          easy_mode: np.easyMode,
-          high_contrast_mode: np.highContrastMode,
-          hide_amounts: np.hideAmounts,
-          last_payment_method: np.lastPaymentMethod,
-          monthly_budgets: np.monthlyBudgets,
-          primary_goals: np.primaryGoals,
-          dismissed_insights: np.dismissedInsights,
-          simple_mode: np.simpleMode ?? true,
-          quick_voice_save: np.quickVoiceSave ?? false,
-          favorite_categories: np.favoriteCategories ?? [],
-          dashboard_prefs: np.dashboardSections ?? {},
-          theme_mode: np.themeMode ?? 'light',
-        };
-
-        const { error } = await supabase!.from('profiles').update(fullPayload).eq('id', user!.id);
+        const { error } = await supabase!.from('profiles').update(payloads.all).eq('id', user!.id);
         if (error) {
           if (isMissingSchemaColumnError(error.message)) {
-            const v3Payload = {
-              ...basePayload,
-              timezone: np.timezone,
-              large_text_mode: np.largeTextMode,
-              easy_mode: np.easyMode,
-              high_contrast_mode: np.highContrastMode,
-              hide_amounts: np.hideAmounts,
-              last_payment_method: np.lastPaymentMethod,
-              monthly_budgets: np.monthlyBudgets,
-              primary_goals: np.primaryGoals,
-              dismissed_insights: np.dismissedInsights,
-            };
-            const { error: v3Err } = await supabase!.from('profiles').update(v3Payload).eq('id', user!.id);
+            const v4Only = { ...payloads.base, ...payloads.v3, ...payloads.v4 };
+            const { error: v4Err } = await supabase!.from('profiles').update(v4Only).eq('id', user!.id);
+            if (!v4Err) {
+              if (Object.keys(payloads.v42).length > 0) setOfflineSyncState('device_only');
+              return;
+            }
+            const v3Only = { ...payloads.base, ...payloads.v3 };
+            const { error: v3Err } = await supabase!.from('profiles').update(v3Only).eq('id', user!.id);
             if (!v3Err) {
               setOfflineSyncState('device_only');
               return;
             }
-            const { error: fallbackErr } = await supabase!
-              .from('profiles')
-              .update(basePayload)
-              .eq('id', user!.id);
-            if (fallbackErr) throw new Error(fallbackErr.message);
+            if (Object.keys(payloads.base).length > 1) {
+              const { error: fallbackErr } = await supabase!
+                .from('profiles')
+                .update(payloads.base)
+                .eq('id', user!.id);
+              if (fallbackErr) throw new Error(fallbackErr.message);
+            }
             setOfflineSyncState('device_only');
             return;
           }
@@ -1295,30 +1370,102 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
   const addIncome = async (income: Omit<IncomeEntry, 'id'>): Promise<MutationResult> => {
-    const entry: IncomeEntry = { ...income, id: uid() };
+    const cleanAmount = fromPaise(Math.max(0, toPaise(income.amount)));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      return { ok: false, error: 'Income amount must be greater than zero.' };
+    }
+    const mutId = income.clientMutationId || `inc-${uid()}`;
+    const entry: IncomeEntry = { ...income, amount: cleanAmount, id: uid(), clientMutationId: mutId };
     return runCloudOp({
+      localCreatedId: entry.id,
       optimistic: (prev) => ({ ...prev, incomes: [entry, ...prev.incomes] }),
       rollback: (prev) => ({ ...prev, incomes: prev.incomes.filter((i) => i.id !== entry.id) }),
       cloudWork: async () => {
-        const { data: row, error } = await supabase!
+        const base = {
+          user_id: user!.id,
+          source: entry.source,
+          amount: entry.amount,
+          frequency: entry.frequency,
+          received_date: entry.receivedDate,
+          notes: entry.notes ?? null,
+        };
+        let res = await supabase!
           .from('incomes')
           .insert({
-            user_id: user!.id,
-            source: entry.source,
-            amount: entry.amount,
-            frequency: entry.frequency,
-            received_date: entry.receivedDate,
-            notes: entry.notes ?? null,
+            ...base,
+            payment_method: entry.paymentMethod ?? 'other',
+            client_mutation_id: mutId,
           })
           .select()
           .single();
-        if (error || !row) throw new Error(error?.message || 'Failed to save income');
+        if (res.error && isMissingSchemaColumnError(res.error.message)) {
+          res = await supabase!.from('incomes').insert(base).select().single();
+        }
+        if (res.error || !res.data) throw new Error(res.error?.message || 'Failed to save income');
         commitState((prev) => ({
           ...prev,
-          incomes: prev.incomes.map((i) => (i.id === entry.id ? { ...i, id: row.id } : i)),
+          incomes: prev.incomes.map((i) =>
+            i.id === entry.id
+              ? { ...i, id: res.data.id, updatedAt: res.data.updated_at ?? undefined }
+              : i,
+          ),
         }));
+        return res.data.id as string;
       },
       retryFn: () => addIncome(income),
+    });
+  };
+
+  const updateIncome = async (
+    id: string,
+    patch: Partial<Omit<IncomeEntry, 'id'>>,
+  ): Promise<MutationResult> => {
+    const existing = dataRef.current.incomes.find((i) => i.id === id);
+    if (!existing) return { ok: false, error: 'Income entry not found.' };
+    if (patch.amount !== undefined && (!Number.isFinite(patch.amount) || patch.amount <= 0)) {
+      return { ok: false, error: 'Income amount must be greater than zero.' };
+    }
+    const nowIso = new Date().toISOString();
+    const cleanPatch = {
+      ...patch,
+      ...(patch.amount !== undefined ? { amount: fromPaise(toPaise(patch.amount)) } : {}),
+      updatedAt: nowIso,
+    };
+    return runCloudOp({
+      optimistic: (prev) => ({
+        ...prev,
+        incomes: prev.incomes.map((i) => (i.id === id ? { ...i, ...cleanPatch } : i)),
+      }),
+      rollback: (prev, snap) => ({ ...prev, incomes: snap.incomes }),
+      cloudWork: async () => {
+        const base: Record<string, unknown> = {};
+        if (cleanPatch.source !== undefined) base.source = cleanPatch.source;
+        if (cleanPatch.amount !== undefined) base.amount = cleanPatch.amount;
+        if (cleanPatch.frequency !== undefined) base.frequency = cleanPatch.frequency;
+        if (cleanPatch.receivedDate !== undefined) base.received_date = cleanPatch.receivedDate;
+        if (cleanPatch.notes !== undefined) base.notes = cleanPatch.notes ?? null;
+        const full: Record<string, unknown> = {
+          ...base,
+          ...(cleanPatch.paymentMethod !== undefined ? { payment_method: cleanPatch.paymentMethod } : {}),
+          updated_at: nowIso,
+        };
+        let res = await supabase!
+          .from('incomes')
+          .update(full)
+          .eq('id', id)
+          .eq('user_id', user!.id)
+          .select('id');
+        if (res.error && isMissingSchemaColumnError(res.error.message)) {
+          res = await supabase!
+            .from('incomes')
+            .update(base)
+            .eq('id', id)
+            .eq('user_id', user!.id)
+            .select('id');
+        }
+        if (res.error || !res.data?.length) throw new Error(res.error?.message || 'Failed to update income');
+      },
+      retryFn: () => updateIncome(id, patch),
     });
   };
 
@@ -1336,6 +1483,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
       retryFn: () => deleteIncome(id),
     });
+
+  const restoreIncome = async (entry: IncomeEntry): Promise<MutationResult> => {
+    const { id: _oldId, ...rest } = entry;
+    void _oldId;
+    return addIncome({ ...rest, clientMutationId: `undo-inc-${uid()}` });
+  };
 
   const applyExpensesState = useCallback(
     (updater: (prev: ExpenseEntry[]) => ExpenseEntry[]) => {
@@ -1375,10 +1528,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     if (entry.paymentMethod && entry.paymentMethod !== dataRef.current.profile.lastPaymentMethod) {
-      commitState((prev) => ({
-        ...prev,
-        profile: { ...prev.profile, lastPaymentMethod: entry.paymentMethod! },
-      }));
+      if (user && supabase && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        void updateProfile({ lastPaymentMethod: entry.paymentMethod! });
+      } else {
+        commitState((prev) => ({
+          ...prev,
+          profile: { ...prev.profile, lastPaymentMethod: entry.paymentMethod! },
+        }));
+      }
     }
 
     const result = await syncAddExpense({
@@ -1493,6 +1650,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     }
     return result;
+  };
+
+  const restoreExpense = async (entry: ExpenseEntry): Promise<MutationResult> => {
+    const { id: _oldId, syncStatus: _syncStatus, ...rest } = entry;
+    void _oldId;
+    void _syncStatus;
+    return addExpense({
+      ...rest,
+      clientMutationId: `undo-exp-${uid()}`,
+    });
   };
 
   const addGoal = async (goal: Omit<SavingsGoal, 'id'>): Promise<MutationResult> => {
@@ -1793,14 +1960,32 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!target) return { ok: false, error: 'Reminder not found' };
 
     const today = todayIso(dataRef.current.profile.timezone);
-    let expenseId: string | null = target.linkedExpenseId ?? null;
+    const queuedPendingIds =
+      user && supabase ? getPendingPayBillIds(readV4Outbox(user.id)) : [];
+    const eligibility = canMarkBillPaid(
+      target,
+      today,
+      payingBillIdsRef.current,
+      queuedPendingIds,
+    );
+    if (!eligibility.allowed) {
+      const error =
+        eligibility.reason === 'in_progress'
+          ? 'Payment is already being saved for this installment.'
+          : eligibility.reason === 'payment_pending'
+            ? 'Payment is pending sync — waiting for internet to verify safely without duplicates.'
+            : eligibility.reason === 'already_paid_today'
+              ? 'Already paid today. Next installment can be marked paid on a later day.'
+              : 'This installment is already marked as paid.';
+      return { ok: false, conflict: true, error };
+    }
 
-    const alreadyCreatedToday =
-      Boolean(target.linkedExpenseId) &&
-      target.lastPaidDate === today &&
-      dataRef.current.expenses.some((e) => e.id === target.linkedExpenseId);
+    payingBillIdsRef.current.add(id);
+    setPayingBillIds(Array.from(payingBillIdsRef.current));
 
-    if (createExpense && !alreadyCreatedToday) {
+    try {
+      const installmentKey = eligibility.installmentKey;
+      const expenseMutationId = `bill-pay-${target.id}-${target.dueDate}`;
       const mappedCat =
         target.category === 'Electricity' || target.category === 'Rent'
           ? target.category
@@ -1808,123 +1993,205 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ? 'Mobile'
             : target.category === 'School Fees'
               ? 'Education'
-              : 'Other';
-      const expRes = await addExpense({
-        description: `${target.title} (${target.category})`,
-        amount: target.amount,
-        category: mappedCat,
-        memberLabel: dataRef.current.localFamilyLabels[0] || 'Me',
-        date: today,
-        visibility: 'private',
-        isRecurring: false,
-        paymentMethod: dataRef.current.profile.lastPaymentMethod ?? 'upi',
-        transactionType: 'expense',
-        notes: `Bill paid from reminder #${target.id}`,
-      });
-      // CRITICAL: If expense save failed, do NOT mark bill paid!
-      if (!expRes.ok) {
+              : target.category === 'Loan EMI'
+                ? 'EMI'
+                : 'Other';
+      const memberLabel = dataRef.current.localFamilyLabels[0] || 'Me';
+      const pm = dataRef.current.profile.lastPaymentMethod ?? 'upi';
+      const paymentRecId = `bp-${installmentKey}`;
+
+      // 1. Signed-in accounts: require atomic PostgreSQL RPC (migration 0009) so expense creation,
+      //    history append, due-date advance, and account-timezone same-day lock succeed or roll back
+      //    together. Never fall back to a non-atomic two-step write that could duplicate expenses.
+      if (user && supabase) {
+        const rpcParams = {
+          p_bill_id: id,
+          p_expected_due_date: target.dueDate,
+          p_paid_date: today,
+          p_create_expense: createExpense,
+          p_expense_category: mappedCat,
+          p_payment_method: pm,
+          p_member_label: memberLabel,
+          p_payment_record_id: paymentRecId,
+        };
+
+        const queuePendingAtomicPayment = (reason: string): MutationResult => {
+          enqueueV4Outbox(user.id, {
+            id: uid(),
+            table: 'bill_reminders',
+            op: 'pay_bill_atomic',
+            targetId: id,
+            clientMutationId: expenseMutationId,
+            payload: rpcParams,
+            createdAt: new Date().toISOString(),
+            attempts: 1,
+            lastError: reason,
+          });
+          const nextV4 = readV4Outbox(user.id);
+          setPendingPayBillIds(getPendingPayBillIds(nextV4));
+          setPendingSyncCount(readOutbox(user.id).length + nextV4.length);
+          setOfflineSyncState('waiting_internet');
+          return {
+            ok: false,
+            savedOffline: true,
+            error:
+              'Payment pending — waiting for internet to verify safely and prevent duplicate expenses.',
+          };
+        };
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          return queuePendingAtomicPayment('Offline — queued atomic bill payment RPC');
+        }
+
+        const rpcRes = await supabase.rpc('mark_bill_reminder_paid_atomic', rpcParams);
+
+        if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+          const payload = rpcRes.data as Record<string, unknown>;
+          const applyAuthoritativeBill = () => {
+            if (typeof payload.due_date !== 'string') return;
+            commitState((prev) => ({
+              ...prev,
+              billReminders: prev.billReminders.map((b) =>
+                b.id === id
+                  ? {
+                      ...b,
+                      dueDate: payload.due_date as string,
+                      isPaid: Boolean(payload.is_paid),
+                      lastPaidDate:
+                        typeof payload.last_paid_date === 'string'
+                          ? payload.last_paid_date
+                          : b.lastPaidDate,
+                      lastPaidInstallmentKey:
+                        typeof payload.last_paid_installment_key === 'string'
+                          ? payload.last_paid_installment_key
+                          : b.lastPaidInstallmentKey,
+                      anchorDayOfMonth:
+                        typeof payload.anchor_day_of_month === 'number'
+                          ? payload.anchor_day_of_month
+                          : b.anchorDayOfMonth,
+                      linkedExpenseId:
+                        typeof payload.linked_expense_id === 'string'
+                          ? payload.linked_expense_id
+                          : b.linkedExpenseId,
+                      paymentHistory: Array.isArray(payload.payment_history)
+                        ? (payload.payment_history as BillReminder['paymentHistory'])
+                        : b.paymentHistory,
+                      updatedAt:
+                        typeof payload.updated_at === 'string' ? payload.updated_at : b.updatedAt,
+                      syncStatus: 'synced',
+                    }
+                  : b,
+              ),
+            }));
+          };
+
+          if (payload.status === 'already_paid_today') {
+            applyAuthoritativeBill();
+            await refreshCloudData();
+            return {
+              ok: false,
+              conflict: true,
+              error: 'Already paid today. Next installment was not charged again.',
+            };
+          }
+          if (payload.status === 'already_paid') {
+            applyAuthoritativeBill();
+            await refreshCloudData();
+            return {
+              ok: false,
+              conflict: true,
+              error: 'This installment was already paid (duplicate prevented).',
+            };
+          }
+          if (payload.status === 'not_found') {
+            await refreshCloudData();
+            return { ok: false, error: 'Bill reminder no longer exists.' };
+          }
+          if (payload.status === 'paid') {
+            applyAuthoritativeBill();
+            await refreshCloudData();
+            return {
+              ok: true,
+              createdId:
+                typeof payload.expense_id === 'string' ? payload.expense_id : undefined,
+            };
+          }
+        }
+
+        if (rpcRes.error) {
+          if (isMissingRpcError(rpcRes.error.message)) {
+            return {
+              ok: false,
+              error:
+                'Payment left pending: apply migration 0009 on Supabase to safely prevent duplicate expenses.',
+            };
+          }
+          if (isNetworkLikelyError(rpcRes.error.message)) {
+            return queuePendingAtomicPayment(rpcRes.error.message);
+          }
+          return { ok: false, error: rpcRes.error.message };
+        }
+
         return {
           ok: false,
-          error: expRes.error || 'Could not record bill expense, so reminder remains unpaid.',
+          error: 'Payment could not be confirmed safely. Please refresh and try again.',
         };
       }
-      if (expRes.createdId) {
-        expenseId = expRes.createdId;
-      }
-    }
 
-    const paymentRec = { id: uid(), paidDate: today, amount: target.amount, expenseId };
-    const nextHistory = [paymentRec, ...target.paymentHistory];
+      // 2. Guest Mode (single-device local storage):
+      //    If linked expense save fails, leave the bill unpaid and unchanged.
+      let expenseId: string | null = target.linkedExpenseId ?? null;
+      const existingExpForInstallment = dataRef.current.expenses.find(
+        (e) => e.clientMutationId === expenseMutationId,
+      );
 
-    // Safe month advancement (clamps Jan 31 -> Feb 28/29 instead of skipping February!)
-    let nextDueDate = target.dueDate;
-    let nextPaidState = true;
-    if (target.frequency !== 'one-time') {
-      nextDueDate = advanceDueDateSafe(target.dueDate, target.frequency);
-      nextPaidState = false;
-    }
-
-    const prevSnapshot = dataRef.current.billReminders;
-    commitState((prev) => ({
-      ...prev,
-      billReminders: prev.billReminders.map((b) =>
-        b.id === id
-          ? {
-              ...b,
-              isPaid: nextPaidState,
-              dueDate: nextDueDate,
-              lastPaidDate: today,
-              linkedExpenseId: expenseId,
-              paymentHistory: nextHistory,
-              syncStatus: user && supabase ? 'pending' : 'saved_device',
-            }
-          : b,
-      ),
-    }));
-
-    if (!user || !supabase) return { ok: true, savedLocalOnly: true };
-
-    const updatePayload = {
-      is_paid: nextPaidState,
-      due_date: nextDueDate,
-      last_paid_date: today,
-      linked_expense_id: expenseId,
-      payment_history: nextHistory,
-      updated_at: new Date().toISOString(),
-    };
-    const { error } = await supabase
-      .from('bill_reminders')
-      .update(updatePayload)
-      .eq('id', id)
-      .eq('user_id', user.id);
-
-    if (error) {
-      if (isMissingTableError(error.message)) {
-        commitState((prev) => ({
-          ...prev,
-          billReminders: prev.billReminders.map((b) =>
-            b.id === id ? { ...b, syncStatus: 'saved_device' } : b,
-          ),
-        }));
-        setOfflineSyncState('device_only');
-        return { ok: true, savedLocalOnly: true, error: 'Saved on this device only (migration 0005 missing).' };
-      }
-      if (isNetworkLikelyError(error.message)) {
-        enqueueV4Outbox(user.id, {
-          id: uid(),
-          table: 'bill_reminders',
-          op: 'upsert',
-          targetId: id,
-          clientMutationId: target.clientMutationId || uid(),
-          payload: {
-            id,
-            title: target.title,
-            category: target.category,
-            amount: target.amount,
-            frequency: target.frequency,
-            reminder_days_before: target.reminderDaysBefore,
-            notes: target.notes ?? null,
-            ...updatePayload,
-          },
-          createdAt: new Date().toISOString(),
-          attempts: 1,
-          lastError: error.message,
+      if (createExpense && !existingExpForInstallment) {
+        const expRes = await addExpense({
+          description: `${target.title} (${target.category})`,
+          amount: target.amount,
+          category: mappedCat,
+          memberLabel,
+          date: today,
+          visibility: 'private',
+          isRecurring: false,
+          paymentMethod: pm,
+          transactionType: 'expense',
+          entrySource: 'recurring',
+          notes: `Bill paid from reminder #${target.id} [${installmentKey}]`,
+          clientMutationId: expenseMutationId,
         });
-        setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
-        setOfflineSyncState('waiting_internet');
-        return { ok: true, savedOffline: true };
+        if (!expRes.ok) {
+          return {
+            ok: false,
+            error: expRes.error || 'Could not record bill expense, so reminder remains unpaid.',
+          };
+        }
+        if (expRes.createdId) {
+          expenseId = expRes.createdId;
+        }
+      } else if (existingExpForInstallment) {
+        expenseId = existingExpForInstallment.id;
       }
-      commitState((prev) => ({ ...prev, billReminders: prevSnapshot }));
-      setOfflineSyncState('sync_failed');
-      return { ok: false, error: error.message };
+
+      commitState((prev) => ({
+        ...prev,
+        billReminders: prev.billReminders.map((b) =>
+          b.id === id
+            ? applyLocalBillPayment(b, {
+                paidDate: today,
+                expenseId,
+                paymentRecId,
+                syncStatus: 'saved_device',
+              })
+            : b,
+        ),
+      }));
+
+      return { ok: true, savedLocalOnly: true, createdId: expenseId ?? undefined };
+    } finally {
+      payingBillIdsRef.current.delete(id);
+      setPayingBillIds(Array.from(payingBillIdsRef.current));
     }
-    commitState((prev) => ({
-      ...prev,
-      billReminders: prev.billReminders.map((b) =>
-        b.id === id ? { ...b, syncStatus: 'synced', updatedAt: updatePayload.updated_at } : b,
-      ),
-    }));
-    return { ok: true };
   };
 
   const deleteBillReminder = async (id: string): Promise<MutationResult> => {
@@ -2017,6 +2284,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           res = await supabase!.from('bill_records').insert(base).select().single();
         }
         if (res.error) throw new Error(res.error.message);
+        if (res.data?.id) {
+          commitState((prev) => ({
+            ...prev,
+            billHistory: prev.billHistory.map((b) =>
+              b.id === entry.id ? { ...b, id: res.data.id } : b,
+            ),
+          }));
+          return res.data.id as string;
+        }
       },
       retryFn: () => addBillHistoryRecord(record),
     });
@@ -2372,6 +2648,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           res = await supabase!.from('price_quotes').insert(base).select().single();
         }
         if (res.error || !res.data) throw new Error(res.error?.message || 'Failed to save quote');
+        // Persist durable price history if migration 0008 table exists
+        void supabase!
+          .from('product_price_history')
+          .insert({
+            user_id: user!.id,
+            item_name: itemName,
+            store_name: quote.store,
+            price: quote.price,
+            pack_quantity: quote.packQuantity,
+            pack_unit: quote.packUnit,
+            data_source: quote.dataSource,
+            client_mutation_id: `ph-${histEntry.id}`,
+            checked_at: nowIso,
+          })
+          .then(() => undefined, () => undefined);
         commitState((prev) => ({
           ...prev,
           priceQuotes: prev.priceQuotes.map((q) =>
@@ -2419,19 +2710,37 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         savedComparisons: prev.savedComparisons.filter((c) => c.id !== entry.id),
       }),
       cloudWork: async () => {
-        const { error } = await supabase!.from('saved_basket_comparisons').insert({
-          user_id: user!.id,
-          name: entry.name,
-          recommended_label: entry.recommendedLabel,
-          total_payable: entry.totalPayable,
-          best_single_store_label: entry.bestSingleStoreLabel,
-          best_single_store_total: entry.bestSingleStoreTotal,
-          estimated_savings_vs_best_single: entry.estimatedSavingsVsBestSingle,
-          item_count: entry.itemCount,
-          stores_summary: entry.storesSummary,
-        });
-        if (error && !isMissingTableError(error.message)) {
+        const { data: row, error } = await supabase!
+          .from('saved_basket_comparisons')
+          .insert({
+            user_id: user!.id,
+            name: entry.name,
+            recommended_label: entry.recommendedLabel,
+            total_payable: entry.totalPayable,
+            best_single_store_label: entry.bestSingleStoreLabel,
+            best_single_store_total: entry.bestSingleStoreTotal,
+            estimated_savings_vs_best_single: entry.estimatedSavingsVsBestSingle,
+            item_count: entry.itemCount,
+            stores_summary: entry.storesSummary,
+          })
+          .select('id')
+          .single();
+        if (error) {
+          if (isMissingTableError(error.message)) {
+            setOfflineSyncState('device_only');
+            pushToast('Comparison saved on this device only (run migration 0005 to sync).', 'info');
+            return;
+          }
           throw new Error(error.message);
+        }
+        if (row?.id) {
+          commitState((prev) => ({
+            ...prev,
+            savedComparisons: prev.savedComparisons.map((c) =>
+              c.id === entry.id ? { ...c, id: row.id } : c,
+            ),
+          }));
+          return row.id as string;
         }
       },
       retryFn: () => saveBasketComparison(comp),
@@ -2446,9 +2755,20 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }),
       rollback: (prev, snap) => ({ ...prev, savedComparisons: snap.savedComparisons }),
       cloudWork: async () => {
-        const { error } = await supabase!.from('saved_basket_comparisons').delete().eq('id', id);
-        if (error && !isMissingTableError(error.message)) {
+        const { data: rows, error } = await supabase!
+          .from('saved_basket_comparisons')
+          .delete()
+          .eq('id', id)
+          .select('id');
+        if (error) {
+          if (isMissingTableError(error.message)) {
+            setOfflineSyncState('device_only');
+            return;
+          }
           throw new Error(error.message);
+        }
+        if (!rows?.length && isValidUuid(id)) {
+          throw new Error('Could not delete comparison from cloud.');
         }
       },
       retryFn: () => deleteSavedComparison(id),
@@ -2854,40 +3174,122 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     pushToast('Personal data exported as JSON.', 'success');
   };
 
-  const restoreFromBackupJson = async (jsonText: string) => {
-    const parsed = JSON.parse(jsonText);
+  const restoreCloudMerge = useCallback(
+    async (incoming: AppDataState): Promise<CloudRestoreResult> => {
+      // Always download an automatic pre-restore safety copy before modifying any data
+      try {
+        const safetyPayload = buildSanitizedBackupPayload(
+          dataRef.current,
+          user ? 'server_synced' : 'device_local',
+        );
+        downloadTextFile(
+          `PaisaBachao_PRE_RESTORE_SAFETY_${Date.now()}.json`,
+          JSON.stringify(safetyPayload, null, 2),
+          'application/json',
+        );
+      } catch {
+        // Keep going; original backup remains untouched
+      }
+
+      if (!user || !supabase) {
+        const merged = {
+          ...mergeBackupIntoState(dataRef.current, incoming),
+          profile: { ...dataRef.current.profile, id: 'guest' },
+        };
+        dataRef.current = merged;
+        setData(merged);
+        persistLocalExtras(merged);
+        return {
+          status: 'verified',
+          verifiedCounts: {
+            categories: 0,
+            accounts: (incoming.accounts ?? []).length,
+            udharEntries: (incoming.udharEntries ?? []).length,
+            recurringRules: (incoming.recurringRules ?? []).length,
+            incomes: incoming.incomes.length,
+            expenses: incoming.expenses.length,
+            goals: incoming.goals.length,
+            billReminders: incoming.billReminders.length,
+            billHistory: incoming.billHistory.length,
+            shoppingLists: incoming.shoppingLists.length,
+            shoppingItems: incoming.shoppingItems.length,
+            storeConfigs: 0,
+            priceQuotes: incoming.priceQuotes.length,
+            savedComparisons: incoming.savedComparisons.length,
+            wishlist: incoming.wishlist.length,
+            rechargePlans: incoming.rechargePlans.length,
+            offers: incoming.offers.length,
+          },
+          totalVerified: incoming.expenses.length + incoming.incomes.length,
+          failedCount: 0,
+          missingTables: [],
+          udharConflicts: [],
+          errors: [],
+          message: 'Guest backup merged locally on this device. Pre-restore safety copy downloaded.',
+        };
+      }
+
+      const token = scopeGuardRef.current.capture();
+      const sb = supabase;
+      const adapter: CloudRestoreDbAdapter = {
+        selectRows: async (table: CloudRestoreTable, ownerId: string) => {
+          const { data: rows, error } = await sb.from(table).select('*').eq('user_id', ownerId);
+          return {
+            data: (rows as Array<Record<string, unknown>> | null) ?? null,
+            error: error ? { message: error.message, code: error.code } : null,
+          };
+        },
+        insertRow: async (table: CloudRestoreTable, payload: Record<string, unknown>) => {
+          const { data: row, error } = await sb.from(table).insert(payload).select().single();
+          return {
+            data: (row as Record<string, unknown> | null) ?? null,
+            error: error ? { message: error.message, code: error.code } : null,
+          };
+        },
+        upsertRow: async (table: CloudRestoreTable, payload: Record<string, unknown>, onConflict: string) => {
+          const { data: row, error } = await sb
+            .from(table)
+            .upsert(payload, { onConflict })
+            .select()
+            .single();
+          return {
+            data: (row as Record<string, unknown> | null) ?? null,
+            error: error ? { message: error.message, code: error.code } : null,
+          };
+        },
+      };
+
+      const result = await executeCloudMergeRestore({
+        userId: user.id,
+        incoming,
+        isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+        adapter,
+        isStillCurrent: () => scopeGuardRef.current.isCurrent(token),
+      });
+
+      if (!scopeGuardRef.current.isCurrent(token)) {
+        return result;
+      }
+
+      if (result.totalVerified > 0 || result.status === 'verified' || result.status === 'needs_review') {
+        await refreshCloudData();
+      }
+      if (result.status === 'verified') {
+        pushToast(result.message, 'success');
+      } else if (result.status === 'needs_review' || result.status === 'offline') {
+        pushToast(result.message, 'info');
+      } else {
+        pushToast(result.message, 'error');
+      }
+      return result;
+    },
+    [persistLocalExtras, pushToast, refreshCloudData, user],
+  );
+
+  const restoreFromBackupJson = async (jsonText: string): Promise<CloudRestoreResult> => {
     const activeScope = user?.id ?? 'guest';
-    if (
-      parsed &&
-      typeof parsed === 'object' &&
-      Array.isArray(parsed.expenses) &&
-      typeof parsed.budget === 'number'
-    ) {
-      const converted = migrateV1ObjectToV2(parsed);
-      const scoped: AppDataState = {
-        ...converted,
-        profile: { ...converted.profile, id: activeScope },
-      };
-      dataRef.current = scoped;
-      setData(scoped);
-      persistLocalExtras(scoped);
-      pushToast('Restored PaisaBachao V1 backup successfully.', 'success');
-      return;
-    }
-    if (parsed && typeof parsed === 'object' && parsed.profile && Array.isArray(parsed.expenses)) {
-      const defaults = createDefaultAppState();
-      const restored: AppDataState = {
-        ...defaults,
-        ...parsed,
-        profile: { ...defaults.profile, ...parsed.profile, id: activeScope },
-      };
-      dataRef.current = restored;
-      setData(restored);
-      persistLocalExtras(restored);
-      pushToast('Restored PaisaBachao backup successfully.', 'success');
-      return;
-    }
-    throw new Error('Unrecognized backup JSON schema.');
+    const { state } = parseBackupJsonToState(jsonText, activeScope);
+    return restoreCloudMerge(state);
   };
 
   const syncThemeFromLocal = useCallback(
@@ -3575,20 +3977,30 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (merchant: string, category: string) => {
       const key = merchant.trim().toLowerCase();
       if (!key || !category.trim()) return;
-      commitState((prev) => ({
+      const next = commitState((prev) => ({
         ...prev,
         merchantCategoryRules: {
           ...(prev.merchantCategoryRules ?? {}),
           [key]: category.trim(),
         },
       }));
+      if (user && supabase && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        void supabase
+          .from('profiles')
+          .update({
+            merchant_category_rules: next.merchantCategoryRules ?? {},
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', user.id)
+          .then(() => undefined, () => undefined);
+      }
     },
-    [commitState],
+    [commitState, user],
   );
 
   const updateBackupSettings = useCallback(
     (patch: Partial<BackupSettings>) => {
-      commitState((prev) => {
+      const next = commitState((prev) => {
         const defaults = createDefaultAppState();
         return {
           ...prev,
@@ -3598,8 +4010,36 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           },
         };
       });
+      if (user && supabase && next.backupSettings && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        const bs = next.backupSettings;
+        void supabase
+          .from('backup_connections')
+          .upsert(
+            {
+              user_id: user.id,
+              provider: 'google_drive',
+              connected_email: bs.connectedEmail,
+              frequency: bs.frequency,
+              preferred_time: bs.preferredTime,
+              day_of_week: bs.dayOfWeek,
+              day_of_month: bs.dayOfMonth,
+              wifi_only: bs.wifiOnly,
+              timezone: bs.timezone,
+              retention_daily: bs.retentionDaily,
+              retention_weekly: bs.retentionWeekly,
+              retention_monthly: bs.retentionMonthly,
+              last_backup_at: bs.lastBackupAt,
+              last_backup_size_bytes: bs.lastBackupSizeBytes,
+              last_backup_status: bs.lastBackupStatus,
+              last_error: bs.lastBackupError,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'user_id' },
+          )
+          .then(() => undefined, () => undefined);
+      }
     },
-    [commitState],
+    [commitState, user],
   );
 
   const appendBackupLog = useCallback(
@@ -3608,8 +4048,25 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...prev,
         backupHistory: [record, ...(prev.backupHistory ?? [])].slice(0, 50),
       }));
+      if (user && supabase && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        void supabase
+          .from('backup_logs')
+          .insert({
+            user_id: user.id,
+            backup_scope: record.backupScope,
+            frequency_bucket: record.frequencyBucket,
+            file_name: record.fileName,
+            drive_file_id: record.driveFileId ?? null,
+            size_bytes: record.sizeBytes,
+            record_counts: record.recordCounts,
+            checksum_sha256: record.checksumSha256,
+            status: record.status,
+            error_message: record.errorMessage ?? null,
+          })
+          .then(() => undefined, () => undefined);
+      }
     },
-    [commitState],
+    [commitState, user],
   );
 
   const restoreAppDataSnapshot = useCallback(
@@ -3663,10 +4120,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateCategoryLimit,
         deleteCategory,
         addIncome,
+        updateIncome,
         deleteIncome,
+        restoreIncome,
         addExpense,
         updateExpense,
         deleteExpense,
+        restoreExpense,
         addGoal,
         updateGoalSaved,
         contributeToGoal,
@@ -3674,6 +4134,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         deleteGoal,
         addBillReminder,
         markBillReminderPaid,
+        payingBillIds,
+        pendingPayBillIds,
         deleteBillReminder,
         addBillHistoryRecord,
         findDuplicateBill,
@@ -3707,6 +4169,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         uploadBillImagePrivately,
         exportAllPersonalData,
         restoreFromBackupJson,
+        restoreCloudMerge,
         upsertAccount,
         deleteAccount,
         addUdharEntry,

@@ -5,6 +5,7 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { getSyncDisplayLabel, type SyncDisplayStatus } from '@/lib/cloudSyncHelpers';
+import { isBillPaidOnDate } from '@/lib/billPaymentGuard';
 import { formatIndianDate, formatMoneyClean, todayIso } from '@/lib/format';
 import { t } from '@/lib/i18n';
 import type { BillCategory } from '@/types/domain';
@@ -30,6 +31,8 @@ export const BillsPage: React.FC = () => {
     data,
     addBillReminder,
     markBillReminderPaid,
+    payingBillIds,
+    pendingPayBillIds,
     deleteBillReminder,
     updateProfile,
     pushToast,
@@ -120,41 +123,60 @@ export const BillsPage: React.FC = () => {
         </div>
 
         {/* Add Reminder Form */}
-        <form onSubmit={handleAdd} className="pb-card p-5 space-y-4">
+        <form onSubmit={handleAdd} className="pb-card p-3.5 sm:p-5 space-y-3">
           <h2 className="pb-heading-section">Add Bill / EMI / Subscription Reminder</h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <input
-              type="text"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Bill name (e.g. BESCOM Electricity)"
-              className="pb-input"
-            />
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value as BillCategory)}
-              className="pb-input"
-            >
-              {BILL_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-            <input
-              type="number"
-              required
-              min={1}
-              step="0.01"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="Amount ₹"
-              className="pb-input"
-            />
             <div>
-              <label className="mb-1 block text-xs font-semibold">Due Date</label>
+              <label htmlFor="bill-title" className="mb-1 block text-xs font-semibold">
+                Bill / EMI Name
+              </label>
               <input
+                id="bill-title"
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. BESCOM Electricity, Home Loan EMI"
+                className="pb-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bill-category" className="mb-1 block text-xs font-semibold">
+                Category
+              </label>
+              <select
+                id="bill-category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value as BillCategory)}
+                className="pb-input"
+              >
+                {BILL_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="bill-amount" className="mb-1 block text-xs font-semibold">
+                Amount (₹)
+              </label>
+              <input
+                id="bill-amount"
+                type="number"
+                required
+                min="0.01"
+                step="0.01"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="Amount ₹"
+                className="pb-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bill-due-date" className="mb-1 block text-xs font-semibold">Due Date</label>
+              <input
+                id="bill-due-date"
                 type="date"
                 required
                 value={dueDate}
@@ -163,8 +185,9 @@ export const BillsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Frequency</label>
+              <label htmlFor="bill-frequency" className="mb-1 block text-xs font-semibold">Frequency</label>
               <select
+                id="bill-frequency"
                 value={frequency}
                 onChange={(e) =>
                   setFrequency(e.target.value as 'one-time' | 'monthly' | 'quarterly' | 'yearly')
@@ -178,8 +201,9 @@ export const BillsPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Remind Before</label>
+              <label htmlFor="bill-remind-before" className="mb-1 block text-xs font-semibold">Remind Before</label>
               <select
+                id="bill-remind-before"
                 value={reminderDaysBefore}
                 onChange={(e) => setReminderDaysBefore(Number(e.target.value) as 7 | 3 | 1 | 0)}
                 className="pb-input"
@@ -220,7 +244,10 @@ export const BillsPage: React.FC = () => {
         ) : (
           <div className="space-y-3">
             {data.billReminders.map((b) => {
-              const overdue = !b.isPaid && b.dueDate < today;
+              const paidToday = isBillPaidOnDate(b, today);
+              const isPaying = payingBillIds.includes(b.id);
+              const hasPendingPayment = !isGuest && pendingPayBillIds.includes(b.id);
+              const overdue = !b.isPaid && !paidToday && b.dueDate < today;
               return (
                 <div key={b.id} className="pb-card p-4 sm:p-5 space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -232,20 +259,30 @@ export const BillsPage: React.FC = () => {
                         </span>
                         <span
                           className={`rounded-lg px-2 py-0.5 text-xs font-bold ${
-                            b.isPaid
+                            b.isPaid || paidToday
                               ? 'bg-[#E8F8F0] text-[#065F46]'
-                              : overdue
-                                ? 'bg-red-100 text-[#C2413B]'
-                                : 'bg-amber-100 text-[#B45309]'
+                              : hasPendingPayment
+                                ? 'bg-amber-100 text-[#B45309]'
+                                : overdue
+                                  ? 'bg-red-100 text-[#C2413B]'
+                                  : 'bg-amber-100 text-[#B45309]'
                           }`}
                         >
-                          {b.isPaid ? 'Paid' : overdue ? 'Overdue' : 'Unpaid'}
+                          {b.isPaid
+                            ? 'Paid'
+                            : paidToday
+                              ? 'Paid today'
+                              : hasPendingPayment
+                                ? 'Payment pending'
+                                : overdue
+                                  ? 'Overdue'
+                                  : 'Unpaid'}
                         </span>
                         {(() => {
                           const mapped: SyncDisplayStatus =
                             isGuest || b.syncStatus === 'saved_device'
                               ? 'device_only'
-                              : b.syncStatus === 'pending'
+                              : b.syncStatus === 'pending' || hasPendingPayment
                                 ? 'pending_sync'
                                 : b.syncStatus === 'failed'
                                   ? 'sync_failed'
@@ -266,7 +303,10 @@ export const BillsPage: React.FC = () => {
                         })()}
                       </div>
                       <div className="mt-1 text-xs text-[var(--pb-text-secondary)]">
-                        Due: {formatIndianDate(b.dueDate, tz)} • {b.frequency} • Remind {b.reminderDaysBefore}d before
+                        {paidToday && !b.isPaid
+                          ? `Next due: ${formatIndianDate(b.dueDate, tz)} • Paid today`
+                          : `Due: ${formatIndianDate(b.dueDate, tz)}`}{' '}
+                        • {b.frequency} • Remind {b.reminderDaysBefore}d before
                       </div>
                     </div>
 
@@ -280,31 +320,65 @@ export const BillsPage: React.FC = () => {
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--pb-border)] pt-3">
                     <div className="flex flex-wrap gap-2">
                       {!b.isPaid ? (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const r = await markBillReminderPaid(b.id, createExpOnPay);
-                            if (r.ok) {
-                              if (r.savedOffline) {
-                                pushToast('Marked paid offline — pending sync.', 'info');
-                              } else if (r.savedLocalOnly) {
-                                pushToast('Marked paid on this device only.', 'info');
+                        paidToday ? (
+                          <button
+                            type="button"
+                            disabled
+                            aria-disabled="true"
+                            className="pb-btn-secondary min-h-[44px] px-4 text-xs opacity-75 cursor-not-allowed"
+                          >
+                            <CheckCircle2 className="h-4 w-4 text-[#087F5B]" />
+                            Paid today
+                          </button>
+                        ) : hasPendingPayment ? (
+                          <button
+                            type="button"
+                            disabled
+                            aria-disabled="true"
+                            className="pb-btn-secondary min-h-[44px] px-4 text-xs opacity-75 cursor-not-allowed"
+                          >
+                            <CalendarClock className="h-4 w-4 text-[#B45309]" />
+                            Payment pending…
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isPaying}
+                            aria-busy={isPaying}
+                            onClick={async () => {
+                              const installmentDateLabel = formatIndianDate(b.dueDate, tz);
+                              const r = await markBillReminderPaid(b.id, createExpOnPay);
+                              if (r.ok) {
+                                if (r.savedLocalOnly) {
+                                  pushToast(
+                                    b.frequency !== 'one-time'
+                                      ? `Paid today (${installmentDateLabel} installment) on this device only.`
+                                      : `Marked ${installmentDateLabel} installment paid on this device only.`,
+                                    'info',
+                                  );
+                                } else {
+                                  pushToast(
+                                    createExpOnPay
+                                      ? `Paid today (${installmentDateLabel} installment) and recorded expense.`
+                                      : `Paid today (${installmentDateLabel} installment).`,
+                                    'success',
+                                  );
+                                }
                               } else {
                                 pushToast(
-                                  createExpOnPay
-                                    ? 'Marked paid and added expense without duplicate.'
-                                    : 'Marked bill as paid.',
-                                  'success',
+                                  r.error || 'Could not mark bill paid.',
+                                  r.conflict || r.savedOffline ? 'info' : 'error',
                                 );
                               }
-                            } else {
-                              pushToast(r.error || 'Could not mark bill paid.', 'error');
-                            }
-                          }}
-                          className="pb-btn-primary min-h-[44px] px-4 text-xs"
-                        >
-                          <CheckCircle2 className="h-4 w-4" /> Mark as Paid
-                        </button>
+                            }}
+                            className="pb-btn-primary min-h-[44px] px-4 text-xs"
+                          >
+                            <CheckCircle2 className="h-4 w-4" />
+                            {isPaying
+                              ? `Paying ${formatIndianDate(b.dueDate, tz)}…`
+                              : `Mark Paid (${formatIndianDate(b.dueDate, tz)})`}
+                          </button>
+                        )
                       ) : null}
                     </div>
                     <button

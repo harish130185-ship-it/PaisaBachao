@@ -7,6 +7,8 @@ import {
   DEFAULT_CATEGORIES,
   DEFAULT_STORES,
   type AppDataState,
+  type BackupHistoryRecord,
+  type BackupSettings,
   type BillHistoryEntry,
   type BillReminder,
   type ExpenseCategory,
@@ -16,6 +18,7 @@ import {
   type IncomeEntry,
   type OfferEntry,
   type PriceQuoteItem,
+  type ProductPriceHistoryEntry,
   type RechargePlan,
   type RecurringRule,
   type SavedBasketComparison,
@@ -214,6 +217,14 @@ export async function loadSupabaseState(
     profileRow = inserted;
   }
 
+const isMissingTableErr = (err: { message?: string; code?: string } | null | undefined): boolean =>
+  Boolean(
+    err &&
+      (err.code === '42P01' ||
+        err.code === 'PGRST205' ||
+        /relation .* does not exist|could not find the table/i.test(err.message ?? '')),
+  );
+
   const [
     catRes,
     incRes,
@@ -233,6 +244,9 @@ export async function loadSupabaseState(
     accountsRes,
     udharRes,
     recurringRes,
+    priceHistRes,
+    backupConnRes,
+    backupLogsRes,
   ] = await Promise.all([
     supabase.from('expense_categories').select('*').eq('user_id', userId),
     supabase.from('incomes').select('*').eq('user_id', userId).order('received_date', { ascending: false }),
@@ -254,7 +268,24 @@ export async function loadSupabaseState(
     supabase.from('finance_accounts').select('*').eq('user_id', userId).order('created_at', { ascending: true }),
     supabase.from('udhar_entries').select('*').eq('user_id', userId).order('entry_date', { ascending: false }),
     supabase.from('recurring_rules').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+    // Optional V4.2 table (0008): durable grocery price history
+    supabase.from('product_price_history').select('*').eq('user_id', userId).order('checked_at', { ascending: false }).limit(120),
+    // Optional V4 backup metadata (0006)
+    supabase.from('backup_connections').select('*').eq('user_id', userId).maybeSingle(),
+    supabase.from('backup_logs').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(50),
   ]);
+
+  const optionalRealErrors = [
+    billRemRes.error && !isMissingTableErr(billRemRes.error) ? billRemRes.error : null,
+    billHistRes.error && !isMissingTableErr(billHistRes.error) ? billHistRes.error : null,
+    savedCompRes.error && !isMissingTableErr(savedCompRes.error) ? savedCompRes.error : null,
+    accountsRes.error && !isMissingTableErr(accountsRes.error) ? accountsRes.error : null,
+    udharRes.error && !isMissingTableErr(udharRes.error) ? udharRes.error : null,
+    recurringRes.error && !isMissingTableErr(recurringRes.error) ? recurringRes.error : null,
+    priceHistRes.error && !isMissingTableErr(priceHistRes.error) ? priceHistRes.error : null,
+    backupConnRes.error && !isMissingTableErr(backupConnRes.error) ? backupConnRes.error : null,
+    backupLogsRes.error && !isMissingTableErr(backupLogsRes.error) ? backupLogsRes.error : null,
+  ].filter(Boolean);
 
   const queryErrors = [
     catRes.error,
@@ -269,6 +300,7 @@ export async function loadSupabaseState(
     planRes.error,
     offerRes.error,
     famMemRes.error,
+    ...optionalRealErrors,
   ].filter(Boolean);
 
   if (queryErrors.length > 0) {
@@ -280,6 +312,7 @@ export async function loadSupabaseState(
     name: c.name,
     monthlyLimit: c.monthly_limit !== null ? Number(c.monthly_limit) : null,
     isDefault: Boolean(c.is_default),
+    clientMutationId: c.client_mutation_id ?? undefined,
   }));
 
   if (categories.length === 0) {
@@ -303,6 +336,7 @@ export async function loadSupabaseState(
     name: l.name,
     isShared: Boolean(l.is_shared),
     familyId: l.family_id,
+    clientMutationId: l.client_mutation_id ?? undefined,
     createdAt: l.created_at?.slice(0, 10) || todayIso(),
   }));
 
@@ -448,7 +482,7 @@ export async function loadSupabaseState(
     easyMode: Boolean(profileRow?.easy_mode ?? scopedPrefs.easyMode ?? false),
     highContrastMode: Boolean(profileRow?.high_contrast_mode ?? scopedPrefs.highContrastMode ?? false),
     hideAmounts: Boolean(profileRow?.hide_amounts ?? scopedPrefs.hideAmounts ?? false),
-    voiceGuidance: Boolean(scopedPrefs.voiceGuidance ?? false),
+    voiceGuidance: Boolean(profileRow?.voice_guidance ?? scopedPrefs.voiceGuidance ?? false),
     timezone: profileRow?.timezone || defaults.profile.timezone,
     lastPaymentMethod: profileRow?.last_payment_method || scopedPrefs.lastPaymentMethod || 'upi',
     monthlyBudgets: {
@@ -464,7 +498,7 @@ export async function loadSupabaseState(
       : (scopedPrefs.dismissedInsights ?? []),
     simpleMode: Boolean(profileRow?.simple_mode ?? scopedPrefs.simpleMode ?? defaults.profile.simpleMode ?? true),
     quickVoiceSave: Boolean(profileRow?.quick_voice_save ?? scopedPrefs.quickVoiceSave ?? false),
-    voiceModeConsent: Boolean(scopedPrefs.voiceModeConsent ?? false),
+    voiceModeConsent: Boolean(profileRow?.voice_mode_consent ?? scopedPrefs.voiceModeConsent ?? false),
     favoriteCategories: Array.isArray(profileRow?.favorite_categories)
       ? profileRow.favorite_categories
       : (scopedPrefs.favoriteCategories ?? defaults.profile.favoriteCategories),
@@ -487,7 +521,10 @@ export async function loadSupabaseState(
     amount: Number(i.amount),
     frequency: i.frequency,
     receivedDate: i.received_date,
+    paymentMethod: i.payment_method ?? undefined,
     notes: i.notes ?? undefined,
+    clientMutationId: i.client_mutation_id ?? undefined,
+    updatedAt: i.updated_at ?? undefined,
   }));
 
   const expenses: ExpenseEntry[] = (expRes.data ?? []).map((e) => ({
@@ -521,6 +558,7 @@ export async function loadSupabaseState(
     status: g.status,
     icon: g.icon ?? undefined,
     transactions: Array.isArray(g.transactions) ? g.transactions : [],
+    clientMutationId: g.client_mutation_id ?? undefined,
   }));
 
   const billReminders: BillReminder[] = !billRemRes.error && billRemRes.data
@@ -534,6 +572,11 @@ export async function loadSupabaseState(
         reminderDaysBefore: b.reminder_days_before,
         isPaid: Boolean(b.is_paid),
         lastPaidDate: b.last_paid_date,
+        lastPaidInstallmentKey: b.last_paid_installment_key ?? null,
+        anchorDayOfMonth:
+          b.anchor_day_of_month !== null && b.anchor_day_of_month !== undefined
+            ? Number(b.anchor_day_of_month)
+            : null,
         linkedExpenseId: b.linked_expense_id,
         notes: b.notes ?? undefined,
         paymentHistory: Array.isArray(b.payment_history) ? b.payment_history : [],
@@ -615,6 +658,7 @@ export async function loadSupabaseState(
         billHash: bh.bill_hash || '',
         expenseId: bh.expense_id,
         items: Array.isArray(bh.extracted_items) ? bh.extracted_items : [],
+        clientMutationId: bh.client_mutation_id ?? undefined,
         createdAt: bh.created_at,
       }))
     : (scopedPrefs.billHistory ?? []);
@@ -631,8 +675,23 @@ export async function loadSupabaseState(
         estimatedSavingsVsBestSingle: Number(sc.estimated_savings_vs_best_single || 0),
         itemCount: Number(sc.item_count || 0),
         storesSummary: Array.isArray(sc.stores_summary) ? sc.stores_summary : [],
+        clientMutationId: sc.client_mutation_id ?? undefined,
       }))
     : (scopedPrefs.savedComparisons ?? []);
+
+  const priceHistory: ProductPriceHistoryEntry[] = !priceHistRes.error && priceHistRes.data
+    ? priceHistRes.data.map((ph) => ({
+        id: ph.id,
+        itemName: ph.item_name,
+        store: ph.store_name,
+        price: Number(ph.price || 0),
+        packQuantity: Number(ph.pack_quantity || 1),
+        packUnit: ph.pack_unit || 'pack',
+        dataSource: ph.data_source || 'Manual entry',
+        clientMutationId: ph.client_mutation_id ?? undefined,
+        checkedAt: ph.checked_at,
+      }))
+    : (scopedPrefs.priceHistory ?? []);
 
   const shoppingItems: ShoppingItem[] = (itemRes.data ?? []).map((it) => ({
     id: it.id,
@@ -644,6 +703,7 @@ export async function loadSupabaseState(
     isCustom: Boolean(it.is_custom),
     purchased: Boolean(it.purchased),
     localShopPrice: it.local_shop_price !== null ? Number(it.local_shop_price) : null,
+    clientMutationId: it.client_mutation_id ?? undefined,
   }));
 
   const priceQuotes: PriceQuoteItem[] = (quoteRes.data ?? []).map((q) => ({
@@ -673,6 +733,7 @@ export async function loadSupabaseState(
     notifyChannel: w.notify_channel || 'in_app',
     isPaused: Boolean(w.is_paused),
     dataSource: w.data_source || 'Manual price check',
+    clientMutationId: w.client_mutation_id ?? undefined,
     lastCheckedAt: w.last_checked_at,
   }));
 
@@ -689,6 +750,7 @@ export async function loadSupabaseState(
     dataSource: p.data_source || 'User-entered',
     lastVerified: p.last_verified,
     isUserPlan: true,
+    clientMutationId: p.client_mutation_id ?? undefined,
   }));
 
   const offers: OfferEntry[] = (offerRes.data ?? []).map((o) => ({
@@ -703,7 +765,58 @@ export async function loadSupabaseState(
     expiryDate: o.expiry_date,
     lastVerifiedDate: o.last_verified_date,
     isSponsored: Boolean(o.is_sponsored),
+    clientMutationId: o.client_mutation_id ?? undefined,
   }));
+
+  const backupSettings: BackupSettings = !backupConnRes.error && backupConnRes.data
+    ? {
+        ...defaults.backupSettings!,
+        ...(scopedPrefs.backupSettings ?? {}),
+        connectedEmail: backupConnRes.data.connected_email ?? null,
+        frequency: backupConnRes.data.frequency ?? 'off',
+        preferredTime: backupConnRes.data.preferred_time ?? '22:00',
+        dayOfWeek: Number(backupConnRes.data.day_of_week ?? 0),
+        dayOfMonth: Number(backupConnRes.data.day_of_month ?? 1),
+        wifiOnly: Boolean(backupConnRes.data.wifi_only ?? true),
+        timezone: backupConnRes.data.timezone ?? profile.timezone,
+        retentionDaily: Number(backupConnRes.data.retention_daily ?? 7),
+        retentionWeekly: Number(backupConnRes.data.retention_weekly ?? 4),
+        retentionMonthly: Number(backupConnRes.data.retention_monthly ?? 12),
+        lastBackupAt: backupConnRes.data.last_backup_at ?? null,
+        lastBackupSizeBytes:
+          backupConnRes.data.last_backup_size_bytes !== null &&
+          backupConnRes.data.last_backup_size_bytes !== undefined
+            ? Number(backupConnRes.data.last_backup_size_bytes)
+            : null,
+        lastBackupStatus: backupConnRes.data.last_backup_status ?? null,
+        lastBackupError: backupConnRes.data.last_error ?? null,
+      }
+    : (scopedPrefs.backupSettings ?? defaults.backupSettings!);
+
+  const backupHistory: BackupHistoryRecord[] = !backupLogsRes.error && backupLogsRes.data
+    ? backupLogsRes.data.map((bl) => ({
+        id: bl.id,
+        backupScope: bl.backup_scope,
+        frequencyBucket: bl.frequency_bucket,
+        fileName: bl.file_name,
+        driveFileId: bl.drive_file_id ?? null,
+        sizeBytes: Number(bl.size_bytes ?? 0),
+        recordCounts:
+          bl.record_counts && typeof bl.record_counts === 'object' ? bl.record_counts : {},
+        checksumSha256: bl.checksum_sha256 ?? '',
+        status: bl.status,
+        errorMessage: bl.error_message ?? null,
+        createdAt: bl.created_at,
+      }))
+    : (scopedPrefs.backupHistory ?? defaults.backupHistory ?? []);
+
+  const merchantCategoryRules: Record<string, string> =
+    profileRow?.merchant_category_rules && typeof profileRow.merchant_category_rules === 'object'
+      ? {
+          ...(scopedPrefs.merchantCategoryRules ?? {}),
+          ...(profileRow.merchant_category_rules as Record<string, string>),
+        }
+      : (scopedPrefs.merchantCategoryRules ?? defaults.merchantCategoryRules ?? {});
 
   const familyLabels = familyGroup
     ? Array.from(new Set([profile.name, ...familyGroup.members.map((m) => m.displayName)]))
@@ -722,7 +835,7 @@ export async function loadSupabaseState(
     storeConfigs: Array.from(storeMap.values()),
     priceQuotes,
     savedComparisons,
-    priceHistory: scopedPrefs.priceHistory ?? [],
+    priceHistory,
     wishlist,
     rechargePlans,
     offers,
@@ -731,9 +844,9 @@ export async function loadSupabaseState(
     accounts,
     udharEntries,
     recurringRules,
-    merchantCategoryRules: scopedPrefs.merchantCategoryRules ?? defaults.merchantCategoryRules,
-    backupSettings: scopedPrefs.backupSettings ?? defaults.backupSettings,
-    backupHistory: scopedPrefs.backupHistory ?? defaults.backupHistory,
+    merchantCategoryRules,
+    backupSettings,
+    backupHistory,
   };
 
   saveUserScopedCache(userId, fullState);

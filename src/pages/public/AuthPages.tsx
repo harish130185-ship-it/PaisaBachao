@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Eye,
+  EyeOff,
   Loader2,
   Mail,
   RotateCw,
@@ -14,7 +16,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { isAndroidNotificationBridgeAvailable } from '@/lib/androidBridge';
 import { hasOAuthCallbackParams, resolveAuthCallback } from '@/lib/authCallback';
-import { t } from '@/lib/i18n';
+import { getHtmlLangTag, t } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import type { LanguageCode } from '@/types/domain';
 
@@ -31,6 +33,10 @@ const AuthCardShell: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const { data, updateProfile } = useData();
   const lang = data.profile.preferredLanguage;
 
+  useEffect(() => {
+    document.documentElement.lang = getHtmlLangTag(lang);
+  }, [lang]);
+
   return (
     <div className="min-h-screen flex flex-col justify-center bg-[var(--pb-bg)] px-4 py-6 text-[var(--pb-text-primary)]">
       <div className="mx-auto w-full max-w-md space-y-3">
@@ -45,14 +51,14 @@ const AuthCardShell: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           <button
             type="button"
             onClick={() => {
-              const order: LanguageCode[] = ['en', 'hi', 'hg'];
+              const order: LanguageCode[] = ['en', 'hi', 'hg', 'gu'];
               const nextLang = order[(order.indexOf(lang) + 1) % order.length];
               void updateProfile({ preferredLanguage: nextLang });
             }}
             aria-label="Switch language"
             className="min-h-[48px] rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-3.5 text-xs font-bold"
           >
-            {lang === 'hi' ? 'हिंदी' : lang === 'hg' ? 'Hinglish' : 'EN'}
+            {lang === 'hi' ? 'हिंदी' : lang === 'hg' ? 'Hinglish' : lang === 'gu' ? 'ગુજરાતી' : 'EN'}
           </button>
         </div>
 
@@ -113,6 +119,7 @@ export const LoginPage: React.FC = () => {
   const [emailOpen, setEmailOpen] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [needsVerify, setNeedsVerify] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -153,6 +160,7 @@ export const LoginPage: React.FC = () => {
   return (
     <AuthCardShell>
       <div className="space-y-4">
+        <h1 className="text-lg font-extrabold tracking-tight">{t(lang, 'signInHeading')}</h1>
         <GoogleUnavailableMessage visible={!isSupabaseReady} lang={lang} />
 
         {error ? (
@@ -233,15 +241,27 @@ export const LoginPage: React.FC = () => {
                     Forgot password?
                   </Link>
                 </div>
-                <input
-                  id="login-password"
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="pb-input"
-                  placeholder="••••••••"
-                />
+                <div className="relative">
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="pb-input pr-12"
+                    placeholder="••••••••"
+                    autoComplete="current-password"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? t(lang, 'hidePassword') : t(lang, 'showPassword')}
+                    aria-pressed={showPassword}
+                    className="absolute right-1 top-1/2 -translate-y-1/2 flex h-10 w-10 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
               <button
                 type="submit"
@@ -296,6 +316,7 @@ export const RegisterPage: React.FC = () => {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [verificationSent, setVerificationSent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -321,6 +342,7 @@ export const RegisterPage: React.FC = () => {
   return (
     <AuthCardShell>
       <div className="space-y-4">
+        <h1 className="text-lg font-extrabold tracking-tight">{t(lang, 'createAccountHeading')}</h1>
         <GoogleUnavailableMessage visible={!isSupabaseReady} lang={lang} />
 
         {verificationSent ? (
@@ -377,8 +399,9 @@ export const RegisterPage: React.FC = () => {
                   className="space-y-3 rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] p-4"
                 >
                   <div>
-                    <label className="mb-1 block text-xs font-semibold">Full Name</label>
+                    <label htmlFor="register-name" className="mb-1 block text-xs font-semibold">Full Name</label>
                     <input
+                      id="register-name"
                       type="text"
                       required
                       minLength={2}
@@ -386,32 +409,48 @@ export const RegisterPage: React.FC = () => {
                       onChange={(e) => setName(e.target.value)}
                       className="pb-input"
                       placeholder="e.g. Priya Verma"
+                      autoComplete="name"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-semibold">Email</label>
+                    <label htmlFor="register-email" className="mb-1 block text-xs font-semibold">Email</label>
                     <input
+                      id="register-email"
                       type="email"
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       className="pb-input"
                       placeholder="you@example.com"
+                      autoComplete="email"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-semibold">
+                    <label htmlFor="register-password" className="mb-1 block text-xs font-semibold">
                       Password (min 8 chars)
                     </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={8}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="pb-input"
-                      placeholder="Create a strong password"
-                    />
+                    <div className="relative">
+                      <input
+                        id="register-password"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        className="pb-input pr-12"
+                        placeholder="Create a strong password"
+                        autoComplete="new-password"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? t(lang, 'hidePassword') : t(lang, 'showPassword')}
+                        aria-pressed={showPassword}
+                        className="absolute right-1 top-1/2 -translate-y-1/2 flex h-10 w-10 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+                      >
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
                   </div>
                   <button
                     type="submit"
@@ -493,8 +532,9 @@ export const ForgotPasswordPage: React.FC = () => {
           <form onSubmit={handleSubmit} className="space-y-4">
             {error ? <p className="text-sm text-[#C2413B]">{error}</p> : null}
             <div>
-              <label className="mb-1 block text-xs font-semibold">Account Email</label>
+              <label htmlFor="forgot-email" className="mb-1 block text-xs font-semibold">Account Email</label>
               <input
+                id="forgot-email"
                 type="email"
                 required
                 value={email}
@@ -521,9 +561,12 @@ export const ForgotPasswordPage: React.FC = () => {
 
 export const ResetPasswordPage: React.FC = () => {
   const { updatePassword, syncSession } = useAuth();
+  const { data } = useData();
+  const lang = data.profile.preferredLanguage;
   const location = useLocation();
   const navigate = useNavigate();
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
   const [verifyingLink, setVerifyingLink] = useState(() =>
@@ -599,15 +642,27 @@ export const ResetPasswordPage: React.FC = () => {
               <label htmlFor="reset-new-password" className="mb-1 block text-xs font-semibold">
                 New Password (min 8 chars)
               </label>
-              <input
-                id="reset-new-password"
-                type="password"
-                required
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="pb-input"
-              />
+              <div className="relative">
+                <input
+                  id="reset-new-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="pb-input pr-12"
+                  autoComplete="new-password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? t(lang, 'hidePassword') : t(lang, 'showPassword')}
+                  aria-pressed={showPassword}
+                  className="absolute right-1 top-1/2 -translate-y-1/2 flex h-10 w-10 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
             </div>
             <button type="submit" className="pb-btn-primary w-full">
               Update Password

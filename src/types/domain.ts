@@ -264,6 +264,7 @@ export interface ExpenseCategory {
   name: string;
   monthlyLimit: number | null;
   isDefault: boolean;
+  clientMutationId?: string;
 }
 
 export interface IncomeEntry {
@@ -274,6 +275,8 @@ export interface IncomeEntry {
   receivedDate: string;
   paymentMethod?: PaymentMethod;
   notes?: string;
+  clientMutationId?: string;
+  updatedAt?: string;
 }
 
 export interface ExpenseEntry {
@@ -323,6 +326,7 @@ export interface SavingsGoal {
   status: 'active' | 'completed' | 'paused';
   icon?: string;
   transactions?: GoalTransaction[];
+  clientMutationId?: string;
 }
 
 export type BillCategory =
@@ -344,6 +348,7 @@ export interface BillPaymentRecord {
   paidDate: string;
   amount: number;
   expenseId?: string | null;
+  installmentKey?: string | null;
 }
 
 export interface BillReminder {
@@ -356,6 +361,8 @@ export interface BillReminder {
   reminderDaysBefore: 7 | 3 | 1 | 0;
   isPaid: boolean;
   lastPaidDate?: string | null;
+  lastPaidInstallmentKey?: string | null;
+  anchorDayOfMonth?: number | null;
   linkedExpenseId?: string | null;
   notes?: string;
   paymentHistory: BillPaymentRecord[];
@@ -375,6 +382,7 @@ export interface BillHistoryEntry {
   expenseId?: string | null;
   addedToGrocery?: boolean;
   items: Array<{ name: string; quantity: number; unit?: string; rate?: number; price: number }>;
+  clientMutationId?: string;
   createdAt: string;
 }
 
@@ -383,6 +391,7 @@ export interface ShoppingList {
   name: string;
   isShared: boolean;
   familyId?: string | null;
+  clientMutationId?: string;
   createdAt: string;
 }
 
@@ -396,6 +405,7 @@ export interface ShoppingItem {
   isCustom: boolean;
   purchased: boolean;
   localShopPrice?: number | null;
+  clientMutationId?: string;
 }
 
 export interface StoreConfigItem {
@@ -441,6 +451,7 @@ export interface SavedBasketComparison {
   estimatedSavingsVsBestSingle: number;
   itemCount: number;
   storesSummary: Array<{ store: string; totalPayable: number; items: string[] }>;
+  clientMutationId?: string;
 }
 
 export interface ProductPriceHistoryEntry {
@@ -451,6 +462,7 @@ export interface ProductPriceHistoryEntry {
   packQuantity: number;
   packUnit: string;
   dataSource: string;
+  clientMutationId?: string;
   checkedAt: string;
 }
 
@@ -471,6 +483,7 @@ export interface WishlistItem {
   notifyChannel: 'in_app' | 'email' | 'both';
   isPaused: boolean;
   dataSource: string;
+  clientMutationId?: string;
   lastCheckedAt: string;
 }
 
@@ -489,6 +502,7 @@ export interface RechargePlan {
   dataSource: string;
   lastVerified: string;
   isUserPlan?: boolean;
+  clientMutationId?: string;
 }
 
 export type OfferCategory =
@@ -511,6 +525,7 @@ export interface OfferEntry {
   expiryDate?: string | null;
   lastVerifiedDate: string;
   isSponsored: boolean;
+  clientMutationId?: string;
 }
 
 export interface FamilyMember {

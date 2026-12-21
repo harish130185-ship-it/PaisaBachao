@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -45,9 +45,10 @@ import { useData } from '@/context/DataContext';
 import { useTheme } from '@/context/ThemeContext';
 import { QuickExpenseSheet } from '@/components/expenses/QuickExpenseSheet';
 import { VoiceEntrySheet } from '@/components/voice/VoiceEntrySheet';
+import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 import { currentMonthPrefix, formatMoney, todayIso } from '@/lib/format';
-import { t, type TranslationKey } from '@/lib/i18n';
+import { getHtmlLangTag, t, type TranslationKey } from '@/lib/i18n';
 import { usePwaInstall } from '@/lib/pwaInstall';
 import { resolveAccountDisplayName } from '@/lib/storageRepository';
 import type { LanguageCode } from '@/types/domain';
@@ -132,6 +133,20 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
   const [quickSheetMode, setQuickSheetMode] = useState<'expense' | 'income' | 'nl' | 'transfer' | null>(null);
   const [pendingReviewCount, setPendingReviewCount] = useState(0);
+  const addSheetRef = useRef<HTMLDivElement | null>(null);
+  const mobileMoreRef = useRef<HTMLDivElement | null>(null);
+
+  useAccessibleDialog({
+    open: addSheetOpen,
+    dialogRef: addSheetRef,
+    onClose: () => setAddSheetOpen(false),
+  });
+
+  useAccessibleDialog({
+    open: mobileMoreOpen,
+    dialogRef: mobileMoreRef,
+    onClose: () => setMobileMoreOpen(false),
+  });
 
   const scopeId = user?.id ?? (isGuest ? 'guest' : 'guest');
 
@@ -180,13 +195,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     ? profileDisplayName.trim().split(/\s+/)[0] || profileDisplayName
     : t(lang, 'guestMode');
 
-  // Apply root accessibility & Easy Mode classes reactively
+  // Apply root accessibility, Easy Mode classes, and HTML document language reactively
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle('pb-large-text', Boolean(data.profile.largeTextMode));
     root.classList.toggle('pb-high-contrast', Boolean(data.profile.highContrastMode));
     root.classList.toggle('pb-easy-mode', Boolean(data.profile.easyMode));
-  }, [data.profile.largeTextMode, data.profile.highContrastMode, data.profile.easyMode]);
+    root.lang = getHtmlLangTag(lang);
+  }, [data.profile.largeTextMode, data.profile.highContrastMode, data.profile.easyMode, lang]);
 
   const isMoreRouteActive = useMemo(
     () =>
@@ -209,23 +225,28 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const notifications = useMemo(() => {
     const alerts: Array<{ id: string; title: string; detail: string; to: string }> = [];
     const month = currentMonthPrefix(data.profile.timezone);
-    const monthlyExpenses = data.expenses.filter(
-      (e) => e.date.startsWith(month) && (e.transactionType ?? 'expense') === 'expense',
-    );
-    const totalSpent = monthlyExpenses.reduce((s, e) => s + e.amount, 0);
+    const totalSpent = data.expenses
+      .filter((e) => e.date.startsWith(month))
+      .reduce((s, e) => {
+        const txType = e.transactionType ?? 'expense';
+        if (txType === 'refund') return s - e.amount;
+        if (txType === 'expense') return s + e.amount;
+        return s;
+      }, 0);
+    const netSpent = Math.max(0, Math.round(totalSpent * 100) / 100);
 
-    if (data.profile.monthlyBudget > 0 && totalSpent > data.profile.monthlyBudget) {
+    if (data.profile.monthlyBudget > 0 && netSpent > data.profile.monthlyBudget) {
       alerts.push({
         id: 'budget-over',
         title: 'Monthly budget exceeded',
-        detail: `Spent ${formatMoney(totalSpent, currency)} vs budget ${formatMoney(data.profile.monthlyBudget, currency)}.`,
+        detail: `Spent ${formatMoney(netSpent, currency)} vs budget ${formatMoney(data.profile.monthlyBudget, currency)}.`,
         to: '/app/expenses',
       });
-    } else if (data.profile.monthlyBudget > 0 && totalSpent >= data.profile.monthlyBudget * 0.85) {
+    } else if (data.profile.monthlyBudget > 0 && netSpent >= data.profile.monthlyBudget * 0.85) {
       alerts.push({
         id: 'budget-near',
         title: 'Approaching monthly budget limit',
-        detail: `${Math.round((totalSpent / data.profile.monthlyBudget) * 100)}% of budget used.`,
+        detail: `${Math.round((netSpent / data.profile.monthlyBudget) * 100)}% of budget used.`,
         to: '/app/expenses',
       });
     }
@@ -306,8 +327,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   return (
     <div className="min-h-screen bg-[var(--pb-bg)] text-[var(--pb-text-primary)]">
       {/* Fixed Header */}
-      <header className="no-print fixed inset-x-0 top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-3 sm:px-5">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="no-print fixed inset-x-0 top-0 z-30 flex h-16 items-center justify-between gap-1 sm:gap-2 border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 sm:px-5">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setCollapsed((v) => !v)}
@@ -317,11 +338,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             {collapsed ? <ChevronRight className="h-5 w-5" /> : <ChevronLeft className="h-5 w-5" />}
           </button>
 
-          <Link to="/app" className="flex items-center gap-2.5 min-w-0">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#087F5B] text-lg font-extrabold text-white shadow-sm">
+          <Link to="/app" aria-label="PaisaBachao Home" className="flex items-center gap-2 min-w-0">
+            <span className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl bg-[#087F5B] text-base sm:text-lg font-extrabold text-white shadow-sm">
               ₹
             </span>
-            <div className="min-w-0 leading-tight">
+            <div className="hidden min-[440px]:block min-w-0 leading-tight">
               <div className="truncate text-base font-extrabold tracking-tight">
                 PaisaBachao
               </div>
@@ -366,7 +387,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </div>
 
         {/* Right Controls */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {/* Easy Mode Quick Pill */}
           <button
             type="button"
@@ -394,6 +415,22 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </button>
           ) : null}
 
+          {/* Compact Mobile Voice Mic Shortcut alongside + Add (44px button, 20px icon) */}
+          <button
+            type="button"
+            onClick={() => setVoiceSheetOpen(true)}
+            aria-label={
+              lang === 'hi'
+                ? 'बोलकर एंट्री करें'
+                : lang === 'gu'
+                  ? 'બોલીને એન્ટ્રી કરો'
+                  : 'Bolkar Entry Karein — start voice entry'
+            }
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--pb-mic-accent,#E65100)] text-white shadow-sm hover:opacity-95 active:scale-95 lg:hidden"
+          >
+            <Mic className="h-5 w-5" aria-hidden="true" />
+          </button>
+
           {/* Visible Quick + Add Action (Mobile & Desktop) */}
           <button
             type="button"
@@ -407,9 +444,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     ? 'Add expense ya income'
                     : 'Add expense or income'
             }
-            className="inline-flex h-12 min-w-[48px] items-center justify-center gap-1 rounded-xl bg-[#087F5B] px-3 text-xs font-extrabold text-white shadow-sm hover:bg-[#065F46]"
+            className="inline-flex h-11 sm:h-12 min-w-[44px] sm:min-w-[48px] items-center justify-center gap-1 rounded-xl bg-[#087F5B] px-2.5 sm:px-3 text-xs font-extrabold text-white shadow-sm hover:bg-[#065F46]"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-4 w-4" aria-hidden="true" />
             <span className="hidden sm:inline">Add</span>
           </button>
 
@@ -433,7 +470,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               void updateProfile({ preferredLanguage: nextLang });
             }}
             aria-label="Switch language"
-            className="flex h-12 min-w-[48px] items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold sm:hidden"
+            className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-1 text-xs font-bold sm:hidden"
           >
             {lang === 'hi' ? 'हिं' : lang === 'hg' ? 'HG' : lang === 'gu' ? 'ગુ' : 'EN'}
           </button>
@@ -468,7 +505,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 setProfileOpen(false);
               }}
               aria-label="Notifications"
-              className="relative flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--pb-border)] hover:bg-[var(--pb-surface-muted)]"
+              className="relative flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-xl border border-[var(--pb-border)] hover:bg-[var(--pb-surface-muted)]"
             >
               <Bell className="h-4 w-4" />
               {notifications.length > 0 ? (
@@ -526,7 +563,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 setNotifOpen(false);
               }}
               aria-label="Profile menu"
-              className="flex h-12 min-w-[48px] items-center justify-center gap-2 rounded-xl border border-[var(--pb-border)] px-2.5 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
+              className="flex h-11 min-w-[44px] sm:h-12 sm:min-w-[48px] items-center justify-center gap-2 rounded-xl border border-[var(--pb-border)] px-2 sm:px-2.5 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
             >
               <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#087F5B] text-xs font-extrabold text-white">
                 {(profileDisplayName || 'P').charAt(0).toUpperCase()}
@@ -659,8 +696,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       </aside>
 
       {/* Main Content Area */}
-      <main className={`pt-16 pb-28 lg:pb-10 ${collapsed ? 'lg:pl-20' : 'lg:pl-64'}`}>
-        <div className="mx-auto max-w-5xl px-3.5 py-4 sm:px-6 sm:py-6 space-y-5">
+      <main className={`pt-16 pb-[84px] lg:pb-10 ${collapsed ? 'lg:pl-20' : 'lg:pl-64'}`}>
+        <div className="mx-auto max-w-5xl px-2.5 py-2.5 sm:px-6 sm:py-5 space-y-3 sm:space-y-4">
           {/* Honest Offline / Sync Banner when offline or pending items exist */}
           {(!isOnline || (user && pendingSyncCount > 0)) ? (
             <div
@@ -875,10 +912,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </div>
       </main>
 
-      {/* Mobile 5-Destination Bottom Navigation: Home | Transactions | Voice Mic | Reports | More */}
+      {/* Mobile 4-Destination Bottom Navigation: Home | Transactions | Reports | More (no oversized floating Mic circle) */}
       <nav
         aria-label="Mobile navigation"
-        className="no-print fixed inset-x-0 bottom-0 z-30 grid h-[70px] grid-cols-5 items-center border-t border-[var(--pb-border)] bg-[var(--pb-surface)] px-1 pb-safe-bottom shadow-[0_-4px_20px_rgba(0,0,0,0.06)] lg:hidden"
+        className="no-print fixed inset-x-0 bottom-0 z-30 grid h-[68px] grid-cols-4 items-center border-t border-[var(--pb-border)] bg-[var(--pb-surface)] px-1 pb-safe-bottom shadow-[0_-4px_20px_rgba(0,0,0,0.06)] lg:hidden"
       >
         <NavLink
           to="/app"
@@ -893,33 +930,27 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <span>{t(lang, 'homeTab')}</span>
         </NavLink>
 
-        <NavLink
-          to="/app/expenses"
-          className={({ isActive }) =>
-            `relative flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-bold ${
-              isActive ? 'text-[#087F5B] dark:text-emerald-300' : 'text-[var(--pb-text-secondary)]'
-            }`
-          }
-        >
-          <ReceiptIndianRupee className="h-5 w-5" />
-          {pendingReviewCount > 0 ? (
-            <span className="absolute right-2 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] px-1 text-[9px] font-extrabold text-white">
-              {pendingReviewCount}
-            </span>
-          ) : null}
-          <span className="truncate max-w-[68px]">{t(lang, 'expensesTab')}</span>
-        </NavLink>
-
-        {/* Central Prominent Voice Microphone Button */}
-        <div className="flex items-center justify-center">
-          <button
-            type="button"
-            onClick={() => setVoiceSheetOpen(true)}
-            aria-label="Bolkar Entry Karein"
-            className="-mt-5 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] text-white shadow-lg ring-4 ring-[var(--pb-bg)] transition-transform hover:opacity-95 active:scale-95"
+        <div className="relative flex items-center justify-center">
+          <NavLink
+            to="/app/expenses"
+            className={({ isActive }) =>
+              `flex min-h-[48px] w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-bold ${
+                isActive ? 'text-[#087F5B] dark:text-emerald-300' : 'text-[var(--pb-text-secondary)]'
+              }`
+            }
           >
-            <Mic className="h-7 w-7" />
-          </button>
+            <ReceiptIndianRupee className="h-5 w-5" />
+            <span className="truncate max-w-[74px]">{t(lang, 'expensesTab')}</span>
+          </NavLink>
+          {pendingReviewCount > 0 ? (
+            <Link
+              to="/app/expenses?tab=review"
+              aria-label={`Review ${pendingReviewCount} pending transaction alerts`}
+              className="absolute right-1.5 top-0.5 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] px-1 text-[10px] font-extrabold text-white shadow-sm ring-2 ring-[var(--pb-surface)] hover:scale-105"
+            >
+              {pendingReviewCount}
+            </Link>
+          ) : null}
         </div>
 
         <NavLink
@@ -974,14 +1005,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       {/* Central Add Bottom Action Sheet */}
       {addSheetOpen ? (
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Quick Add Menu"
           className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60"
           onClick={() => setAddSheetOpen(false)}
         >
           <div
-            className="w-full max-w-lg rounded-t-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-5 pb-safe-bottom space-y-3"
+            ref={addSheetRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Quick Add Menu"
+            tabIndex={-1}
+            className="w-full max-w-lg rounded-t-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-5 pb-safe-bottom space-y-3 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -1060,7 +1093,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           onClick={() => setMobileMoreOpen(false)}
         >
           <div
-            className="absolute inset-x-0 bottom-0 max-h-[88vh] overflow-y-auto rounded-t-3xl border-t border-[var(--pb-border)] bg-[var(--pb-surface)] p-5 pb-safe-bottom space-y-5"
+            ref={mobileMoreRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t(lang, 'allToolsTitle')}
+            tabIndex={-1}
+            className="absolute inset-x-0 bottom-0 max-h-[88vh] overflow-y-auto rounded-t-3xl border-t border-[var(--pb-border)] bg-[var(--pb-surface)] p-5 pb-safe-bottom space-y-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -1176,6 +1214,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
       <VoiceEntrySheet
         open={voiceSheetOpen}
+        autoStartListening
         onClose={() => setVoiceSheetOpen(false)}
       />
     </div>

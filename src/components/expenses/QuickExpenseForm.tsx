@@ -10,9 +10,10 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { useData } from '@/context/DataContext';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { AmountCalculatorInput } from '@/components/expenses/AmountCalculatorInput';
 import { evaluateAmountExpression } from '@/lib/amountCalculator';
-import { formatMoneyClean, todayIso } from '@/lib/format';
+import { formatMoneyClean, formatShortIndianDate, todayIso } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import { PAYMENT_METHODS, type ExpenseEntry, type PaymentMethod, type TransactionType } from '@/types/domain';
 
@@ -65,10 +66,22 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [confirmCancelEditOpen, setConfirmCancelEditOpen] = useState(false);
   const [lastPayload, setLastPayload] = useState<{
     editingId: string | null;
     payload: Omit<ExpenseEntry, 'id'>;
   } | null>(null);
+
+  const isEditingDirty = Boolean(
+    editingExpense &&
+      (amount !== String(editingExpense.amount) ||
+        description !== editingExpense.description ||
+        category !== editingExpense.category ||
+        paymentMethod !== (editingExpense.paymentMethod || 'upi') ||
+        transactionType !== (editingExpense.transactionType || 'expense') ||
+        date !== editingExpense.date ||
+        notes !== (editingExpense.notes || '')),
+  );
 
   useEffect(() => {
     if (editingExpense) {
@@ -154,6 +167,9 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       setIsRecurring(false);
       setNextDueDate('');
       onSaved?.(summary);
+      requestAnimationFrame(() => {
+        amountInputRef.current?.focus({ preventScroll: true });
+      });
     } finally {
       submittingRef.current = false;
       setSaving(false);
@@ -229,7 +245,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         }
       }}
       noValidate
-      className="pb-card p-4 sm:p-6 space-y-4"
+      className="pb-card scroll-mt-20 p-3.5 sm:p-4 space-y-3"
     >
       {!compactHeader ? (
         <div className="flex items-center justify-between gap-2">
@@ -279,15 +295,32 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         </div>
       ) : null}
 
-      {/* Amount + Quick Chips + Note */}
+      {/* Amount + Date + Quick Chips + Note */}
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
-          <label
-            htmlFor="quick-expense-amount"
-            className="mb-1.5 block text-xs font-semibold text-[var(--pb-text-secondary)]"
-          >
-            {t(lang, 'amountLabel')}
-          </label>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <label
+              htmlFor="quick-expense-amount"
+              className="block text-xs font-semibold text-[var(--pb-text-secondary)]"
+            >
+              {t(lang, 'amountLabel')}
+            </label>
+            <label
+              htmlFor="quick-expense-date-inline"
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2 text-xs font-bold text-[var(--pb-text-primary)] hover:border-[#087F5B]"
+            >
+              <span className="sr-only">{t(lang, 'dateLabel')}</span>
+              <span>{date === today ? t(lang, 'todayLabel') : formatShortIndianDate(date)}</span>
+              <input
+                id="quick-expense-date-inline"
+                type="date"
+                aria-label={t(lang, 'dateLabel')}
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-[106px] bg-transparent text-[11px] font-semibold text-[var(--pb-text-secondary)] focus:outline-none"
+              />
+            </label>
+          </div>
           <AmountCalculatorInput
             id="quick-expense-amount"
             variant="form"
@@ -312,7 +345,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
                   setAmount(v);
                   setAmountError(null);
                 }}
-                className="min-h-[38px] rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2.5 text-xs font-bold hover:border-[#087F5B]"
+                className="min-h-[44px] rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2.5 text-xs font-bold hover:border-[#087F5B]"
               >
                 ₹{val}
               </button>
@@ -333,7 +366,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder={notePlaceholder}
-            className="pb-input"
+            className="pb-input scroll-mt-20"
           />
           <div className="mt-2 flex flex-wrap gap-1.5">
             {PAYMENT_METHODS.slice(0, 4).map((pm) => (
@@ -341,7 +374,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
                 key={pm.id}
                 type="button"
                 onClick={() => setPaymentMethod(pm.id)}
-                className={`min-h-[38px] rounded-lg border px-2.5 text-xs font-semibold ${
+                className={`min-h-[44px] rounded-lg border px-2.5 text-xs font-semibold ${
                   paymentMethod === pm.id
                     ? 'border-[#087F5B] bg-[#087F5B] text-white'
                     : 'border-[var(--pb-border)] bg-[var(--pb-surface)]'
@@ -355,17 +388,11 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       </div>
 
       {/* Category Pills */}
-      <div>
+      <div id="quick-expense-categories" className="scroll-mt-20">
         <div className="mb-1.5 flex items-center justify-between text-xs text-[var(--pb-text-secondary)]">
           <span className="font-semibold">{t(lang, 'categoryLabel')}</span>
           <span>
-            {date === today
-              ? lang === 'hi'
-                ? 'तारीख: आज'
-                : lang === 'hg'
-                  ? 'Date: Aaj'
-                  : 'Date: Today'
-              : `${t(lang, 'dateLabel')}: ${date}`}
+            {date === today ? `${t(lang, 'dateLabel')}: ${t(lang, 'todayLabel')}` : `${t(lang, 'dateLabel')}: ${date}`}
           </span>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -468,10 +495,11 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold">
+              <label htmlFor="expense-deal-discount" className="mb-1 block text-xs font-semibold">
                 Actual Deal Discount Saved (₹, optional)
               </label>
               <input
+                id="expense-deal-discount"
                 type="number"
                 min={0}
                 step="0.01"
@@ -483,8 +511,9 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold">Notes (optional)</label>
+              <label htmlFor="expense-extra-notes" className="mb-1 block text-xs font-semibold">Notes (optional)</label>
               <input
+                id="expense-extra-notes"
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
@@ -494,8 +523,9 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
             </div>
 
             <div className="sm:col-span-2 flex flex-col justify-center gap-2">
-              <label className="inline-flex min-h-[44px] items-center gap-2 text-sm font-medium">
+              <label htmlFor="expense-recurring-toggle" className="inline-flex min-h-[44px] items-center gap-2 text-sm font-medium">
                 <input
+                  id="expense-recurring-toggle"
                   type="checkbox"
                   checked={isRecurring}
                   onChange={(e) => setIsRecurring(e.target.checked)}
@@ -506,6 +536,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
               {isRecurring ? (
                 <div className="flex flex-wrap gap-2">
                   <select
+                    aria-label="Recurrence frequency"
                     value={recurrenceInterval}
                     onChange={(e) =>
                       setRecurrenceInterval(
@@ -553,6 +584,10 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
           <button
             type="button"
             onClick={() => {
+              if (isEditingDirty) {
+                setConfirmCancelEditOpen(true);
+                return;
+              }
               rawAmountRef.current = '';
               setDescription('');
               setAmount('');
@@ -570,6 +605,29 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
           </button>
         ) : null}
       </div>
+
+      <ConfirmDialog
+        open={confirmCancelEditOpen}
+        title={t(lang, 'unsavedDraftTitle')}
+        description={t(lang, 'unsavedDraftDesc')}
+        confirmLabel={t(lang, 'discardDraft')}
+        cancelLabel={t(lang, 'keepEditing')}
+        destructive
+        onCancel={() => setConfirmCancelEditOpen(false)}
+        onConfirm={() => {
+          setConfirmCancelEditOpen(false);
+          rawAmountRef.current = '';
+          setDescription('');
+          setAmount('');
+          setAmountError(null);
+          setDate(today);
+          setIsRecurring(false);
+          setNextDueDate('');
+          setErrorBanner(null);
+          setSavedBanner(null);
+          onCancelEdit?.();
+        }}
+      />
     </form>
   );
 };

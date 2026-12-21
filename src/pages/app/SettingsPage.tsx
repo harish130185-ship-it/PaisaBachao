@@ -15,6 +15,12 @@ import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { useTheme } from '@/context/ThemeContext';
 import { usePwaInstall } from '@/lib/pwaInstall';
+import {
+  buildCloudRestorePreview,
+  parseBackupJsonToState,
+  type CloudRestorePreview,
+  type CloudRestoreResult,
+} from '@/lib/backupRestore';
 import type { CurrencyCode, LanguageCode, ThemeMode } from '@/types/domain';
 
 export const SettingsPage: React.FC = () => {
@@ -23,7 +29,7 @@ export const SettingsPage: React.FC = () => {
     data,
     updateProfile,
     exportAllPersonalData,
-    restoreFromBackupJson,
+    restoreCloudMerge,
     pushToast,
   } = useData();
   const { theme, setTheme } = useTheme();
@@ -46,6 +52,12 @@ export const SettingsPage: React.FC = () => {
   const [pinEnabled, setPinEnabled] = useState<boolean>(() => Boolean(loadAppLockConfig()));
   const [newPin, setNewPin] = useState('');
   const [autoLockMin, setAutoLockMin] = useState<number>(() => loadAppLockConfig()?.autoLockMinutes ?? 2);
+  const [jsonRestorePreview, setJsonRestorePreview] = useState<{
+    fileName: string;
+    preview: CloudRestorePreview;
+  } | null>(null);
+  const [jsonRestoring, setJsonRestoring] = useState(false);
+  const [jsonRestoreResult, setJsonRestoreResult] = useState<CloudRestoreResult | null>(null);
   const biometricCapable = isBiometricPlatformAvailable();
 
   // Sync local inputs whenever profile hydrates asynchronously
@@ -91,11 +103,61 @@ export const SettingsPage: React.FC = () => {
 
   const handleImportFile = async (file: File | undefined) => {
     if (!file) return;
+    setJsonRestoreResult(null);
     try {
       const text = await file.text();
-      await restoreFromBackupJson(text);
+      const { state, sourceSchema } = parseBackupJsonToState(text, user?.id ?? 'guest');
+      const preview = buildCloudRestorePreview(state, data, sourceSchema);
+      setJsonRestorePreview({ fileName: file.name, preview });
     } catch (err) {
+      setJsonRestorePreview(null);
       pushToast(err instanceof Error ? err.message : 'Invalid backup JSON file.', 'error');
+    }
+  };
+
+  const handleConfirmJsonRestore = async () => {
+    if (!jsonRestorePreview || jsonRestoring) return;
+    setJsonRestoring(true);
+    setJsonRestoreResult(null);
+    try {
+      const res = await restoreCloudMerge(jsonRestorePreview.preview.incoming);
+      setJsonRestoreResult(res);
+      if (res.status === 'verified') {
+        setJsonRestorePreview(null);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Backup restore failed.';
+      setJsonRestoreResult({
+        status: 'error',
+        verifiedCounts: {
+          categories: 0,
+          accounts: 0,
+          udharEntries: 0,
+          recurringRules: 0,
+          incomes: 0,
+          expenses: 0,
+          goals: 0,
+          billReminders: 0,
+          billHistory: 0,
+          shoppingLists: 0,
+          shoppingItems: 0,
+          storeConfigs: 0,
+          priceQuotes: 0,
+          savedComparisons: 0,
+          wishlist: 0,
+          rechargePlans: 0,
+          offers: 0,
+        },
+        totalVerified: 0,
+        failedCount: 1,
+        missingTables: [],
+        udharConflicts: [],
+        errors: [msg],
+        message: msg,
+      });
+      pushToast(msg, 'error');
+    } finally {
+      setJsonRestoring(false);
     }
   };
 
@@ -109,12 +171,13 @@ export const SettingsPage: React.FC = () => {
           </p>
         </div>
 
-        <form onSubmit={handleSaveProfile} className="pb-card p-6 space-y-5">
+        <form onSubmit={handleSaveProfile} className="pb-card p-3.5 sm:p-5 space-y-3.5">
           <h2 className="pb-heading-section">Profile & Preferences</h2>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-semibold">Full Name</label>
+              <label htmlFor="settings-name" className="mb-1 block text-xs font-semibold">Full Name</label>
               <input
+                id="settings-name"
                 type="text"
                 required
                 value={name}
@@ -123,8 +186,9 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Email</label>
+              <label htmlFor="settings-email" className="mb-1 block text-xs font-semibold">Email</label>
               <input
+                id="settings-email"
                 type="text"
                 disabled
                 value={user?.email || 'Guest Mode (No email linked)'}
@@ -132,8 +196,9 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">City (Optional)</label>
+              <label htmlFor="settings-city" className="mb-1 block text-xs font-semibold">City (Optional)</label>
               <input
+                id="settings-city"
                 type="text"
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
@@ -142,8 +207,9 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">6-Digit PIN Code (Optional)</label>
+              <label htmlFor="settings-pincode" className="mb-1 block text-xs font-semibold">6-Digit PIN Code (Optional)</label>
               <input
+                id="settings-pincode"
                 type="text"
                 maxLength={6}
                 value={pinCode}
@@ -153,19 +219,21 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Monthly Budget</label>
+              <label htmlFor="settings-budget" className="mb-1 block text-xs font-semibold">Monthly Budget</label>
               <input
+                id="settings-budget"
                 type="number"
                 min={0}
-                step={100}
+                step="0.01"
                 value={monthlyBudget}
                 onChange={(e) => setMonthlyBudget(e.target.value)}
                 className="pb-input"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Timezone</label>
+              <label htmlFor="settings-timezone" className="mb-1 block text-xs font-semibold">Timezone</label>
               <select
+                id="settings-timezone"
                 value={timezone}
                 onChange={(e) => setTimezone(e.target.value)}
                 className="pb-input"
@@ -175,8 +243,9 @@ export const SettingsPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Currency (INR default)</label>
+              <label htmlFor="settings-currency" className="mb-1 block text-xs font-semibold">Currency (INR default)</label>
               <select
+                id="settings-currency"
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
                 className="pb-input"
@@ -196,6 +265,7 @@ export const SettingsPage: React.FC = () => {
                 <option value="en">English</option>
                 <option value="hi">हिंदी</option>
                 <option value="hg">Hinglish</option>
+                <option value="gu">ગુજરાતી</option>
               </select>
             </div>
             <div className="sm:col-span-2">
@@ -338,28 +408,39 @@ export const SettingsPage: React.FC = () => {
               </button>
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="password"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder="4–6 digit PIN"
-                value={newPin}
-                onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                className="pb-input max-w-[160px] text-sm"
-              />
-              <select
-                value={autoLockMin}
-                onChange={(e) => setAutoLockMin(Number(e.target.value))}
-                className="pb-input max-w-[180px] text-sm"
-                aria-label="Auto-lock timeout"
-              >
-                <option value={0}>Immediate on reopen</option>
-                <option value={1}>After 1 min</option>
-                <option value={2}>After 2 mins</option>
-                <option value={5}>After 5 mins</option>
-                <option value={15}>After 15 mins</option>
-              </select>
+            <div className="flex flex-wrap items-end gap-2">
+              <div>
+                <label htmlFor="settings-new-pin" className="mb-1 block text-xs font-semibold">
+                  4–6 digit PIN
+                </label>
+                <input
+                  id="settings-new-pin"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="4–6 digit PIN"
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className="pb-input max-w-[160px] text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="settings-autolock" className="mb-1 block text-xs font-semibold">
+                  Auto-lock timeout
+                </label>
+                <select
+                  id="settings-autolock"
+                  value={autoLockMin}
+                  onChange={(e) => setAutoLockMin(Number(e.target.value))}
+                  className="pb-input max-w-[180px] text-sm"
+                >
+                  <option value={0}>Immediate on reopen</option>
+                  <option value={1}>After 1 min</option>
+                  <option value={2}>After 2 mins</option>
+                  <option value={5}>After 5 mins</option>
+                  <option value={15}>After 15 mins</option>
+                </select>
+              </div>
               <button
                 type="button"
                 disabled={newPin.length < 4}
@@ -382,12 +463,13 @@ export const SettingsPage: React.FC = () => {
         </section>
 
         {/* Export & Backup Restore */}
-        <div className="pb-card p-6 space-y-4">
+        <div className="pb-card p-3.5 sm:p-5 space-y-3.5">
           <h2 className="pb-heading-section">Personal Data Export & Backup Restore</h2>
           <p className="text-xs text-[var(--pb-text-secondary)]">
-            Export all your personal data as JSON or restore from a PaisaBachao V1/V2/V3 backup file.
+            Export all your personal data as JSON or restore from a PaisaBachao V1/V2/V3/V4 backup file.
+            {user ? ' Signed-in restore merges missing records into Supabase with read-back verification.' : ''}
           </p>
-          <div className="flex flex-wrap gap-3">
+          <div className="flex flex-wrap gap-2.5">
             <button type="button" onClick={exportAllPersonalData} className="pb-btn-secondary">
               <Download className="h-4 w-4" /> Export Data (JSON)
             </button>
@@ -395,9 +477,12 @@ export const SettingsPage: React.FC = () => {
               <Upload className="h-4 w-4" /> Restore Backup JSON
               <input
                 type="file"
-                accept="application/json"
+                accept="application/json,.json"
                 className="hidden"
-                onChange={(e) => void handleImportFile(e.target.files?.[0])}
+                onChange={(e) => {
+                  void handleImportFile(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
               />
             </label>
             <button
@@ -408,6 +493,65 @@ export const SettingsPage: React.FC = () => {
               <RotateCcw className="h-4 w-4" /> Setup Wizard
             </button>
           </div>
+
+          {jsonRestoreResult ? (
+            <div
+              role={jsonRestoreResult.status === 'verified' ? 'status' : 'alert'}
+              className={`rounded-xl border p-3 text-xs font-medium ${
+                jsonRestoreResult.status === 'verified'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100'
+                  : jsonRestoreResult.status === 'needs_review' || jsonRestoreResult.status === 'offline'
+                    ? 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100'
+                    : 'border-red-300 bg-red-50 text-red-950 dark:border-red-800 dark:bg-red-950/40 dark:text-red-100'
+              }`}
+            >
+              {jsonRestoreResult.message}
+            </div>
+          ) : null}
+
+          {jsonRestorePreview ? (
+            <div className="rounded-xl border border-[#087F5B]/40 bg-emerald-50/60 p-3.5 text-xs space-y-2 dark:bg-emerald-950/30">
+              <div className="font-extrabold">Restore Preview: {jsonRestorePreview.fileName}</div>
+              <div>
+                {jsonRestorePreview.preview.totalNew} new record(s) to restore •{' '}
+                {jsonRestorePreview.preview.totalSkipped} duplicate(s) skipped
+                {jsonRestorePreview.preview.udharConflicts.length > 0
+                  ? ` • ${jsonRestorePreview.preview.udharConflicts.length} Udhar conflict(s) (Needs review — will NOT overwrite cloud)`
+                  : ''}
+              </div>
+              <div className="text-[11px] text-[var(--pb-text-secondary)]">
+                Expenses: +{jsonRestorePreview.preview.newCounts.expenses} • Incomes: +
+                {jsonRestorePreview.preview.newCounts.incomes} • Accounts: +
+                {jsonRestorePreview.preview.newCounts.accounts} • Udhar: +
+                {jsonRestorePreview.preview.newCounts.udharEntries} • Bills: +
+                {jsonRestorePreview.preview.newCounts.billReminders} • Recurring: +
+                {jsonRestorePreview.preview.newCounts.recurringRules} • Goals: +
+                {jsonRestorePreview.preview.newCounts.goals}
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={jsonRestoring}
+                  onClick={() => void handleConfirmJsonRestore()}
+                  className="pb-btn-primary min-h-[44px] px-4 text-xs"
+                >
+                  {jsonRestoring
+                    ? 'Verifying & Restoring…'
+                    : user
+                      ? 'Restore Missing to Cloud (Merge)'
+                      : 'Merge Backup Locally'}
+                </button>
+                <button
+                  type="button"
+                  disabled={jsonRestoring}
+                  onClick={() => setJsonRestorePreview(null)}
+                  className="pb-btn-secondary min-h-[44px] px-3 text-xs"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
 
         {/* Account Deletion */}

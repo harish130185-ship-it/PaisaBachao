@@ -63,7 +63,9 @@ export const FamilyPage: React.FC = () => {
   const monthlyExpenses = useMemo(
     () =>
       data.expenses.filter(
-        (e) => e.date.startsWith(monthPrefix) && (e.transactionType ?? 'expense') === 'expense',
+        (e) =>
+          e.date.startsWith(monthPrefix) &&
+          ((e.transactionType ?? 'expense') === 'expense' || e.transactionType === 'refund'),
       ),
     [data.expenses, monthPrefix],
   );
@@ -72,10 +74,22 @@ export const FamilyPage: React.FC = () => {
   const privatePersonalExpenses = monthlyExpenses.filter((e) => e.visibility === 'private');
 
   const sharedTotal = fromPaise(
-    sharedFamilyExpenses.reduce((s, e) => s + toPaise(e.amount), 0),
+    Math.max(
+      0,
+      sharedFamilyExpenses.reduce(
+        (s, e) => s + (e.transactionType === 'refund' ? -toPaise(e.amount) : toPaise(e.amount)),
+        0,
+      ),
+    ),
   );
   const privateTotal = fromPaise(
-    privatePersonalExpenses.reduce((s, e) => s + toPaise(e.amount), 0),
+    Math.max(
+      0,
+      privatePersonalExpenses.reduce(
+        (s, e) => s + (e.transactionType === 'refund' ? -toPaise(e.amount) : toPaise(e.amount)),
+        0,
+      ),
+    ),
   );
 
   const myMemberRecord = data.familyGroup?.members.find((m) => m.userId === user?.id);
@@ -89,10 +103,12 @@ export const FamilyPage: React.FC = () => {
   const contributorBreakdown = useMemo(() => {
     const map = new Map<string, number>();
     for (const e of sharedFamilyExpenses) {
-      map.set(e.memberLabel, (map.get(e.memberLabel) ?? 0) + toPaise(e.amount));
+      const delta = e.transactionType === 'refund' ? -toPaise(e.amount) : toPaise(e.amount);
+      map.set(e.memberLabel, (map.get(e.memberLabel) ?? 0) + delta);
     }
     return Array.from(map.entries())
-      .map(([name, paise]) => ({ name, amount: fromPaise(paise) }))
+      .map(([name, paise]) => ({ name, amount: fromPaise(Math.max(0, paise)) }))
+      .filter((c) => c.amount > 0)
       .sort((a, b) => b.amount - a.amount);
   }, [sharedFamilyExpenses]);
 

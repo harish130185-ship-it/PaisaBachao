@@ -14,7 +14,6 @@ import {
   toPaise,
 } from '@/lib/finance';
 import {
-  csvEscape,
   currentMonthPrefix,
   downloadTextFile,
   formatIndianDate,
@@ -22,6 +21,7 @@ import {
   formatMoneyClean,
   todayIso,
 } from '@/lib/format';
+import { buildReconciledReportExport, getMonthDateRange } from '@/lib/reportExports';
 import { downloadXlsxFile } from '@/lib/xlsxExport';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 
@@ -74,6 +74,8 @@ export const ReportsPage: React.FC = () => {
   const [customStart, setCustomStart] = useState(`${curMonth}-01`);
   const [customEnd, setCustomEnd] = useState(today);
   const [drillCategory, setDrillCategory] = useState<string | null>(null);
+
+  const customDatesReversed = preset === 'custom' && Boolean(customStart && customEnd && customStart > customEnd);
 
   const { startDate, endDate, rangeLabel, budgetForPeriod, budgetNote } = useMemo(() => {
     if (preset === 'today') {
@@ -151,21 +153,36 @@ export const ReportsPage: React.FC = () => {
       };
     }
     if (preset === 'custom') {
+      const normStart = customStart <= customEnd ? customStart : customEnd;
+      const normEnd = customStart <= customEnd ? customEnd : customStart;
+      const maybeMonth = normStart.slice(0, 7);
+      const isSingleMonth =
+        normStart.slice(0, 7) === normEnd.slice(0, 7) &&
+        normStart === getMonthDateRange(maybeMonth).startDate &&
+        normEnd === getMonthDateRange(maybeMonth).endDate;
+      const bRes = isSingleMonth ? resolveMonthlyBudget(data.profile, maybeMonth) : null;
       return {
-        startDate: customStart <= customEnd ? customStart : customEnd,
-        endDate: customStart <= customEnd ? customEnd : customStart,
-        rangeLabel: `${formatIndianDate(customStart, tz)} – ${formatIndianDate(customEnd, tz)}`,
-        budgetForPeriod: null as number | null,
-        budgetNote: null as string | null,
+        startDate: normStart,
+        endDate: normEnd,
+        rangeLabel: `${formatIndianDate(normStart, tz)} – ${formatIndianDate(normEnd, tz)}`,
+        budgetForPeriod: bRes && bRes.source !== 'unavailable' ? bRes.amount : null,
+        budgetNote:
+          bRes && bRes.source === 'unavailable'
+            ? 'Historical budget was not recorded for this month.'
+            : null,
       };
     }
+    const curRange = getMonthDateRange(curMonth);
     const res = resolveMonthlyBudget(data.profile, curMonth);
     return {
-      startDate: `${curMonth}-01`,
-      endDate: `${curMonth}-31`,
-      rangeLabel: `This Month (${curMonth})`,
-      budgetForPeriod: res.amount,
-      budgetNote: null as string | null,
+      startDate: curRange.startDate,
+      endDate: curRange.endDate,
+      rangeLabel: `This Month (${formatIndianDate(curRange.startDate, tz)} – ${formatIndianDate(curRange.endDate, tz)})`,
+      budgetForPeriod: res.source === 'unavailable' ? null : res.amount,
+      budgetNote:
+        res.source === 'unavailable'
+          ? 'Historical budget was not recorded for this month.'
+          : null,
     };
   }, [preset, today, tz, curMonth, customStart, customEnd, data.profile]);
 
@@ -208,24 +225,30 @@ export const ReportsPage: React.FC = () => {
   const memberTotals = useMemo(() => {
     const map = new Map<string, number>();
     for (const e of report.filteredExpenses) {
-      if ((e.transactionType ?? 'expense') !== 'expense') continue;
+      const tx = e.transactionType ?? 'expense';
+      if (tx !== 'expense' && tx !== 'refund') continue;
       const k = e.memberLabel || 'Self';
-      map.set(k, (map.get(k) ?? 0) + toPaise(e.amount));
+      const delta = tx === 'refund' ? -toPaise(e.amount) : toPaise(e.amount);
+      map.set(k, (map.get(k) ?? 0) + delta);
     }
     return Array.from(map.entries())
-      .map(([name, p]) => ({ name, amount: fromPaise(p) }))
+      .map(([name, p]) => ({ name, amount: fromPaise(Math.max(0, p)) }))
+      .filter((m) => m.amount > 0)
       .sort((a, b) => b.amount - a.amount);
   }, [report.filteredExpenses]);
 
   const merchantTotals = useMemo(() => {
     const map = new Map<string, number>();
     for (const e of report.filteredExpenses) {
-      if ((e.transactionType ?? 'expense') !== 'expense') continue;
+      const tx = e.transactionType ?? 'expense';
+      if (tx !== 'expense' && tx !== 'refund') continue;
       const k = e.merchant || e.description || 'Unknown';
-      map.set(k, (map.get(k) ?? 0) + toPaise(e.amount));
+      const delta = tx === 'refund' ? -toPaise(e.amount) : toPaise(e.amount);
+      map.set(k, (map.get(k) ?? 0) + delta);
     }
     return Array.from(map.entries())
-      .map(([name, p]) => ({ name, amount: fromPaise(p) }))
+      .map(([name, p]) => ({ name, amount: fromPaise(Math.max(0, p)) }))
+      .filter((m) => m.amount > 0)
       .sort((a, b) => b.amount - a.amount)
       .slice(0, 12);
   }, [report.filteredExpenses]);
@@ -233,11 +256,14 @@ export const ReportsPage: React.FC = () => {
   const dailyCalendar = useMemo(() => {
     const map = new Map<string, number>();
     for (const e of report.filteredExpenses) {
-      if ((e.transactionType ?? 'expense') !== 'expense') continue;
-      map.set(e.date, (map.get(e.date) ?? 0) + toPaise(e.amount));
+      const tx = e.transactionType ?? 'expense';
+      if (tx !== 'expense' && tx !== 'refund') continue;
+      const delta = tx === 'refund' ? -toPaise(e.amount) : toPaise(e.amount);
+      map.set(e.date, (map.get(e.date) ?? 0) + delta);
     }
     return Array.from(map.entries())
-      .map(([date, p]) => ({ date, amount: fromPaise(p) }))
+      .map(([date, p]) => ({ date, amount: fromPaise(Math.max(0, p)) }))
+      .filter((d) => d.amount > 0)
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [report.filteredExpenses]);
 
@@ -255,61 +281,58 @@ export const ReportsPage: React.FC = () => {
     for (let offset = 5; offset >= 0; offset--) {
       const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
       const prefix = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const spent = data.expenses
-        .filter((e) => e.date.startsWith(prefix) && (e.transactionType ?? 'expense') === 'expense')
-        .reduce((s, e) => s + e.amount, 0);
+      let netP = 0;
+      for (const e of data.expenses) {
+        if (!e.date.startsWith(prefix)) continue;
+        const tx = e.transactionType ?? 'expense';
+        if (tx === 'refund') netP -= toPaise(e.amount);
+        else if (tx === 'expense' || tx === 'interest') netP += toPaise(e.amount);
+      }
       const bRes = resolveMonthlyBudget(data.profile, prefix);
       out.push({
         month: d.toLocaleDateString('en-IN', { month: 'short' }),
-        spent,
+        spent: fromPaise(Math.max(0, netP)),
         budget: bRes.source === 'unavailable' ? 0 : bRes.amount,
       });
     }
     return out;
   }, [data.expenses, data.profile]);
 
+  const exportBundle = useMemo(
+    () =>
+      buildReconciledReportExport({
+        startDate,
+        endDate,
+        expenses: data.expenses,
+        incomes: data.incomes,
+        goals: data.goals,
+        budgetAmount: budgetForPeriod,
+      }),
+    [startDate, endDate, data.expenses, data.incomes, data.goals, budgetForPeriod],
+  );
+
+  const matchingIncomes = useMemo(
+    () =>
+      data.incomes.filter((i) => i.receivedDate >= startDate && i.receivedDate <= endDate),
+    [data.incomes, startDate, endDate],
+  );
+
   const handleExportCsv = () => {
-    const headers = ['Date', 'Description', 'Category', 'Type', 'Method', 'Member', 'Amount', 'DealSaved'];
-    const rows = report.filteredExpenses.map((e) =>
-      [
-        csvEscape(e.date),
-        csvEscape(e.description),
-        csvEscape(e.category),
-        csvEscape(e.transactionType || 'expense'),
-        csvEscape(e.paymentMethod || 'other'),
-        csvEscape(e.memberLabel || 'Self'),
-        csvEscape(e.amount.toFixed(2)),
-        csvEscape((e.dealSavedAmount ?? 0).toFixed(2)),
-      ].join(','),
-    );
     downloadTextFile(
       `paisabachao-report-${startDate}-to-${endDate}.csv`,
-      [headers.join(','), ...rows].join('\n'),
+      exportBundle.csvText,
       'text/csv;charset=utf-8;',
     );
-    pushToast('Report exported as CSV.', 'success');
+    pushToast('Reconciled CSV report (income, expenses, refunds & summary) downloaded.', 'success');
   };
 
   const handleExportXlsx = () => {
-    const rows = [
-      ['Date', 'Description', 'Category', 'Type', 'Method', 'Member', 'Amount (INR)', 'Deal Saved'],
-      ...report.filteredExpenses.map((e) => [
-        e.date,
-        e.description,
-        e.category,
-        e.transactionType || 'expense',
-        e.paymentMethod || 'other',
-        e.memberLabel || 'Self',
-        e.amount,
-        e.dealSavedAmount ?? 0,
-      ]),
-    ];
     downloadXlsxFile(
       `paisabachao-report-${startDate}-to-${endDate}.xlsx`,
-      'Transactions',
-      rows,
+      'Report',
+      exportBundle.xlsxRows,
     );
-    pushToast('Report exported as Excel (.xlsx).', 'success');
+    pushToast('Reconciled Excel (.xlsx) report downloaded.', 'success');
   };
 
   const handleExportJson = () => {
@@ -320,17 +343,12 @@ export const ReportsPage: React.FC = () => {
           exportedAt: new Date().toISOString(),
           range: { startDate, endDate, label: rangeLabel },
           summary: {
-            totalIncome: report.totalIncome,
-            netExpenses: report.netExpenses,
-            netBalance: report.netBalance,
-            transfersTotal: report.transfersTotal,
-            loansGivenTotal: report.loansGivenTotal,
-            loansReceivedTotal: report.loansReceivedTotal,
-            ccPaymentsTotal: report.ccPaymentsTotal,
+            ...exportBundle.summary,
             netWorth: netWorth.netWorth,
           },
           categoryTotals: report.categoryTotals,
           paymentMethodTotals: report.paymentMethodTotals,
+          incomes: matchingIncomes,
           transactions: report.filteredExpenses,
         },
         null,
@@ -340,6 +358,16 @@ export const ReportsPage: React.FC = () => {
     );
     pushToast('Report exported as JSON.', 'success');
   };
+
+  const budgetVariance =
+    budgetForPeriod !== null
+      ? fromPaise(toPaise(budgetForPeriod) - toPaise(report.netExpenses))
+      : null;
+  const isOverBudget = budgetVariance !== null && budgetVariance < 0;
+  const budgetUsedPct =
+    budgetForPeriod && budgetForPeriod > 0
+      ? Math.min(100, Math.round((report.netExpenses / budgetForPeriod) * 100))
+      : 0;
 
   return (
     <AppShell>
@@ -402,67 +430,143 @@ export const ReportsPage: React.FC = () => {
           </div>
 
           {preset === 'custom' ? (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-semibold">From</label>
-                <input
-                  type="date"
-                  value={customStart}
-                  onChange={(e) => setCustomStart(e.target.value)}
-                  className="pb-input"
-                />
+            <div className="space-y-2.5">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="reports-from-date" className="mb-1 block text-xs font-semibold">
+                    From date
+                  </label>
+                  <input
+                    id="reports-from-date"
+                    type="date"
+                    value={customStart}
+                    onChange={(e) => setCustomStart(e.target.value)}
+                    aria-invalid={customDatesReversed}
+                    className="pb-input"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="reports-to-date" className="mb-1 block text-xs font-semibold">
+                    To date
+                  </label>
+                  <input
+                    id="reports-to-date"
+                    type="date"
+                    value={customEnd}
+                    onChange={(e) => setCustomEnd(e.target.value)}
+                    aria-invalid={customDatesReversed}
+                    className="pb-input"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold">To</label>
-                <input
-                  type="date"
-                  value={customEnd}
-                  onChange={(e) => setCustomEnd(e.target.value)}
-                  className="pb-input"
-                />
-              </div>
+              {customDatesReversed ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100"
+                >
+                  <span>
+                    From date is after To date. Showing normalized range{' '}
+                    <strong>{formatIndianDate(startDate, tz)} – {formatIndianDate(endDate, tz)}</strong>.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prevStart = customStart;
+                      setCustomStart(customEnd);
+                      setCustomEnd(prevStart);
+                    }}
+                    className="rounded-lg border border-amber-400 bg-white px-2.5 py-1.5 font-bold text-amber-950 hover:bg-amber-100 dark:bg-slate-900 dark:text-amber-200"
+                  >
+                    Swap dates
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>
 
         {/* Summary KPI Cards */}
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="pb-card p-4">
-            <div className="text-xs font-bold uppercase text-[var(--pb-text-secondary)]">Total Income</div>
-            <div className="mt-1 text-2xl font-extrabold tabular-nums text-[#087F5B]">
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+          <div className="pb-card p-3 sm:p-4">
+            <div className="text-[11px] sm:text-xs font-bold uppercase text-[var(--pb-text-secondary)]">Total Income</div>
+            <div className="mt-1 text-lg sm:text-xl font-extrabold tabular-nums text-[#087F5B]">
               {formatMoneyClean(report.totalIncome, currency)}
             </div>
           </div>
-          <div className="pb-card p-4">
-            <div className="text-xs font-bold uppercase text-[var(--pb-text-secondary)]">Net Expenses</div>
-            <div className="mt-1 text-2xl font-extrabold tabular-nums text-[#C2413B]">
+          <div className="pb-card p-3 sm:p-4">
+            <div className="text-[11px] sm:text-xs font-bold uppercase text-[var(--pb-text-secondary)]">Net Expenses</div>
+            <div className="mt-1 text-lg sm:text-xl font-extrabold tabular-nums text-[#C2413B]">
               {formatMoneyClean(report.netExpenses, currency)}
             </div>
             {report.refundsTotal > 0 ? (
-              <div className="mt-0.5 text-xs text-[var(--pb-text-secondary)]">
-                Includes -{formatMoneyClean(report.refundsTotal, currency)} refunds
+              <div className="mt-0.5 text-[11px] text-[var(--pb-text-secondary)]">
+                After −{formatMoneyClean(report.refundsTotal, currency)} refund(s)
               </div>
             ) : null}
           </div>
-          <div className="pb-card p-4">
-            <div className="text-xs font-bold uppercase text-[var(--pb-text-secondary)]">Savings %</div>
-            <div className="mt-1 text-2xl font-extrabold tabular-nums">
+          <div className="pb-card p-3 sm:p-4">
+            <div className="text-[11px] sm:text-xs font-bold uppercase text-[var(--pb-text-secondary)]">Savings %</div>
+            <div className="mt-1 text-lg sm:text-xl font-extrabold tabular-nums">
               {savingsPct !== null ? `${savingsPct}%` : '—'}
             </div>
-            <div className="mt-0.5 text-xs text-[var(--pb-text-secondary)]">
+            <div className="mt-0.5 text-[11px] text-[var(--pb-text-secondary)] tabular-nums">
               Net: {formatMoneyClean(report.netBalance, currency)}
             </div>
           </div>
-          <div className="pb-card p-4">
-            <div className="text-xs font-bold uppercase text-[var(--pb-text-secondary)]">
-              {budgetForPeriod !== null ? 'Budget Remaining' : 'Net Worth'}
+          <div
+            className={`pb-card p-3 sm:p-4 ${
+              isOverBudget
+                ? 'border-red-300 bg-red-50/70 dark:border-red-800 dark:bg-red-950/35'
+                : ''
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs font-bold uppercase text-[var(--pb-text-secondary)]">
+              <span>
+                {budgetForPeriod !== null
+                  ? isOverBudget
+                    ? 'Over Budget'
+                    : 'Budget Remaining'
+                  : 'Net Worth'}
+              </span>
+              {isOverBudget ? (
+                <span className="rounded bg-[#C2413B] px-1.5 py-0.5 text-[10px] font-extrabold normal-case text-white">
+                  Overspent
+                </span>
+              ) : null}
             </div>
-            <div className="mt-1 text-2xl font-extrabold tabular-nums text-[#087F5B]">
-              {budgetForPeriod !== null
-                ? formatMoneyClean(budgetForPeriod - report.netExpenses, currency)
+            <div
+              className={`mt-1 text-lg sm:text-xl font-extrabold tabular-nums ${
+                isOverBudget ? 'text-[#C2413B] dark:text-red-300' : 'text-[#087F5B] dark:text-emerald-300'
+              }`}
+            >
+              {budgetVariance !== null
+                ? isOverBudget
+                  ? `${formatMoneyClean(Math.abs(budgetVariance), currency)} over`
+                  : formatMoneyClean(budgetVariance, currency)
                 : formatMoneyClean(netWorth.netWorth, currency)}
             </div>
-            {budgetNote ? (
+            {budgetForPeriod !== null && budgetForPeriod > 0 ? (
+              <div className="mt-1.5 space-y-1">
+                <div
+                  role="progressbar"
+                  aria-label="Report budget used"
+                  aria-valuenow={budgetUsedPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="h-1.5 overflow-hidden rounded-full bg-[var(--pb-surface-muted)]"
+                >
+                  <div
+                    className={`h-full rounded-full ${
+                      isOverBudget ? 'bg-[#C2413B]' : budgetUsedPct >= 85 ? 'bg-[#B45309]' : 'bg-[#087F5B]'
+                    }`}
+                    style={{ width: `${budgetUsedPct}%` }}
+                  />
+                </div>
+                <div className="text-[11px] text-[var(--pb-text-secondary)] tabular-nums">
+                  Budget: {formatMoneyClean(budgetForPeriod, currency)}
+                </div>
+              </div>
+            ) : budgetNote ? (
               <div className="mt-0.5 text-[11px] text-[var(--pb-text-secondary)]">{budgetNote}</div>
             ) : null}
           </div>
@@ -550,7 +654,16 @@ export const ReportsPage: React.FC = () => {
                             {formatIndianDate(e.date, tz)} • {getPaymentMethodLabel(e.paymentMethod, lang)}
                           </div>
                         </div>
-                        <span className="font-extrabold tabular-nums">
+                        <span
+                          className={`font-extrabold tabular-nums ${
+                            e.transactionType === 'refund'
+                              ? 'text-[#087F5B]'
+                              : e.transactionType === 'transfer'
+                                ? 'text-[var(--pb-info)]'
+                                : ''
+                          }`}
+                        >
+                          {e.transactionType === 'refund' ? '+' : e.transactionType === 'transfer' ? '⇄ ' : ''}
                           {formatMoney(e.amount, currency)}
                         </span>
                       </li>
