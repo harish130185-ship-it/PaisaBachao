@@ -327,8 +327,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   return (
     <div className="min-h-screen bg-[var(--pb-bg)] text-[var(--pb-text-primary)]">
       {/* Fixed Header */}
-      <header className="no-print fixed inset-x-0 top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-3 sm:px-5">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="no-print fixed inset-x-0 top-0 z-30 flex h-16 items-center justify-between gap-1 sm:gap-2 border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 sm:px-5">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setCollapsed((v) => !v)}
@@ -338,11 +338,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             {collapsed ? <ChevronRight className="h-5 w-5" /> : <ChevronLeft className="h-5 w-5" />}
           </button>
 
-          <Link to="/app" aria-label="PaisaBachao Home" className="flex items-center gap-2.5 min-w-0">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#087F5B] text-lg font-extrabold text-white shadow-sm">
+          <Link to="/app" aria-label="PaisaBachao Home" className="flex items-center gap-2 min-w-0">
+            <span className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl bg-[#087F5B] text-base sm:text-lg font-extrabold text-white shadow-sm">
               ₹
             </span>
-            <div className="hidden min-[420px]:block min-w-0 leading-tight">
+            <div className="hidden min-[440px]:block min-w-0 leading-tight">
               <div className="truncate text-base font-extrabold tracking-tight">
                 PaisaBachao
               </div>
@@ -387,7 +387,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </div>
 
         {/* Right Controls */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {/* Easy Mode Quick Pill */}
           <button
             type="button"
@@ -415,6 +415,22 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </button>
           ) : null}
 
+          {/* Compact Mobile Voice Mic Shortcut alongside + Add (44px button, 20px icon) */}
+          <button
+            type="button"
+            onClick={() => setVoiceSheetOpen(true)}
+            aria-label={
+              lang === 'hi'
+                ? 'बोलकर एंट्री करें'
+                : lang === 'gu'
+                  ? 'બોલીને એન્ટ્રી કરો'
+                  : 'Bolkar Entry Karein — start voice entry'
+            }
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--pb-mic-accent,#E65100)] text-white shadow-sm hover:opacity-95 active:scale-95 lg:hidden"
+          >
+            <Mic className="h-5 w-5" aria-hidden="true" />
+          </button>
+
           {/* Visible Quick + Add Action (Mobile & Desktop) */}
           <button
             type="button"
@@ -428,9 +444,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     ? 'Add expense ya income'
                     : 'Add expense or income'
             }
-            className="inline-flex h-12 min-w-[48px] items-center justify-center gap-1 rounded-xl bg-[#087F5B] px-3 text-xs font-extrabold text-white shadow-sm hover:bg-[#065F46]"
+            className="inline-flex h-11 sm:h-12 min-w-[44px] sm:min-w-[48px] items-center justify-center gap-1 rounded-xl bg-[#087F5B] px-2.5 sm:px-3 text-xs font-extrabold text-white shadow-sm hover:bg-[#065F46]"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-4 w-4" aria-hidden="true" />
             <span className="hidden sm:inline">Add</span>
           </button>
 
@@ -454,7 +470,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               void updateProfile({ preferredLanguage: nextLang });
             }}
             aria-label="Switch language"
-            className="flex h-12 min-w-[48px] items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold sm:hidden"
+            className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-1 text-xs font-bold sm:hidden"
           >
             {lang === 'hi' ? 'हिं' : lang === 'hg' ? 'HG' : lang === 'gu' ? 'ગુ' : 'EN'}
           </button>
@@ -489,7 +505,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 setProfileOpen(false);
               }}
               aria-label="Notifications"
-              className="relative flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--pb-border)] hover:bg-[var(--pb-surface-muted)]"
+              className="relative flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-xl border border-[var(--pb-border)] hover:bg-[var(--pb-surface-muted)]"
             >
               <Bell className="h-4 w-4" />
               {notifications.length > 0 ? (
@@ -547,7 +563,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 setNotifOpen(false);
               }}
               aria-label="Profile menu"
-              className="flex h-12 min-w-[48px] items-center justify-center gap-2 rounded-xl border border-[var(--pb-border)] px-2.5 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
+              className="flex h-11 min-w-[44px] sm:h-12 sm:min-w-[48px] items-center justify-center gap-2 rounded-xl border border-[var(--pb-border)] px-2 sm:px-2.5 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
             >
               <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#087F5B] text-xs font-extrabold text-white">
                 {(profileDisplayName || 'P').charAt(0).toUpperCase()}
@@ -680,8 +696,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       </aside>
 
       {/* Main Content Area */}
-      <main className={`pt-16 pb-28 lg:pb-10 ${collapsed ? 'lg:pl-20' : 'lg:pl-64'}`}>
-        <div className="mx-auto max-w-5xl px-3 py-3 sm:px-6 sm:py-5 space-y-4">
+      <main className={`pt-16 pb-[84px] lg:pb-10 ${collapsed ? 'lg:pl-20' : 'lg:pl-64'}`}>
+        <div className="mx-auto max-w-5xl px-2.5 py-2.5 sm:px-6 sm:py-5 space-y-3 sm:space-y-4">
           {/* Honest Offline / Sync Banner when offline or pending items exist */}
           {(!isOnline || (user && pendingSyncCount > 0)) ? (
             <div
@@ -896,10 +912,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </div>
       </main>
 
-      {/* Mobile 5-Destination Bottom Navigation: Home | Transactions | Voice Mic | Reports | More */}
+      {/* Mobile 4-Destination Bottom Navigation: Home | Transactions | Reports | More (no oversized floating Mic circle) */}
       <nav
         aria-label="Mobile navigation"
-        className="no-print fixed inset-x-0 bottom-0 z-30 grid h-[70px] grid-cols-5 items-center border-t border-[var(--pb-border)] bg-[var(--pb-surface)] px-1 pb-safe-bottom shadow-[0_-4px_20px_rgba(0,0,0,0.06)] lg:hidden"
+        className="no-print fixed inset-x-0 bottom-0 z-30 grid h-[68px] grid-cols-4 items-center border-t border-[var(--pb-border)] bg-[var(--pb-surface)] px-1 pb-safe-bottom shadow-[0_-4px_20px_rgba(0,0,0,0.06)] lg:hidden"
       >
         <NavLink
           to="/app"
@@ -924,29 +940,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             }
           >
             <ReceiptIndianRupee className="h-5 w-5" />
-            <span className="truncate max-w-[68px]">{t(lang, 'expensesTab')}</span>
+            <span className="truncate max-w-[74px]">{t(lang, 'expensesTab')}</span>
           </NavLink>
           {pendingReviewCount > 0 ? (
             <Link
               to="/app/expenses?tab=review"
               aria-label={`Review ${pendingReviewCount} pending transaction alerts`}
-              className="absolute right-0.5 top-0 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] px-1 text-[10px] font-extrabold text-white shadow-sm ring-2 ring-[var(--pb-surface)] hover:scale-105"
+              className="absolute right-1.5 top-0.5 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] px-1 text-[10px] font-extrabold text-white shadow-sm ring-2 ring-[var(--pb-surface)] hover:scale-105"
             >
               {pendingReviewCount}
             </Link>
           ) : null}
-        </div>
-
-        {/* Central Prominent Voice Microphone Button */}
-        <div className="flex items-center justify-center">
-          <button
-            type="button"
-            onClick={() => setVoiceSheetOpen(true)}
-            aria-label="Bolkar Entry Karein"
-            className="-mt-5 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] text-white shadow-lg ring-4 ring-[var(--pb-bg)] transition-transform hover:opacity-95 active:scale-95"
-          >
-            <Mic className="h-7 w-7" />
-          </button>
         </div>
 
         <NavLink

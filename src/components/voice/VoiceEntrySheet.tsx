@@ -1086,6 +1086,16 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
             </p>
 
             <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+              {uiState === 'listening' ? (
+                <button
+                  type="button"
+                  onClick={stopAnyRecognition}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-rose-700"
+                >
+                  <MicOff className="h-4 w-4" aria-hidden="true" />
+                  <span>{copy.stopListening}</span>
+                </button>
+              ) : null}
               {uiState === 'ready' && engineKind !== 'manual_only' ? (
                 <button
                   type="button"

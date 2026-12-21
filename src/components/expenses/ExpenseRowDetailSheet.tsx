@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { Edit3, Trash2, X } from 'lucide-react';
+import { Pencil, Trash2, X } from 'lucide-react';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { formatIndianDate, formatMoney } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
@@ -180,7 +180,7 @@ export const ExpenseRowDetailSheet: React.FC<ExpenseRowDetailSheetProps> = ({
             }}
             className="pb-btn-secondary flex-1"
           >
-            <Edit3 className="h-4 w-4" />
+            <Pencil className="h-4 w-4" aria-hidden="true" />
             {t(lang, 'editBtn')}
           </button>
           <button

@@ -4,14 +4,18 @@ import {
   AlertTriangle,
   BarChart3,
   Download,
-  Edit3,
-  MoreHorizontal,
+  Pencil,
+  Plus,
   Printer,
   Search,
+  SlidersHorizontal,
   Trash2,
+  X,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { EmptyState } from '@/components/common/EmptyState';
+import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { QuickExpenseForm } from '@/components/expenses/QuickExpenseForm';
 import { ExpenseRowDetailSheet } from '@/components/expenses/ExpenseRowDetailSheet';
 import { ReviewTransactionsPanel } from '@/components/expenses/ReviewTransactionsPanel';
@@ -105,30 +109,34 @@ export const ExpensesPage: React.FC = () => {
     };
   }, [scopeId, user?.id, isGuest, data.expenses]);
   const [editingExpense, setEditingExpense] = useState<ExpenseEntry | null>(null);
+  const [expenseFormOpen, setExpenseFormOpen] = useState(false);
   const [detailExpense, setDetailExpense] = useState<ExpenseEntry | null>(null);
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const [pendingDeleteExpense, setPendingDeleteExpense] = useState<ExpenseEntry | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const formDialogRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Close overflow row menu on outside click or Escape
+  const closeExpenseForm = () => {
+    setExpenseFormOpen(false);
+    setEditingExpense(null);
+  };
+
+  const { maxHeightPx: formMaxHeightPx } = useAccessibleDialog({
+    open: expenseFormOpen,
+    dialogRef: formDialogRef,
+    onClose: closeExpenseForm,
+  });
+
   useEffect(() => {
-    if (!openMenuId) return;
-    const onDocClick = (ev: MouseEvent) => {
-      if (menuContainerRef.current && !menuContainerRef.current.contains(ev.target as Node)) {
-        setOpenMenuId(null);
-      }
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setOpenMenuId(null);
-    };
-    document.addEventListener('mousedown', onDocClick);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDocClick);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [openMenuId]);
+    if (searchOpen) {
+      const id = window.setTimeout(() => searchInputRef.current?.focus(), 40);
+      return () => window.clearTimeout(id);
+    }
+    return undefined;
+  }, [searchOpen]);
 
   // Filters
   const [period, setPeriod] = useState<ReportPeriod>('monthly');
@@ -190,22 +198,27 @@ export const ExpensesPage: React.FC = () => {
     setIncomeError(null);
   };
 
+  const startAdd = () => {
+    setEditingExpense(null);
+    setSectionTab('expenses');
+    setExpenseFormOpen(true);
+  };
+
   const startEdit = (exp: ExpenseEntry) => {
-    setOpenMenuId(null);
     setSectionTab('expenses');
     setEditingExpense(exp);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setExpenseFormOpen(true);
   };
 
   const handleDeleteExpense = async (exp: ExpenseEntry) => {
-    setOpenMenuId(null);
+    setPendingDeleteExpense(null);
     setDeletingId(exp.id);
     const snapshot = { ...exp };
     const res = await deleteExpense(exp.id);
     setDeletingId(null);
     if (res.ok) {
       if (editingExpense?.id === exp.id) {
-        setEditingExpense(null);
+        closeExpenseForm();
       }
       pushToast(t(lang, 'expenseDeletedConfirm'), 'info', {
         label: t(lang, 'undoBtn'),
@@ -336,103 +349,155 @@ export const ExpensesPage: React.FC = () => {
 
   return (
     <AppShell>
-      <div className="space-y-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="pb-heading-screen">{t(lang, 'expenses')}</h1>
-            <p className="text-sm text-[var(--pb-text-secondary)]">
-              {lang === 'hi'
-                ? 'खर्च जोड़ें, बजट सेट करें और खर्च इतिहास देखें।'
-                : lang === 'hg'
-                  ? 'Kharcha add karein, budget set karein aur history dekhein.'
-                  : 'Add daily expenses, set budgets, and review category spending.'}
-            </p>
-          </div>
-          <div className="no-print flex flex-wrap gap-2">
-            <Link to="/app/reports" className="pb-btn-secondary text-xs">
-              <BarChart3 className="h-4 w-4 text-[#087F5B]" /> {t(lang, 'reports')}
-            </Link>
-            <button type="button" onClick={handleExportCsv} className="pb-btn-secondary text-xs">
-              <Download className="h-4 w-4" /> Export CSV
-            </button>
-            <button type="button" onClick={() => window.print()} className="pb-btn-secondary text-xs">
-              <Printer className="h-4 w-4" /> Print
+      <div className="space-y-2.5 sm:space-y-3">
+        {/* Slim List-First Header: Title + Search + Filter + Add */}
+        <div className="no-print flex items-center justify-between gap-2">
+          <h1 className="pb-heading-screen min-w-0 truncate">{t(lang, 'expenses')}</h1>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {sectionTab === 'expenses' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen((v) => !v)}
+                  aria-label="Search transactions"
+                  aria-expanded={searchOpen}
+                  className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border transition-colors ${
+                    searchOpen || searchTerm.trim()
+                      ? 'border-[#087F5B] bg-[#E8F8F0] text-[#087F5B] dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
+                  }`}
+                >
+                  <Search className="h-[18px] w-[18px]" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterOpen((v) => !v)}
+                  aria-label="Filter transactions"
+                  aria-expanded={filterOpen}
+                  className={`relative inline-flex h-11 w-11 items-center justify-center rounded-xl border transition-colors ${
+                    filterOpen || categoryFilter !== 'ALL' || memberFilter !== 'ALL' || period !== 'monthly'
+                      ? 'border-[#087F5B] bg-[#E8F8F0] text-[#087F5B] dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-[18px] w-[18px]" aria-hidden="true" />
+                  {categoryFilter !== 'ALL' || memberFilter !== 'ALL' || period !== 'monthly' ? (
+                    <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#087F5B]" aria-hidden="true" />
+                  ) : null}
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              onClick={startAdd}
+              aria-label={t(lang, 'addExpenseAction')}
+              className="inline-flex h-11 items-center justify-center gap-1 rounded-xl bg-[#087F5B] px-3 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-[#065F46]"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>Add</span>
             </button>
           </div>
         </div>
 
-        {/* Section Switcher */}
-        <div className="no-print flex flex-wrap gap-2">
-          {(
-            [
-              ['expenses', lang === 'hi' ? 'खर्च' : lang === 'hg' ? 'Kharcha' : 'Expenses'],
+        {/* Compact Section Tabs: Expenses | Review (with pending badge) | Budgets */}
+        <div className="no-print flex items-center justify-between gap-2 border-b border-[var(--pb-border)] pb-2">
+          <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
+            {(
               [
-                'review',
-                t(lang, 'reviewTabLabel'),
-              ],
-              [
-                'budget',
-                lang === 'hi'
-                  ? 'बजट और आय'
-                  : lang === 'hg'
-                    ? 'Budget & Limits'
-                    : 'Budgets & Income',
-              ],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => {
-                setSectionTab(key);
-                setSearchParams(key === 'expenses' ? {} : { tab: key }, { replace: true });
-              }}
-              className={`inline-flex min-h-[48px] items-center gap-2 rounded-xl px-5 py-2 text-sm font-bold transition-colors ${
-                sectionTab === key
-                  ? 'bg-[#087F5B] text-white'
-                  : 'border border-[var(--pb-border)] bg-[var(--pb-surface)] hover:bg-[var(--pb-surface-muted)]'
-              }`}
-            >
-              <span>{label}</span>
-              {key === 'review' && pendingReviewCount > 0 ? (
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
-                    sectionTab === key
-                      ? 'bg-white text-[#087F5B]'
-                      : 'bg-amber-100 text-[#B45309] dark:bg-amber-950/70 dark:text-amber-200'
-                  }`}
-                >
-                  {pendingReviewCount}
-                </span>
-              ) : null}
-            </button>
-          ))}
+                ['expenses', lang === 'hi' ? 'खर्च' : lang === 'hg' ? 'Kharcha' : 'Expenses'],
+                [
+                  'review',
+                  lang === 'hi' ? 'रिव्यू' : lang === 'hg' ? 'Review' : 'Review',
+                ],
+                [
+                  'budget',
+                  lang === 'hi'
+                    ? 'बजट व आय'
+                    : lang === 'hg'
+                      ? 'Budget'
+                      : 'Budgets',
+                ],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => {
+                  setSectionTab(key);
+                  setSearchParams(key === 'expenses' ? {} : { tab: key }, { replace: true });
+                }}
+                aria-label={key === 'review' ? `${t(lang, 'reviewTabLabel')}${pendingReviewCount > 0 ? ` (${pendingReviewCount})` : ''}` : label}
+                className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-bold transition-colors ${
+                  sectionTab === key
+                    ? 'bg-[#087F5B] text-white'
+                    : 'border border-[var(--pb-border)] bg-[var(--pb-surface)] hover:bg-[var(--pb-surface-muted)]'
+                }`}
+              >
+                <span>{label}</span>
+                {key === 'review' && pendingReviewCount > 0 ? (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[11px] font-extrabold leading-none ${
+                      sectionTab === key
+                        ? 'bg-white text-[#087F5B]'
+                        : 'bg-amber-100 text-[#B45309] dark:bg-amber-950/70 dark:text-amber-200'
+                    }`}
+                  >
+                    {pendingReviewCount}
+                  </span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+
+          {sectionTab === 'expenses' ? (
+            <div className="hidden sm:flex shrink-0 items-center gap-2 text-xs text-[var(--pb-text-secondary)]">
+              <span className="font-bold text-[var(--pb-text-primary)] tabular-nums">
+                {formatMoney(periodTotal, currency)}
+              </span>
+              <span>· {filteredExpenses.length}</span>
+            </div>
+          ) : null}
         </div>
 
         {sectionTab === 'review' ? (
           <ReviewTransactionsPanel onPendingCountChange={setPendingReviewCount} />
         ) : sectionTab === 'expenses' ? (
           <>
-            <div className="no-print">
-              <QuickExpenseForm
-                editingExpense={editingExpense}
-                onCancelEdit={() => setEditingExpense(null)}
-              />
-            </div>
-
-            {/* History & Filters */}
-            <div className={`pb-card ${isEasyMode ? 'p-4 sm:p-6 space-y-4' : 'p-3 sm:p-4 space-y-2.5'}`}>
-              <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-                <div className="min-w-0">
-                  <h2 className="pb-heading-section tabular-nums">
-                    {t(lang, 'totalExpenses')}: {formatMoney(periodTotal, currency)}
-                  </h2>
-                  <p className="pb-secondary-text">
-                    Showing {visibleExpenses.length} of {filteredExpenses.length} entries
-                  </p>
+            {/* Collapsible Search Bar */}
+            {searchOpen || searchTerm.trim() ? (
+              <div className="no-print flex items-center gap-1.5">
+                <div className="relative min-w-0 flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--pb-text-secondary)]" aria-hidden="true" />
+                  <input
+                    ref={searchInputRef}
+                    id="expenses-search"
+                    type="search"
+                    aria-label="Search transactions"
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    placeholder="Search description, category, notes..."
+                    className="pb-input pl-8"
+                  />
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchTerm('');
+                    setSearchOpen(false);
+                  }}
+                  aria-label="Close search"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] hover:bg-[var(--pb-surface-muted)]"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
 
-                <div className="no-print flex flex-wrap gap-1">
+            {/* Collapsible Filters & Export Panel */}
+            {filterOpen ? (
+              <div className="no-print pb-card p-3 space-y-2.5">
+                <div className="flex flex-wrap gap-1">
                   {(['daily', 'weekly', 'monthly', 'yearly', 'all'] as const).map((p) => (
                     <button
                       key={p}
@@ -441,7 +506,7 @@ export const ExpensesPage: React.FC = () => {
                         setPeriod(p);
                         setVisibleLimit(PAGE_SIZE);
                       }}
-                      className={`min-h-[40px] rounded-lg px-2.5 text-xs font-bold capitalize ${
+                      className={`min-h-[38px] rounded-lg px-2.5 text-xs font-bold capitalize ${
                         period === p
                           ? 'bg-[#087F5B] text-white'
                           : 'border border-[var(--pb-border)] bg-[var(--pb-surface)]'
@@ -451,47 +516,66 @@ export const ExpensesPage: React.FC = () => {
                     </button>
                   ))}
                 </div>
-              </div>
-
-              <div className="no-print grid gap-2 sm:grid-cols-3">
-                <div className="relative min-w-0">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--pb-text-secondary)]" />
-                  <input
-                    id="expenses-search"
-                    type="search"
-                    aria-label="Search transactions"
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="Search description..."
-                    className="pb-input pl-8"
-                  />
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <select
+                    aria-label="Filter by category"
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    className="pb-input"
+                  >
+                    <option value="ALL">All categories</option>
+                    {data.categories.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {getCategoryLabel(c.name, lang)}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Filter by family member"
+                    value={memberFilter}
+                    onChange={(e) => setMemberFilter(e.target.value)}
+                    className="pb-input"
+                  >
+                    <option value="ALL">All family members</option>
+                    {data.localFamilyLabels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <select
-                  aria-label="Filter by category"
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="pb-input"
-                >
-                  <option value="ALL">All categories</option>
-                  {data.categories.map((c) => (
-                    <option key={c.id} value={c.name}>
-                      {getCategoryLabel(c.name, lang)}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Filter by family member"
-                  value={memberFilter}
-                  onChange={(e) => setMemberFilter(e.target.value)}
-                  className="pb-input"
-                >
-                  <option value="ALL">All family members</option>
-                  {data.localFamilyLabels.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--pb-border)]">
+                  <div className="flex flex-wrap gap-1.5">
+                    <Link to="/app/reports" className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
+                      <BarChart3 className="h-3.5 w-3.5 text-[#087F5B]" /> {t(lang, 'reports')}
+                    </Link>
+                    <button type="button" onClick={handleExportCsv} className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
+                      <Download className="h-3.5 w-3.5" /> CSV
+                    </button>
+                    <button type="button" onClick={() => window.print()} className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
+                      <Printer className="h-3.5 w-3.5" /> Print
+                    </button>
+                  </div>
+                  {hasActiveFilters ? (
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="text-xs font-bold text-[#087F5B] hover:underline"
+                    >
+                      {t(lang, 'clearFilters')}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {/* History List Immediately Below Header */}
+            <div className={`pb-card ${isEasyMode ? 'p-3.5 sm:p-5 space-y-3' : 'px-1.5 py-1.5 sm:p-4 space-y-1.5'}`}>
+              <div className="flex items-center justify-between gap-2 px-1 sm:hidden text-[12px] text-[var(--pb-text-secondary)]">
+                <span className="capitalize">{period} · {filteredExpenses.length} entries</span>
+                <span className="font-bold text-[var(--pb-text-primary)] tabular-nums">
+                  {formatMoney(periodTotal, currency)}
+                </span>
               </div>
 
               {filteredExpenses.length === 0 ? (
@@ -534,10 +618,9 @@ export const ExpensesPage: React.FC = () => {
                 )
               ) : (
                 <>
-                  {/* Mobile List: 1-line compact Khata rows in Normal Mode; larger wrapped rows in Easy Mode */}
+                  {/* Mobile List: 1-line compact rows in Normal Mode; larger cards in Easy Mode */}
                   <ul
-                    ref={menuContainerRef as unknown as React.RefObject<HTMLUListElement>}
-                    className={`md:hidden ${isEasyMode ? 'space-y-2.5' : 'divide-y divide-[var(--pb-border)] border-t border-[var(--pb-border)]'}`}
+                    className={`md:hidden ${isEasyMode ? 'space-y-2.5' : 'divide-y divide-[var(--pb-border)]'}`}
                   >
                     {visibleExpenses.map((exp) => {
                       const Icon = getCategoryIcon(exp.category);
@@ -556,189 +639,142 @@ export const ExpensesPage: React.FC = () => {
                           ? 'text-[var(--pb-info)]'
                           : 'text-[var(--pb-text-primary)]';
                       const amountPrefix = isRefund ? '+' : isTransfer ? '⇄ ' : '';
-                      const menuOpen = openMenuId === exp.id;
 
                       if (isEasyMode) {
                         return (
                           <li
                             key={exp.id}
-                            className="relative rounded-2xl border border-[var(--pb-border)] p-3.5"
+                            className="rounded-2xl border border-[var(--pb-border)] p-3.5 space-y-2"
                           >
-                            <div className="flex items-start gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setDetailExpense(exp)}
-                                className="min-w-0 flex-1 space-y-2 text-left"
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <span
-                                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${getCategoryAccentClass(exp.category)}`}
-                                    >
-                                      <Icon className="h-5 w-5" />
-                                    </span>
-                                    <span className="truncate font-bold text-[var(--pb-text-secondary)]">
-                                      {getCategoryLabel(exp.category, lang)}
-                                    </span>
-                                  </div>
-                                  <span className={`shrink-0 whitespace-nowrap text-right font-extrabold tabular-nums ${amountColor}`}>
-                                    {amountPrefix}
-                                    {formatMoney(exp.amount, currency)}
+                            <button
+                              type="button"
+                              onClick={() => setDetailExpense(exp)}
+                              className="block w-full min-w-0 space-y-2 text-left"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${getCategoryAccentClass(exp.category)}`}
+                                  >
+                                    <Icon className="h-5 w-5" aria-hidden="true" />
+                                  </span>
+                                  <span className="truncate font-bold text-[var(--pb-text-secondary)]">
+                                    {getCategoryLabel(exp.category, lang)}
                                   </span>
                                 </div>
-                                <div className="font-bold leading-snug break-words">
-                                  {exp.description}
+                                <span className={`shrink-0 whitespace-nowrap text-right font-extrabold tabular-nums ${amountColor}`}>
+                                  {amountPrefix}
+                                  {formatMoney(exp.amount, currency)}
+                                </span>
+                              </div>
+                              <div className="font-bold leading-snug break-words">
+                                {exp.description}
+                              </div>
+                              <div className="pb-secondary-text">
+                                {formatIndianDate(exp.date, tz)}
+                                {exp.paymentMethod && exp.paymentMethod !== 'other'
+                                  ? ` · ${getPaymentMethodLabel(exp.paymentMethod, lang)}`
+                                  : ''}
+                                {exp.memberLabel ? ` · ${exp.memberLabel}` : ''}
+                              </div>
+                              {isRefund || isTransfer || exp.syncStatus === 'pending' ? (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {isRefund ? (
+                                    <span className="rounded bg-emerald-100 px-2 py-0.5 text-xs font-bold text-[#065F46]">
+                                      {t(lang, 'refundBadge')}
+                                    </span>
+                                  ) : null}
+                                  {isTransfer ? (
+                                    <span className="rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-[#1D4ED8]">
+                                      {tx === 'transfer' ? t(lang, 'transferBadge') : tx.replace('_', ' ')}
+                                    </span>
+                                  ) : null}
+                                  {exp.syncStatus === 'pending' ? (
+                                    <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-bold text-[#B45309]">
+                                      {t(lang, 'waitingInternet')}
+                                    </span>
+                                  ) : null}
                                 </div>
-                                <div className="pb-secondary-text">
-                                  {formatIndianDate(exp.date, tz)}
-                                  {exp.paymentMethod && exp.paymentMethod !== 'other'
-                                    ? ` · ${getPaymentMethodLabel(exp.paymentMethod, lang)}`
-                                    : ''}
-                                  {exp.memberLabel ? ` · ${exp.memberLabel}` : ''}
-                                </div>
-                                {isRefund || isTransfer || exp.syncStatus === 'pending' ? (
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {isRefund ? (
-                                      <span className="rounded bg-emerald-100 px-2 py-0.5 text-xs font-bold text-[#065F46]">
-                                        {t(lang, 'refundBadge')}
-                                      </span>
-                                    ) : null}
-                                    {isTransfer ? (
-                                      <span className="rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-[#1D4ED8]">
-                                        {tx === 'transfer' ? t(lang, 'transferBadge') : tx.replace('_', ' ')}
-                                      </span>
-                                    ) : null}
-                                    {exp.syncStatus === 'pending' ? (
-                                      <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-bold text-[#B45309]">
-                                        {t(lang, 'waitingInternet')}
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                ) : null}
+                              ) : null}
+                            </button>
+                            <div className="no-print flex items-center justify-end gap-1 border-t border-[var(--pb-border)] pt-2">
+                              <button
+                                type="button"
+                                onClick={() => startEdit(exp)}
+                                aria-label={`Edit ${exp.description}`}
+                                className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--pb-border)] px-3 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
+                              >
+                                <Pencil className="h-4 w-4" aria-hidden="true" />
+                                <span>{t(lang, 'editBtn')}</span>
                               </button>
                               <button
                                 type="button"
-                                aria-label={`${t(lang, 'moreActions')} ${exp.description}`}
-                                aria-expanded={menuOpen}
-                                onClick={() => setOpenMenuId(menuOpen ? null : exp.id)}
-                                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+                                disabled={deletingId === exp.id}
+                                onClick={() => setPendingDeleteExpense(exp)}
+                                aria-label={`Delete ${exp.description}`}
+                                className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-red-200 px-3 text-sm font-semibold text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:hover:bg-red-950/40"
                               >
-                                <MoreHorizontal className="h-5 w-5" />
+                                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                                <span>{t(lang, 'deleteBtn')}</span>
                               </button>
                             </div>
-                            {menuOpen ? (
-                              <div
-                                role="menu"
-                                className="no-print absolute right-2 top-12 z-20 min-w-[144px] rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-1 shadow-xl"
-                              >
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => startEdit(exp)}
-                                  className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
-                                >
-                                  <Edit3 className="h-4 w-4" /> {t(lang, 'editBtn')}
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  disabled={deletingId === exp.id}
-                                  onClick={() => void handleDeleteExpense(exp)}
-                                  className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-sm font-semibold text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
-                                >
-                                  <Trash2 className="h-4 w-4" /> {t(lang, 'deleteBtn')}
-                                </button>
-                              </div>
-                            ) : null}
                           </li>
                         );
                       }
 
-                      // Normal Mode: ONE clean compact Khata line ("18 Dec · Sabzi · Grocery     ₹240.00   ⋯")
+                      // Normal Mode: ONE compact line: [icon] Sabzi · 21 Dec     ₹240   [Edit] [Delete]
                       return (
-                        <li key={exp.id} className="relative flex items-center gap-1 min-w-0">
+                        <li key={exp.id} className="flex items-center min-w-0">
                           <button
                             type="button"
                             onClick={() => setDetailExpense(exp)}
-                            className="pb-khata-row flex min-w-0 flex-1 items-center justify-between gap-2 text-left hover:bg-[var(--pb-surface-muted)]/70 rounded-lg px-1 -mx-1"
+                            className="flex min-h-[46px] min-w-0 flex-1 items-center gap-1.5 rounded-lg py-1 pl-1 pr-1 text-left hover:bg-[var(--pb-surface-muted)]/60"
                           >
-                            <span className="pb-list-text min-w-0 flex-1 truncate">
-                              <span className="pb-secondary-text tabular-nums">
-                                {formatShortIndianDate(exp.date, tz)}
+                            <Icon
+                              className="h-4 w-4 shrink-0 text-[var(--pb-text-secondary)]"
+                              aria-hidden="true"
+                            />
+                            <span className="flex min-w-0 flex-1 items-baseline gap-1">
+                              <span className="min-w-0 truncate text-[13.5px] font-medium leading-tight text-[var(--pb-text-primary)]">
+                                {exp.description}
                               </span>
-                              <span className="mx-1 pb-secondary-text">·</span>
-                              <span className="font-semibold">{exp.description}</span>
-                              <span className="mx-1 pb-secondary-text">·</span>
-                              <span className="pb-secondary-text">
-                                {isTransfer
-                                  ? tx === 'transfer'
-                                    ? t(lang, 'transferBadge')
-                                    : tx.replace('_', ' ')
-                                  : isRefund
-                                    ? t(lang, 'refundBadge')
-                                    : getCategoryLabel(exp.category, lang)}
+                              <span className="shrink-0 whitespace-nowrap text-[12px] leading-tight text-[var(--pb-text-secondary)] tabular-nums">
+                                · {formatShortIndianDate(exp.date, tz)}
                               </span>
                               {exp.syncStatus === 'pending' ? (
                                 <span
                                   aria-label={t(lang, 'waitingInternet')}
-                                  className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-[#B45309] align-middle"
+                                  className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#B45309] align-middle"
                                 />
                               ) : null}
                             </span>
                             <span
-                              className={`pb-list-text shrink-0 whitespace-nowrap font-bold tabular-nums ${amountColor}`}
+                              className={`ml-1 shrink-0 whitespace-nowrap text-right text-[13px] font-bold tabular-nums ${amountColor}`}
                             >
                               {amountPrefix}
                               {formatMoney(exp.amount, currency)}
                             </span>
                           </button>
 
-                          <button
-                            type="button"
-                            aria-label={`${t(lang, 'moreActions')} ${exp.description}`}
-                            aria-expanded={menuOpen}
-                            aria-haspopup="menu"
-                            onClick={() => setOpenMenuId(menuOpen ? null : exp.id)}
-                            className="no-print flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
-                          >
-                            <MoreHorizontal className="h-4 w-4" />
-                          </button>
-
-                          {menuOpen ? (
-                            <div
-                              role="menu"
-                              className="no-print absolute right-0 top-10 z-20 min-w-[136px] rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-1 shadow-xl"
+                          <div className="no-print flex shrink-0 items-center">
+                            <button
+                              type="button"
+                              onClick={() => startEdit(exp)}
+                              aria-label={`Edit ${exp.description}`}
+                              className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
                             >
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  setDetailExpense(exp);
-                                }}
-                                className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold hover:bg-[var(--pb-surface-muted)]"
-                              >
-                                {t(lang, 'detailsTitle')}
-                              </button>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => startEdit(exp)}
-                                className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold hover:bg-[var(--pb-surface-muted)]"
-                              >
-                                <Edit3 className="h-3.5 w-3.5" /> {t(lang, 'editBtn')}
-                              </button>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                disabled={deletingId === exp.id}
-                                onClick={() => void handleDeleteExpense(exp)}
-                                className="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-semibold text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" /> {t(lang, 'deleteBtn')}
-                              </button>
-                            </div>
-                          ) : null}
+                              <Pencil className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === exp.id}
+                              onClick={() => setPendingDeleteExpense(exp)}
+                              aria-label={`Delete ${exp.description}`}
+                              className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          </div>
                         </li>
                       );
                     })}
@@ -815,18 +851,18 @@ export const ExpensesPage: React.FC = () => {
                                   type="button"
                                   onClick={() => startEdit(exp)}
                                   aria-label={`Edit ${exp.description}`}
-                                  className="mr-0.5 inline-flex h-10 w-10 items-center justify-center rounded-lg hover:bg-[var(--pb-surface-muted)]"
+                                  className="mr-0.5 inline-flex h-[44px] w-[44px] items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
                                 >
-                                  <Edit3 className="h-4 w-4" />
+                                  <Pencil className="h-4 w-4" aria-hidden="true" />
                                 </button>
                                 <button
                                   type="button"
                                   disabled={deletingId === exp.id}
-                                  onClick={() => void handleDeleteExpense(exp)}
+                                  onClick={() => setPendingDeleteExpense(exp)}
                                   aria-label={`Delete ${exp.description}`}
-                                  className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#C2413B] hover:bg-red-50 disabled:opacity-50"
+                                  className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-lg text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
                                 >
-                                  <Trash2 className="h-4 w-4" />
+                                  <Trash2 className="h-4 w-4" aria-hidden="true" />
                                 </button>
                               </td>
                             </tr>
@@ -1058,7 +1094,7 @@ export const ExpensesPage: React.FC = () => {
                             aria-label={`Edit income ${inc.source}`}
                             className="flex h-10 w-10 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
                           >
-                            <Edit3 className="h-4 w-4" />
+                            <Pencil className="h-4 w-4" aria-hidden="true" />
                           </button>
                           <button
                             type="button"
@@ -1216,6 +1252,55 @@ export const ExpensesPage: React.FC = () => {
         )}
       </div>
 
+      {/* Accessible Add / Edit Expense Form Sheet (reuses QuickExpenseForm) */}
+      {expenseFormOpen ? (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
+          onClick={closeExpenseForm}
+        >
+          <div
+            ref={formDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingExpense ? 'Edit Expense' : t(lang, 'addExpenseAction')}
+            tabIndex={-1}
+            style={formMaxHeightPx ? { maxHeight: `${formMaxHeightPx}px` } : undefined}
+            className="flex w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--pb-border)] px-4 py-2.5">
+              <h2 className="pb-heading-section">
+                {editingExpense
+                  ? lang === 'hi'
+                    ? 'खर्च बदलें'
+                    : lang === 'hg'
+                      ? 'Expense Edit Karein'
+                      : 'Edit Expense'
+                  : t(lang, 'addExpenseAction')}
+              </h2>
+              <button
+                type="button"
+                onClick={closeExpenseForm}
+                aria-label={t(lang, 'closeBtn')}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl hover:bg-[var(--pb-surface-muted)]"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-5 pb-safe-bottom">
+              <QuickExpenseForm
+                key={editingExpense?.id ?? 'new'}
+                editingExpense={editingExpense}
+                onCancelEdit={closeExpenseForm}
+                onSaved={closeExpenseForm}
+                autoFocusAmount
+                compactHeader
+              />
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <ExpenseRowDetailSheet
         expense={detailExpense}
         lang={lang}
@@ -1224,7 +1309,36 @@ export const ExpensesPage: React.FC = () => {
         deleting={Boolean(detailExpense && deletingId === detailExpense.id)}
         onClose={() => setDetailExpense(null)}
         onEdit={(exp) => startEdit(exp)}
-        onDelete={(exp) => void handleDeleteExpense(exp)}
+        onDelete={(exp) => setPendingDeleteExpense(exp)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteExpense)}
+        title={
+          lang === 'hi'
+            ? 'यह एंट्री हटाएं?'
+            : lang === 'hg'
+              ? 'Ye transaction delete karein?'
+              : 'Delete transaction?'
+        }
+        description={
+          pendingDeleteExpense
+            ? lang === 'hi'
+              ? `"${pendingDeleteExpense.description}" (${formatMoney(pendingDeleteExpense.amount, currency)}) हट जाएगा। हटाने के तुरंत बाद Undo कर सकते हैं।`
+              : lang === 'hg'
+                ? `"${pendingDeleteExpense.description}" (${formatMoney(pendingDeleteExpense.amount, currency)}) delete ho jayega. Baad mein Undo kar sakte hain.`
+                : `Delete "${pendingDeleteExpense.description}" (${formatMoney(pendingDeleteExpense.amount, currency)})? You can undo right after deleting.`
+            : ''
+        }
+        confirmLabel={t(lang, 'deleteBtn')}
+        cancelLabel={lang === 'hi' ? 'रद्द करें' : lang === 'gu' ? 'રદ કરો' : 'Cancel'}
+        destructive
+        onCancel={() => setPendingDeleteExpense(null)}
+        onConfirm={() => {
+          if (pendingDeleteExpense) {
+            void handleDeleteExpense(pendingDeleteExpense);
+          }
+        }}
       />
     </AppShell>
   );
