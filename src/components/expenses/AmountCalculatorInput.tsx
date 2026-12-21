@@ -120,7 +120,12 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
       toolbarInteractingRef.current = false;
       return;
     }
-    evaluateInPlace(e.currentTarget.value);
+    const raw = e.currentTarget.value;
+    // Ignore stale empty blur (e.g. dialog focus redirect before a prefilled value flushes to the DOM)
+    if (!raw.trim() && (rawValueRef?.current.trim() || value.trim())) {
+      return;
+    }
+    evaluateInPlace(raw);
   };
 
   const handleInsertOperator = (token: string) => {

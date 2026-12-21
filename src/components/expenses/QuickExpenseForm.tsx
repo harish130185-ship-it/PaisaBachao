@@ -12,7 +12,11 @@ import {
 import { useData } from '@/context/DataContext';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { AmountCalculatorInput } from '@/components/expenses/AmountCalculatorInput';
-import { evaluateAmountExpression } from '@/lib/amountCalculator';
+import {
+  evaluateAmountExpression,
+  formatInitialExpenseAmount,
+  isAmountValueEqual,
+} from '@/lib/amountCalculator';
 import { formatMoneyClean, formatShortIndianDate, todayIso } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import { PAYMENT_METHODS, type ExpenseEntry, type PaymentMethod, type TransactionType } from '@/types/domain';
@@ -23,6 +27,7 @@ interface QuickExpenseFormProps {
   onSaved?: (savedSummary: string) => void;
   autoFocusAmount?: boolean;
   compactHeader?: boolean;
+  amountInputRef?: React.RefObject<HTMLInputElement | null>;
 }
 
 const QUICK_CHIPS = [50, 100, 200, 500, 1000];
@@ -33,35 +38,58 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
   onSaved,
   autoFocusAmount = false,
   compactHeader = false,
+  amountInputRef: externalAmountInputRef,
 }) => {
   const { data, addExpense, updateExpense, deleteExpense, pushToast } = useData();
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
   const today = todayIso(data.profile.timezone);
 
-  const submittingRef = useRef(false);
-  const amountInputRef = useRef<HTMLInputElement | null>(null);
-  const rawAmountRef = useRef('');
+  const initialAmount = editingExpense ? formatInitialExpenseAmount(editingExpense.amount) : '';
 
-  const [amount, setAmount] = useState('');
+  const submittingRef = useRef(false);
+  const internalAmountInputRef = useRef<HTMLInputElement | null>(null);
+  const amountInputRef = externalAmountInputRef ?? internalAmountInputRef;
+  const rawAmountRef = useRef(initialAmount);
+  const syncedEditIdRef = useRef<string | null>(editingExpense?.id ?? null);
+
+  const [amount, setAmount] = useState(initialAmount);
   const [amountError, setAmountError] = useState<string | null>(null);
-  const [description, setDescription] = useState('');
-  const [category, setCategory] = useState(data.categories[0]?.name || 'Grocery');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
-    data.profile.lastPaymentMethod || 'upi',
+  const [description, setDescription] = useState(editingExpense?.description ?? '');
+  const [category, setCategory] = useState(
+    editingExpense?.category ?? (data.categories[0]?.name || 'Grocery'),
   );
-  const [transactionType, setTransactionType] = useState<TransactionType>('expense');
-  const [dealSavedAmount, setDealSavedAmount] = useState('');
-  const [date, setDate] = useState(today);
-  const [memberLabel, setMemberLabel] = useState(data.localFamilyLabels[0] || 'Me');
-  const [visibility, setVisibility] = useState<'private' | 'family'>('private');
-  const [isRecurring, setIsRecurring] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    editingExpense ? editingExpense.paymentMethod || 'upi' : data.profile.lastPaymentMethod || 'upi',
+  );
+  const [transactionType, setTransactionType] = useState<TransactionType>(
+    editingExpense ? editingExpense.transactionType || 'expense' : 'expense',
+  );
+  const [dealSavedAmount, setDealSavedAmount] = useState(
+    editingExpense?.dealSavedAmount ? String(editingExpense.dealSavedAmount) : '',
+  );
+  const [date, setDate] = useState(editingExpense?.date ?? today);
+  const [memberLabel, setMemberLabel] = useState(
+    editingExpense?.memberLabel ?? (data.localFamilyLabels[0] || 'Me'),
+  );
+  const [visibility, setVisibility] = useState<'private' | 'family'>(
+    editingExpense?.visibility ?? 'private',
+  );
+  const [isRecurring, setIsRecurring] = useState(editingExpense?.isRecurring ?? false);
   const [recurrenceInterval, setRecurrenceInterval] = useState<
     'daily' | 'weekly' | 'monthly' | 'yearly'
-  >('monthly');
-  const [nextDueDate, setNextDueDate] = useState('');
-  const [notes, setNotes] = useState('');
-  const [showMore, setShowMore] = useState(false);
+  >(editingExpense?.recurrenceInterval || 'monthly');
+  const [nextDueDate, setNextDueDate] = useState(editingExpense?.nextDueDate || '');
+  const [notes, setNotes] = useState(editingExpense?.notes || '');
+  const [showMore, setShowMore] = useState(
+    editingExpense
+      ? editingExpense.date !== today ||
+          editingExpense.isRecurring ||
+          editingExpense.visibility === 'family' ||
+          Boolean(editingExpense.dealSavedAmount) ||
+          Boolean(editingExpense.notes)
+      : false,
+  );
 
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
@@ -74,7 +102,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
 
   const isEditingDirty = Boolean(
     editingExpense &&
-      (amount !== String(editingExpense.amount) ||
+      (!isAmountValueEqual(amount, editingExpense.amount, lang) ||
         description !== editingExpense.description ||
         category !== editingExpense.category ||
         paymentMethod !== (editingExpense.paymentMethod || 'upi') ||
@@ -84,8 +112,9 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
   );
 
   useEffect(() => {
-    if (editingExpense) {
-      const nextAmt = String(editingExpense.amount);
+    if (editingExpense && syncedEditIdRef.current !== editingExpense.id) {
+      syncedEditIdRef.current = editingExpense.id;
+      const nextAmt = formatInitialExpenseAmount(editingExpense.amount);
       rawAmountRef.current = nextAmt;
       setAmount(nextAmt);
       setAmountError(null);
@@ -112,6 +141,8 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       );
       setSavedBanner(null);
       setErrorBanner(null);
+    } else if (!editingExpense) {
+      syncedEditIdRef.current = null;
     }
   }, [editingExpense, today]);
 
@@ -167,9 +198,11 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       setIsRecurring(false);
       setNextDueDate('');
       onSaved?.(summary);
-      requestAnimationFrame(() => {
-        amountInputRef.current?.focus({ preventScroll: true });
-      });
+      if (!targetEditId) {
+        requestAnimationFrame(() => {
+          amountInputRef.current?.focus({ preventScroll: true });
+        });
+      }
     } finally {
       submittingRef.current = false;
       setSaving(false);
