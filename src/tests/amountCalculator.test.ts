@@ -3,7 +3,9 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   evaluateAmountExpression,
+  formatInitialExpenseAmount,
   insertCalculatorToken,
+  isAmountValueEqual,
   isFormulaExpression,
   resolveAmountOnBlurOrDone,
 } from '@/lib/amountCalculator';
@@ -211,5 +213,52 @@ describe('safe amount field calculator', () => {
     );
     expect(parserSrc).not.toMatch(/\beval\s*\(|new\s+Function\s*\(/);
     expect(inputSrc).not.toMatch(/\beval\s*\(|new\s+Function\s*\(/);
+  });
+
+  it('prefills and preserves exact saved amounts when editing (₹240 and ₹1,23,456.78)', () => {
+    expect(formatInitialExpenseAmount(240)).toBe('240');
+    expect(formatInitialExpenseAmount(123456.78)).toBe('123456.78');
+    expect(formatInitialExpenseAmount(123456.7)).toBe('123456.70');
+    expect(formatInitialExpenseAmount(0)).toBe('');
+    expect(formatInitialExpenseAmount(NaN)).toBe('');
+    expect(formatInitialExpenseAmount(null)).toBe('');
+
+    expect(evaluateAmountExpression(formatInitialExpenseAmount(240))).toEqual({
+      ok: true,
+      value: 240,
+      formatted: '240.00',
+    });
+    expect(evaluateAmountExpression(formatInitialExpenseAmount(123456.78))).toEqual({
+      ok: true,
+      value: 123456.78,
+      formatted: '123456.78',
+    });
+    expect(evaluateAmountExpression('1,23,456.78')).toEqual({
+      ok: true,
+      value: 123456.78,
+      formatted: '123456.78',
+    });
+
+    expect(isAmountValueEqual('240', 240)).toBe(true);
+    expect(isAmountValueEqual('240.00', 240)).toBe(true);
+    expect(isAmountValueEqual('123456.78', 123456.78)).toBe(true);
+    expect(isAmountValueEqual('1,23,456.78', 123456.78)).toBe(true);
+    expect(isAmountValueEqual('241', 240)).toBe(false);
+    expect(isAmountValueEqual('', 240)).toBe(false);
+
+    // Regression guard: QuickExpenseForm must synchronously initialize amount & rawAmountRef
+    // from editingExpense, and AmountCalculatorInput must ignore stale empty blur events.
+    const formSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/expenses/QuickExpenseForm.tsx'),
+      'utf8',
+    );
+    const inputSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/expenses/AmountCalculatorInput.tsx'),
+      'utf8',
+    );
+    expect(formSrc).toContain('formatInitialExpenseAmount(editingExpense.amount)');
+    expect(formSrc).toMatch(/useRef\(initialAmount\)/);
+    expect(formSrc).toMatch(/useState\(initialAmount\)/);
+    expect(inputSrc).toMatch(/if\s*\(!raw\.trim\(\)\s*&&\s*\(rawValueRef\?\.current\.trim\(\)\s*\|\|\s*value\.trim\(\)\)\)/);
   });
 });

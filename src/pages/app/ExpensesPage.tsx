@@ -117,6 +117,7 @@ export const ExpensesPage: React.FC = () => {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const formDialogRef = useRef<HTMLDivElement | null>(null);
+  const formAmountInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const closeExpenseForm = () => {
@@ -127,6 +128,7 @@ export const ExpensesPage: React.FC = () => {
   const { maxHeightPx: formMaxHeightPx } = useAccessibleDialog({
     open: expenseFormOpen,
     dialogRef: formDialogRef,
+    initialFocusRef: formAmountInputRef,
     onClose: closeExpenseForm,
   });
 
@@ -1295,6 +1297,7 @@ export const ExpensesPage: React.FC = () => {
                 onSaved={closeExpenseForm}
                 autoFocusAmount
                 compactHeader
+                amountInputRef={formAmountInputRef}
               />
             </div>
           </div>

@@ -1,8 +1,24 @@
-import React, { Suspense, lazy, useMemo, useState } from 'react';
-import { BarChart3, Calendar, Download, FileSpreadsheet, Info, Printer, X } from 'lucide-react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BarChart3,
+  Calendar,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  FileSpreadsheet,
+  Pencil,
+  Printer,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { EmptyState } from '@/components/common/EmptyState';
+import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
+import { ExpenseRowDetailSheet } from '@/components/expenses/ExpenseRowDetailSheet';
+import { QuickExpenseForm } from '@/components/expenses/QuickExpenseForm';
 import { useData } from '@/context/DataContext';
+import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
 import {
   computeAccountBalances,
   computeDateRangeSummary,
@@ -19,11 +35,13 @@ import {
   formatIndianDate,
   formatMoney,
   formatMoneyClean,
+  formatShortIndianDate,
   todayIso,
 } from '@/lib/format';
 import { buildReconciledReportExport, getMonthDateRange } from '@/lib/reportExports';
 import { downloadXlsxFile } from '@/lib/xlsxExport';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
+import type { CurrencyCode, ExpenseEntry, LanguageCode } from '@/types/domain';
 
 const CategoryBreakdownChart = lazy(() =>
   import('@/components/charts/SpendingCharts').then((m) => ({ default: m.CategoryBreakdownChart })),
@@ -45,6 +63,17 @@ type RangePreset =
 
 type ReportViewTab = 'overview' | 'accounts_worth' | 'people_merchants' | 'calendar';
 
+function isNonSpendTx(tx: ExpenseEntry['transactionType']): boolean {
+  return (
+    tx === 'transfer' ||
+    tx === 'cc_payment' ||
+    tx === 'goal_contribution' ||
+    tx === 'loan_given' ||
+    tx === 'loan_received' ||
+    tx === 'loan_repayment'
+  );
+}
+
 function shiftDate(iso: string, deltaDays: number): string {
   const dt = new Date(`${iso}T12:00:00Z`);
   dt.setUTCDate(dt.getUTCDate() + deltaDays);
@@ -61,21 +90,282 @@ function getLastMonthRange(today: string): { start: string; end: string; prefix:
   return { start, end, prefix: start.slice(0, 7) };
 }
 
+interface ReportTransactionRowProps {
+  expense: ExpenseEntry;
+  lang: LanguageCode;
+  currency: CurrencyCode;
+  timeZone: string;
+  easyMode: boolean;
+  deleting: boolean;
+  onSelect: (expense: ExpenseEntry) => void;
+  onEdit: (expense: ExpenseEntry) => void;
+  onDelete: (expense: ExpenseEntry) => void;
+}
+
+const ReportTransactionRow: React.FC<ReportTransactionRowProps> = ({
+  expense,
+  lang,
+  currency,
+  timeZone,
+  easyMode,
+  deleting,
+  onSelect,
+  onEdit,
+  onDelete,
+}) => {
+  const Icon = getCategoryIcon(expense.category);
+  const tx = expense.transactionType ?? 'expense';
+  const isRefund = tx === 'refund';
+  const isTransfer = isNonSpendTx(tx);
+  const amountColor = isRefund
+    ? 'text-[#087F5B] dark:text-emerald-300'
+    : isTransfer
+      ? 'text-[var(--pb-info)]'
+      : 'text-[var(--pb-text-primary)]';
+  const amountPrefix = isRefund ? '+' : isTransfer ? '⇄ ' : '';
+
+  if (easyMode) {
+    return (
+      <li
+        data-testid="reports-drill-row"
+        className="rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-3.5 space-y-2"
+      >
+        <button
+          type="button"
+          onClick={() => onSelect(expense)}
+          className="block w-full min-w-0 space-y-2 text-left"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${getCategoryAccentClass(expense.category)}`}
+              >
+                <Icon className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <span className="truncate text-sm font-bold text-[var(--pb-text-secondary)] tabular-nums">
+                {formatShortIndianDate(expense.date, timeZone)}
+              </span>
+            </div>
+            <span
+              data-testid="tx-amount"
+              className={`shrink-0 whitespace-nowrap text-right text-base font-extrabold tabular-nums ${amountColor}`}
+            >
+              {amountPrefix}
+              {formatMoneyClean(expense.amount, currency)}
+            </span>
+          </div>
+          <div
+            data-testid="tx-name"
+            className="text-base font-bold leading-snug break-words text-[var(--pb-text-primary)]"
+          >
+            {expense.description}
+          </div>
+          <div className="pb-secondary-text">
+            {formatIndianDate(expense.date, timeZone)}
+            {expense.paymentMethod && expense.paymentMethod !== 'other'
+              ? ` · ${getPaymentMethodLabel(expense.paymentMethod, lang)}`
+              : ''}
+            {expense.memberLabel ? ` · ${expense.memberLabel}` : ''}
+          </div>
+          {isRefund || isTransfer || expense.syncStatus === 'pending' ? (
+            <div className="flex flex-wrap gap-1.5">
+              {isRefund ? (
+                <span className="rounded bg-emerald-100 px-2 py-0.5 text-xs font-bold text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-200">
+                  {t(lang, 'refundBadge')}
+                </span>
+              ) : null}
+              {isTransfer ? (
+                <span className="rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-[#1D4ED8] dark:bg-blue-950/60 dark:text-blue-200">
+                  {tx === 'transfer' ? t(lang, 'transferBadge') : tx.replace('_', ' ')}
+                </span>
+              ) : null}
+              {expense.syncStatus === 'pending' ? (
+                <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-bold text-[#B45309] dark:bg-amber-950/60 dark:text-amber-200">
+                  {t(lang, 'waitingInternet')}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </button>
+        <div className="no-print flex items-center justify-end gap-1.5 border-t border-[var(--pb-border)] pt-2">
+          <button
+            type="button"
+            onClick={() => onEdit(expense)}
+            aria-label={`Edit ${expense.description}`}
+            className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--pb-border)] px-3 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
+          >
+            <Pencil className="h-4 w-4" aria-hidden="true" />
+            <span>{t(lang, 'editBtn')}</span>
+          </button>
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={() => onDelete(expense)}
+            aria-label={`Delete ${expense.description}`}
+            className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-red-200 px-3 text-sm font-semibold text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:hover:bg-red-950/40"
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+            <span>{t(lang, 'deleteBtn')}</span>
+          </button>
+        </div>
+      </li>
+    );
+  }
+
+  // Normal Mode: ONE compact line: [category icon] 21 Dec · Sabzi   ₹240   [Edit] [Delete]
+  // Only the name can truncate; date, amount, and 44px Edit/Delete icons stay visible at 320px.
+  return (
+    <li data-testid="reports-drill-row" className="flex min-w-0 items-center">
+      <button
+        type="button"
+        onClick={() => onSelect(expense)}
+        className="flex min-h-[44px] min-w-0 flex-1 items-center gap-1 rounded-lg py-1 pl-1 pr-0.5 text-left hover:bg-[var(--pb-surface-muted)]/70"
+      >
+        <Icon
+          className="h-[15px] w-[15px] shrink-0 text-[var(--pb-text-secondary)]"
+          aria-hidden="true"
+        />
+        <span className="flex min-w-0 flex-1 items-baseline gap-1">
+          <span className="shrink-0 whitespace-nowrap text-[11px] leading-tight text-[var(--pb-text-secondary)] tabular-nums">
+            {formatShortIndianDate(expense.date, timeZone)} ·
+          </span>
+          <span
+            data-testid="tx-name"
+            className="min-w-0 flex-1 truncate text-[13.5px] font-medium leading-tight text-[var(--pb-text-primary)]"
+          >
+            {expense.description}
+          </span>
+          {expense.syncStatus === 'pending' ? (
+            <span
+              aria-label={t(lang, 'waitingInternet')}
+              className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#B45309] align-middle"
+            />
+          ) : null}
+        </span>
+        <span
+          data-testid="tx-amount"
+          className={`ml-1 shrink-0 whitespace-nowrap text-right text-[12.5px] font-bold tabular-nums ${amountColor}`}
+        >
+          {amountPrefix}
+          {formatMoneyClean(expense.amount, currency)}
+        </span>
+      </button>
+
+      <div className="no-print flex shrink-0 items-center">
+        <button
+          type="button"
+          onClick={() => onEdit(expense)}
+          aria-label={`Edit ${expense.description}`}
+          className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+        >
+          <Pencil className="h-4 w-4" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          disabled={deleting}
+          onClick={() => onDelete(expense)}
+          aria-label={`Delete ${expense.description}`}
+          className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
+        >
+          <Trash2 className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+    </li>
+  );
+};
+
 export const ReportsPage: React.FC = () => {
-  const { data, pushToast } = useData();
+  const { data, deleteExpense, restoreExpense, pushToast } = useData();
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
   const tz = data.profile.timezone;
   const today = todayIso(tz);
   const curMonth = currentMonthPrefix(tz);
+  const isEasyMode = Boolean(data.profile.easyMode);
 
   const [preset, setPreset] = useState<RangePreset>('month');
   const [viewTab, setViewTab] = useState<ReportViewTab>('overview');
   const [customStart, setCustomStart] = useState(`${curMonth}-01`);
   const [customEnd, setCustomEnd] = useState(today);
   const [drillCategory, setDrillCategory] = useState<string | null>(null);
+  const [showCharts, setShowCharts] = useState(false);
 
-  const customDatesReversed = preset === 'custom' && Boolean(customStart && customEnd && customStart > customEnd);
+  // Download menu state
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const exportButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  // Transaction detail, edit modal & delete confirm state (reusing existing components)
+  const [detailExpense, setDetailExpense] = useState<ExpenseEntry | null>(null);
+  const [editingExpense, setEditingExpense] = useState<ExpenseEntry | null>(null);
+  const [expenseFormOpen, setExpenseFormOpen] = useState(false);
+  const [pendingDeleteExpense, setPendingDeleteExpense] = useState<ExpenseEntry | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const formDialogRef = useRef<HTMLDivElement | null>(null);
+  const formAmountInputRef = useRef<HTMLInputElement | null>(null);
+
+  const closeExpenseForm = () => {
+    setExpenseFormOpen(false);
+    setEditingExpense(null);
+  };
+
+  const { maxHeightPx: formMaxHeightPx } = useAccessibleDialog({
+    open: expenseFormOpen,
+    dialogRef: formDialogRef,
+    initialFocusRef: formAmountInputRef,
+    onClose: closeExpenseForm,
+  });
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(ev.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setExportMenuOpen(false);
+        exportButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [exportMenuOpen]);
+
+  const startEdit = (exp: ExpenseEntry) => {
+    setEditingExpense(exp);
+    setExpenseFormOpen(true);
+  };
+
+  const handleDeleteExpense = async (exp: ExpenseEntry) => {
+    setPendingDeleteExpense(null);
+    setDeletingId(exp.id);
+    const snapshot = { ...exp };
+    const res = await deleteExpense(exp.id);
+    setDeletingId(null);
+    if (res.ok) {
+      if (editingExpense?.id === exp.id) {
+        closeExpenseForm();
+      }
+      if (detailExpense?.id === exp.id) {
+        setDetailExpense(null);
+      }
+      pushToast(t(lang, 'expenseDeletedConfirm'), 'info', {
+        label: t(lang, 'undoBtn'),
+        onClick: () => {
+          void restoreExpense(snapshot);
+        },
+      });
+    }
+  };
+
+  const customDatesReversed =
+    preset === 'custom' && Boolean(customStart && customEnd && customStart > customEnd);
 
   const { startDate, endDate, rangeLabel, budgetForPeriod, budgetNote } = useMemo(() => {
     if (preset === 'today') {
@@ -270,7 +560,9 @@ export const ReportsPage: React.FC = () => {
   const drilledExpenses = useMemo(
     () =>
       drillCategory
-        ? report.filteredExpenses.filter((e) => e.category === drillCategory)
+        ? report.filteredExpenses
+            .filter((e) => e.category === drillCategory)
+            .sort((a, b) => b.date.localeCompare(a.date))
         : [],
     [drillCategory, report.filteredExpenses],
   );
@@ -371,182 +663,250 @@ export const ReportsPage: React.FC = () => {
 
   return (
     <AppShell>
-      <div className="space-y-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="pb-heading-screen">{t(lang, 'reports')}</h1>
-            <p className="text-sm text-[var(--pb-text-secondary)]">
-              Accurate financial analytics for {rangeLabel}
-            </p>
-          </div>
-          <div className="no-print flex flex-wrap gap-2">
-            <button type="button" onClick={handleExportXlsx} className="pb-btn-secondary min-h-[44px] px-3 text-xs">
-              <FileSpreadsheet className="h-4 w-4" /> XLSX
-            </button>
-            <button type="button" onClick={handleExportCsv} className="pb-btn-secondary min-h-[44px] px-3 text-xs">
-              <Download className="h-4 w-4" /> CSV
-            </button>
-            <button type="button" onClick={handleExportJson} className="pb-btn-secondary min-h-[44px] px-3 text-xs">
-              <Download className="h-4 w-4" /> JSON
-            </button>
-            <button type="button" onClick={() => window.print()} className="pb-btn-secondary min-h-[44px] px-3 text-xs">
-              <Printer className="h-4 w-4" /> PDF
-            </button>
-          </div>
-        </div>
+      <div className="space-y-3 sm:space-y-4">
+        {/* Compact Top Bar: "Reports", one date-range control, one download icon menu */}
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5 sm:gap-2.5">
+            <h1 className="pb-heading-screen shrink-0">{t(lang, 'reports')}</h1>
 
-        {/* Date Range Presets */}
-        <div className="no-print pb-card p-4 space-y-3">
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                ['today', 'Today'],
-                ['yesterday', 'Yesterday'],
-                ['week', 'This Week'],
-                ['last_week', 'Last Week'],
-                ['month', 'This Month'],
-                ['last_month', 'Last Month'],
-                ['fy', 'FY (Apr–Mar)'],
-                ['cal_year', 'Calendar Year'],
-                ['custom', 'Custom'],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => {
-                  setPreset(k);
+            <div className="no-print ml-auto min-w-0 flex-1 max-w-[200px] sm:flex-initial sm:min-w-[172px]">
+              <label htmlFor="reports-date-range" className="sr-only">
+                Date range
+              </label>
+              <select
+                id="reports-date-range"
+                aria-label="Date range"
+                value={preset}
+                onChange={(e) => {
+                  setPreset(e.target.value as RangePreset);
                   setDrillCategory(null);
                 }}
-                className={`min-h-[42px] rounded-xl px-3 text-xs font-bold ${
-                  preset === k
-                    ? 'bg-[#087F5B] text-white'
-                    : 'border border-[var(--pb-border)] bg-[var(--pb-surface)]'
-                }`}
+                className="pb-input min-h-[44px] py-1.5 pl-2.5 pr-6 text-xs sm:text-sm font-semibold"
               >
-                {label}
-              </button>
-            ))}
-          </div>
+                <option value="today">Today</option>
+                <option value="yesterday">Yesterday</option>
+                <option value="week">This Week</option>
+                <option value="last_week">Last Week</option>
+                <option value="month">This Month</option>
+                <option value="last_month">Last Month</option>
+                <option value="fy">FY (Apr–Mar)</option>
+                <option value="cal_year">Calendar Year</option>
+                <option value="custom">Custom</option>
+              </select>
+            </div>
 
-          {preset === 'custom' ? (
-            <div className="space-y-2.5">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="reports-from-date" className="mb-1 block text-xs font-semibold">
-                    From date
-                  </label>
-                  <input
-                    id="reports-from-date"
-                    type="date"
-                    value={customStart}
-                    onChange={(e) => setCustomStart(e.target.value)}
-                    aria-invalid={customDatesReversed}
-                    className="pb-input"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="reports-to-date" className="mb-1 block text-xs font-semibold">
-                    To date
-                  </label>
-                  <input
-                    id="reports-to-date"
-                    type="date"
-                    value={customEnd}
-                    onChange={(e) => setCustomEnd(e.target.value)}
-                    aria-invalid={customDatesReversed}
-                    className="pb-input"
-                  />
-                </div>
-              </div>
-              {customDatesReversed ? (
+            <div ref={exportMenuRef} className="no-print relative shrink-0">
+              <button
+                ref={exportButtonRef}
+                type="button"
+                aria-label="Export or print report"
+                aria-haspopup="menu"
+                aria-expanded={exportMenuOpen}
+                onClick={() => setExportMenuOpen((v) => !v)}
+                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+              >
+                <Download className="h-[18px] w-[18px]" aria-hidden="true" />
+              </button>
+
+              {exportMenuOpen ? (
                 <div
-                  role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100"
+                  role="menu"
+                  aria-label="Export options"
+                  className="absolute right-0 z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] py-1 shadow-xl"
                 >
-                  <span>
-                    From date is after To date. Showing normalized range{' '}
-                    <strong>{formatIndianDate(startDate, tz)} – {formatIndianDate(endDate, tz)}</strong>.
-                  </span>
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
-                      const prevStart = customStart;
-                      setCustomStart(customEnd);
-                      setCustomEnd(prevStart);
+                      setExportMenuOpen(false);
+                      handleExportXlsx();
                     }}
-                    className="rounded-lg border border-amber-400 bg-white px-2.5 py-1.5 font-bold text-amber-950 hover:bg-amber-100 dark:bg-slate-900 dark:text-amber-200"
+                    className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
                   >
-                    Swap dates
+                    <FileSpreadsheet className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+                    <span>XLSX</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleExportCsv();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                  >
+                    <Download className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+                    <span>CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleExportJson();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                  >
+                    <Download className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+                    <span>JSON</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      window.print();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 border-t border-[var(--pb-border)] px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                  >
+                    <Printer className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+                    <span>PDF / Print</span>
                   </button>
                 </div>
               ) : null}
             </div>
-          ) : null}
+          </div>
+
+          <p className="text-[12px] text-[var(--pb-text-secondary)]">{rangeLabel}</p>
         </div>
 
-        {/* Summary KPI Cards */}
-        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-          <div className="pb-card p-3 sm:p-4">
-            <div className="text-[11px] sm:text-xs font-bold uppercase text-[var(--pb-text-secondary)]">Total Income</div>
-            <div className="mt-1 text-lg sm:text-xl font-extrabold tabular-nums text-[#087F5B]">
-              {formatMoneyClean(report.totalIncome, currency)}
+        {/* Custom Date Range Pickers */}
+        {preset === 'custom' ? (
+          <div className="no-print pb-card p-3 space-y-2.5">
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <div>
+                <label htmlFor="reports-from-date" className="mb-1 block text-xs font-semibold">
+                  From date
+                </label>
+                <input
+                  id="reports-from-date"
+                  type="date"
+                  value={customStart}
+                  onChange={(e) => setCustomStart(e.target.value)}
+                  aria-invalid={customDatesReversed}
+                  className="pb-input"
+                />
+              </div>
+              <div>
+                <label htmlFor="reports-to-date" className="mb-1 block text-xs font-semibold">
+                  To date
+                </label>
+                <input
+                  id="reports-to-date"
+                  type="date"
+                  value={customEnd}
+                  onChange={(e) => setCustomEnd(e.target.value)}
+                  aria-invalid={customDatesReversed}
+                  className="pb-input"
+                />
+              </div>
             </div>
-          </div>
-          <div className="pb-card p-3 sm:p-4">
-            <div className="text-[11px] sm:text-xs font-bold uppercase text-[var(--pb-text-secondary)]">Net Expenses</div>
-            <div className="mt-1 text-lg sm:text-xl font-extrabold tabular-nums text-[#C2413B]">
-              {formatMoneyClean(report.netExpenses, currency)}
-            </div>
-            {report.refundsTotal > 0 ? (
-              <div className="mt-0.5 text-[11px] text-[var(--pb-text-secondary)]">
-                After −{formatMoneyClean(report.refundsTotal, currency)} refund(s)
+            {customDatesReversed ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100"
+              >
+                <span>
+                  From date is after To date. Showing normalized range{' '}
+                  <strong>
+                    {formatIndianDate(startDate, tz)} – {formatIndianDate(endDate, tz)}
+                  </strong>
+                  .
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prevStart = customStart;
+                    setCustomStart(customEnd);
+                    setCustomEnd(prevStart);
+                  }}
+                  className="min-h-[44px] rounded-lg border border-amber-400 bg-white px-3 text-xs font-bold text-amber-950 hover:bg-amber-100 dark:bg-slate-900 dark:text-amber-200"
+                >
+                  Swap dates
+                </button>
               </div>
             ) : null}
           </div>
-          <div className="pb-card p-3 sm:p-4">
-            <div className="text-[11px] sm:text-xs font-bold uppercase text-[var(--pb-text-secondary)]">Savings %</div>
-            <div className="mt-1 text-lg sm:text-xl font-extrabold tabular-nums">
-              {savingsPct !== null ? `${savingsPct}%` : '—'}
-            </div>
-            <div className="mt-0.5 text-[11px] text-[var(--pb-text-secondary)] tabular-nums">
-              Net: {formatMoneyClean(report.netBalance, currency)}
-            </div>
-          </div>
-          <div
-            className={`pb-card p-3 sm:p-4 ${
-              isOverBudget
-                ? 'border-red-300 bg-red-50/70 dark:border-red-800 dark:bg-red-950/35'
-                : ''
-            }`}
-          >
-            <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs font-bold uppercase text-[var(--pb-text-secondary)]">
-              <span>
-                {budgetForPeriod !== null
-                  ? isOverBudget
-                    ? 'Over Budget'
-                    : 'Budget Remaining'
-                  : 'Net Worth'}
+        ) : null}
+
+        {/* Three Compact Summary Rows in One Section: Income, Expense, Net Savings */}
+        <section
+          aria-label="Period summary"
+          className={`pb-card overflow-hidden ${isEasyMode ? 'px-4 py-1' : 'px-3 py-0.5 sm:px-4'}`}
+        >
+          <div className="divide-y divide-[var(--pb-border)]">
+            <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-3' : 'py-2.5'}`}>
+              <span className={`${isEasyMode ? 'text-base' : 'text-[13.5px]'} font-semibold text-[var(--pb-text-secondary)]`}>
+                Income
               </span>
-              {isOverBudget ? (
-                <span className="rounded bg-[#C2413B] px-1.5 py-0.5 text-[10px] font-extrabold normal-case text-white">
-                  Overspent
+              <span
+                data-testid="reports-summary-income"
+                className={`${isEasyMode ? 'text-lg' : 'text-[15px]'} shrink-0 whitespace-nowrap font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300`}
+              >
+                {formatMoneyClean(report.totalIncome, currency)}
+              </span>
+            </div>
+
+            <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-3' : 'py-2.5'}`}>
+              <div className="min-w-0">
+                <span className={`${isEasyMode ? 'text-base' : 'text-[13.5px]'} font-semibold text-[var(--pb-text-secondary)]`}>
+                  Expense
                 </span>
-              ) : null}
+                {report.refundsTotal > 0 ? (
+                  <span className="block sm:inline sm:ml-1.5 text-[11px] leading-tight text-[var(--pb-text-secondary)] whitespace-nowrap">
+                    After −{formatMoneyClean(report.refundsTotal, currency)} refund
+                  </span>
+                ) : null}
+              </div>
+              <span
+                data-testid="reports-summary-expense"
+                className={`${isEasyMode ? 'text-lg' : 'text-[15px]'} shrink-0 whitespace-nowrap font-extrabold tabular-nums text-[#C2413B] dark:text-red-300`}
+              >
+                {formatMoneyClean(report.netExpenses, currency)}
+              </span>
             </div>
-            <div
-              className={`mt-1 text-lg sm:text-xl font-extrabold tabular-nums ${
-                isOverBudget ? 'text-[#C2413B] dark:text-red-300' : 'text-[#087F5B] dark:text-emerald-300'
-              }`}
-            >
-              {budgetVariance !== null
-                ? isOverBudget
-                  ? `${formatMoneyClean(Math.abs(budgetVariance), currency)} over`
-                  : formatMoneyClean(budgetVariance, currency)
-                : formatMoneyClean(netWorth.netWorth, currency)}
+
+            <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-3' : 'py-2.5'}`}>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className={`${isEasyMode ? 'text-base' : 'text-[13.5px]'} font-bold text-[var(--pb-text-primary)]`}>
+                  Net Savings
+                </span>
+                {savingsPct !== null ? (
+                  <span className="rounded-md bg-[var(--pb-surface-muted)] px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-[var(--pb-text-secondary)]">
+                    {savingsPct}%
+                  </span>
+                ) : null}
+              </div>
+              <span
+                data-testid="reports-summary-net"
+                className={`${isEasyMode ? 'text-lg' : 'text-[15px]'} shrink-0 whitespace-nowrap font-extrabold tabular-nums ${
+                  report.netBalance < 0
+                    ? 'text-[#C2413B] dark:text-red-300'
+                    : 'text-[var(--pb-text-primary)]'
+                }`}
+              >
+                {formatMoneyClean(report.netBalance, currency)}
+              </span>
             </div>
+
             {budgetForPeriod !== null && budgetForPeriod > 0 ? (
-              <div className="mt-1.5 space-y-1">
+              <div className="py-2 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--pb-text-secondary)]">
+                  <span className="tabular-nums">
+                    Budget: {formatMoneyClean(budgetForPeriod, currency)}
+                  </span>
+                  <span
+                    className={`font-bold tabular-nums ${
+                      isOverBudget
+                        ? 'text-[#C2413B] dark:text-red-300'
+                        : 'text-[#087F5B] dark:text-emerald-300'
+                    }`}
+                  >
+                    {isOverBudget
+                      ? `${formatMoneyClean(Math.abs(budgetVariance ?? 0), currency)} over`
+                      : `${formatMoneyClean(budgetVariance ?? 0, currency)} left`}
+                  </span>
+                </div>
                 <div
                   role="progressbar"
                   aria-label="Report budget used"
@@ -562,18 +922,15 @@ export const ReportsPage: React.FC = () => {
                     style={{ width: `${budgetUsedPct}%` }}
                   />
                 </div>
-                <div className="text-[11px] text-[var(--pb-text-secondary)] tabular-nums">
-                  Budget: {formatMoneyClean(budgetForPeriod, currency)}
-                </div>
               </div>
             ) : budgetNote ? (
-              <div className="mt-0.5 text-[11px] text-[var(--pb-text-secondary)]">{budgetNote}</div>
+              <div className="py-2 text-[11px] text-[var(--pb-text-secondary)]">{budgetNote}</div>
             ) : null}
           </div>
-        </div>
+        </section>
 
-        {/* Report View Sub-tabs */}
-        <div role="tablist" className="no-print flex flex-wrap gap-2">
+        {/* Report View Sub-tabs (single scrollable strip on mobile, preserves all existing tabs) */}
+        <div role="tablist" className="no-print flex flex-nowrap gap-1.5 overflow-x-auto pb-0.5">
           {([
             ['overview', 'Overview & Categories'],
             ['accounts_worth', 'Accounts, Loans & Net Worth'],
@@ -586,10 +943,10 @@ export const ReportsPage: React.FC = () => {
               role="tab"
               aria-selected={viewTab === id}
               onClick={() => setViewTab(id)}
-              className={`min-h-[44px] rounded-xl border px-3.5 text-xs font-bold ${
+              className={`min-h-[44px] shrink-0 whitespace-nowrap rounded-xl border px-3 text-xs font-bold transition-colors ${
                 viewTab === id
                   ? 'border-[#087F5B] bg-[#E8F8F0] text-[#065F46] dark:bg-emerald-950 dark:text-emerald-200'
-                  : 'border-[var(--pb-border)] bg-[var(--pb-surface)]'
+                  : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
               }`}
             >
               {label}
@@ -602,175 +959,288 @@ export const ReportsPage: React.FC = () => {
             <EmptyState
               icon={BarChart3}
               title="No expenses in this period"
-              description="Select a wider date range or add transactions to view category & payment charts."
+              description="Select a wider date range or add transactions to view category & payment details."
             />
           ) : (
-            <div className="space-y-5">
-              <div className="grid gap-5 md:grid-cols-2">
-                <div className="pb-card p-5 space-y-3">
-                  <h2 className="pb-heading-section">Category Breakdown</h2>
-                  <Suspense fallback={<div className="h-64 animate-pulse rounded-xl bg-[var(--pb-surface-muted)]" />}>
-                    <CategoryBreakdownChart
-                      data={report.categoryTotals.map((c) => ({ name: c.category, value: c.amount }))}
-                      currency={currency}
-                    />
-                  </Suspense>
-                  <p className="flex items-start gap-1.5 text-xs text-[var(--pb-text-secondary)]">
-                    <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#087F5B]" />
-                    Tap any category row below to inspect underlying transactions.
-                  </p>
+            <div className="space-y-3 sm:space-y-4">
+              {/* Category Breakdown List First (charts stay tucked behind "View charts") */}
+              <section
+                data-testid="reports-category-list"
+                className={`pb-card ${isEasyMode ? 'p-3.5 sm:p-5 space-y-2.5' : 'px-1.5 py-2 sm:p-4 space-y-1.5'}`}
+              >
+                <div className="flex items-center justify-between gap-1.5 px-1.5">
+                  <h2
+                    className={`min-w-0 font-bold leading-tight text-[var(--pb-text-primary)] ${
+                      isEasyMode ? 'text-[18px]' : 'text-[14.5px] sm:text-[17px]'
+                    }`}
+                  >
+                    Category Breakdown
+                  </h2>
+                  <button
+                    type="button"
+                    aria-expanded={showCharts}
+                    onClick={() => setShowCharts((v) => !v)}
+                    className="no-print inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 sm:px-3 text-[11.5px] sm:text-xs font-bold text-[#087F5B] hover:bg-[var(--pb-surface-muted)] dark:text-emerald-300"
+                  >
+                    <BarChart3 className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" aria-hidden="true" />
+                    <span>{showCharts ? 'Hide charts' : 'View charts'}</span>
+                  </button>
                 </div>
 
-                <div className="pb-card p-5 space-y-3">
-                  <h2 className="pb-heading-section">6-Month Spend vs Recorded Budget</h2>
-                  <Suspense fallback={<div className="h-64 animate-pulse rounded-xl bg-[var(--pb-surface-muted)]" />}>
-                    <MonthlyComparisonChart data={sixMonthSeries} currency={currency} />
-                  </Suspense>
-                </div>
-              </div>
-
-              {/* Drilldown Drawer */}
-              {drillCategory ? (
-                <div className="pb-card border-2 border-[#087F5B] p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-base font-extrabold">
-                      {getCategoryLabel(drillCategory, lang)} Transactions ({drilledExpenses.length})
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setDrillCategory(null)}
-                      aria-label="Close drilldown"
-                      className="flex h-10 w-10 items-center justify-center rounded-xl hover:bg-[var(--pb-surface-muted)]"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
+                {showCharts ? (
+                  <div className="grid gap-3 px-1 pb-2 md:grid-cols-2">
+                    <div className="rounded-xl border border-[var(--pb-border)] bg-[var(--pb-bg)] p-3 space-y-2">
+                      <h3 className="text-xs font-bold uppercase text-[var(--pb-text-secondary)]">
+                        Category Share
+                      </h3>
+                      <Suspense
+                        fallback={
+                          <div className="h-64 animate-pulse rounded-xl bg-[var(--pb-surface-muted)]" />
+                        }
+                      >
+                        <CategoryBreakdownChart
+                          data={report.categoryTotals.map((c) => ({
+                            name: c.category,
+                            value: c.amount,
+                          }))}
+                          currency={currency}
+                        />
+                      </Suspense>
+                    </div>
+                    <div className="rounded-xl border border-[var(--pb-border)] bg-[var(--pb-bg)] p-3 space-y-2">
+                      <h3 className="text-xs font-bold uppercase text-[var(--pb-text-secondary)]">
+                        6-Month Spend vs Budget
+                      </h3>
+                      <Suspense
+                        fallback={
+                          <div className="h-64 animate-pulse rounded-xl bg-[var(--pb-surface-muted)]" />
+                        }
+                      >
+                        <MonthlyComparisonChart data={sixMonthSeries} currency={currency} />
+                      </Suspense>
+                    </div>
                   </div>
-                  <ul className="divide-y divide-[var(--pb-border)] text-sm">
-                    {drilledExpenses.map((e) => (
-                      <li key={e.id} className="flex items-center justify-between gap-2 py-2.5">
-                        <div>
-                          <div className="font-bold">{e.description}</div>
-                          <div className="text-xs text-[var(--pb-text-secondary)]">
-                            {formatIndianDate(e.date, tz)} • {getPaymentMethodLabel(e.paymentMethod, lang)}
-                          </div>
-                        </div>
-                        <span
-                          className={`font-extrabold tabular-nums ${
-                            e.transactionType === 'refund'
-                              ? 'text-[#087F5B]'
-                              : e.transactionType === 'transfer'
-                                ? 'text-[var(--pb-info)]'
-                                : ''
-                          }`}
-                        >
-                          {e.transactionType === 'refund' ? '+' : e.transactionType === 'transfer' ? '⇄ ' : ''}
-                          {formatMoney(e.amount, currency)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
+                ) : null}
 
-              <div className="grid gap-5 md:grid-cols-2">
-                <div className="pb-card p-5 space-y-3">
-                  <h2 className="pb-heading-section">Top Categories (Tap to Drill Down)</h2>
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-[var(--pb-border)] text-xs uppercase text-[var(--pb-text-secondary)]">
-                        <th className="py-2">Category</th>
-                        <th className="py-2 text-right">Amount</th>
-                        <th className="py-2 text-right">Share</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--pb-border)]">
-                      {report.categoryTotals.map((c) => {
-                        const pct =
-                          report.netExpenses > 0
-                            ? Math.round((c.amount / report.netExpenses) * 100)
-                            : 0;
-                        return (
-                          <tr
-                            key={c.category}
-                            onClick={() => setDrillCategory(c.category)}
-                            className="cursor-pointer hover:bg-[var(--pb-surface-muted)]"
+                {report.categoryTotals.length === 0 ? (
+                  <p className="px-1.5 py-4 text-xs text-[var(--pb-text-secondary)]">
+                    No net spending categories in this period (transfers and repayments are excluded).
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-[var(--pb-border)]">
+                    {report.categoryTotals.map((c) => {
+                      const CatIcon = getCategoryIcon(c.category);
+                      const isExpanded = drillCategory === c.category;
+                      const pct =
+                        report.netExpenses > 0
+                          ? Math.round((c.amount / report.netExpenses) * 100)
+                          : 0;
+
+                      return (
+                        <li key={c.category} className="min-w-0">
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() =>
+                              setDrillCategory((prev) =>
+                                prev === c.category ? null : c.category,
+                              )
+                            }
+                            className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-1.5 text-left transition-colors ${
+                              isEasyMode ? 'min-h-[56px] py-2.5' : 'min-h-[46px] py-1.5'
+                            } ${
+                              isExpanded
+                                ? 'bg-[#E8F8F0]/70 dark:bg-emerald-950/40'
+                                : 'hover:bg-[var(--pb-surface-muted)]/70'
+                            }`}
                           >
-                            <td className="py-2.5 font-semibold text-[#087F5B] dark:text-emerald-300 underline decoration-dotted">
-                              {getCategoryLabel(c.category, lang)}
-                            </td>
-                            <td className="py-2.5 text-right tabular-nums font-bold">
-                              {formatMoney(c.amount, currency)}
-                            </td>
-                            <td className="py-2.5 text-right tabular-nums text-[var(--pb-text-secondary)]">
-                              {pct}%
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              <span
+                                className={`flex shrink-0 items-center justify-center rounded-lg ${
+                                  isEasyMode ? 'h-9 w-9' : 'h-7 w-7'
+                                } ${getCategoryAccentClass(c.category)}`}
+                              >
+                                <CatIcon
+                                  className={isEasyMode ? 'h-5 w-5' : 'h-4 w-4'}
+                                  aria-hidden="true"
+                                />
+                              </span>
+                              <span
+                                className={`min-w-0 truncate font-semibold text-[var(--pb-text-primary)] ${
+                                  isEasyMode ? 'text-base' : 'text-[14px]'
+                                }`}
+                              >
+                                {getCategoryLabel(c.category, lang)}
+                              </span>
+                              <span className="shrink-0 text-[11px] text-[var(--pb-text-secondary)] tabular-nums">
+                                {pct}%
+                              </span>
+                            </div>
 
-                <div className="pb-card p-5 space-y-3">
-                  <h2 className="pb-heading-section">Payment Method Breakdown</h2>
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-[var(--pb-border)] text-xs uppercase text-[var(--pb-text-secondary)]">
-                        <th className="py-2">Method</th>
-                        <th className="py-2 text-right">Amount</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--pb-border)]">
-                      {report.paymentMethodTotals.map((pm) => (
-                        <tr key={pm.method}>
-                          <td className="py-2.5 font-semibold">
-                            {getPaymentMethodLabel(pm.method, lang)}
-                          </td>
-                          <td className="py-2.5 text-right tabular-nums font-bold">
-                            {formatMoney(pm.amount, currency)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <span
+                                className={`whitespace-nowrap text-right font-bold tabular-nums text-[var(--pb-text-primary)] ${
+                                  isEasyMode ? 'text-base' : 'text-[13.5px]'
+                                }`}
+                              >
+                                {formatMoney(c.amount, currency)}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronDown
+                                  className="h-4 w-4 shrink-0 text-[#087F5B]"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <ChevronRight
+                                  className="h-4 w-4 shrink-0 text-[var(--pb-text-secondary)]"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </div>
+                          </button>
+
+                          {isExpanded ? (
+                            <div
+                              data-testid="reports-drill-panel"
+                              className={`border-t border-[var(--pb-border)] bg-[var(--pb-bg)]/70 ${
+                                isEasyMode ? 'p-2.5 space-y-2' : 'px-0.5 py-1'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between px-1.5 py-1">
+                                <span className="text-[11px] font-bold uppercase text-[var(--pb-text-secondary)]">
+                                  {drilledExpenses.length}{' '}
+                                  {drilledExpenses.length === 1 ? 'entry' : 'entries'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setDrillCategory(null)}
+                                  aria-label="Close category transactions"
+                                  className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+                                >
+                                  <X className="h-4 w-4" aria-hidden="true" />
+                                </button>
+                              </div>
+                              {drilledExpenses.length === 0 ? (
+                                <p className="px-2 py-2 text-xs text-[var(--pb-text-secondary)]">
+                                  No transactions left in this category for the selected range.
+                                </p>
+                              ) : (
+                                <ul
+                                  className={
+                                    isEasyMode
+                                      ? 'space-y-2'
+                                      : 'divide-y divide-[var(--pb-border)]'
+                                  }
+                                >
+                                  {drilledExpenses.map((exp) => (
+                                    <ReportTransactionRow
+                                      key={exp.id}
+                                      expense={exp}
+                                      lang={lang}
+                                      currency={currency}
+                                      timeZone={tz}
+                                      easyMode={isEasyMode}
+                                      deleting={deletingId === exp.id}
+                                      onSelect={(item) => setDetailExpense(item)}
+                                      onEdit={(item) => startEdit(item)}
+                                      onDelete={(item) => setPendingDeleteExpense(item)}
+                                    />
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+
+              {/* Payment Method Breakdown (compact rows) */}
+              <section className="pb-card p-3 sm:p-4 space-y-1.5">
+                <h2 className="pb-heading-section">Payment Method Breakdown</h2>
+                <ul className="divide-y divide-[var(--pb-border)]">
+                  {report.paymentMethodTotals.map((pm) => (
+                    <li
+                      key={pm.method}
+                      className={`flex items-center justify-between gap-2 ${
+                        isEasyMode ? 'py-2.5 text-base' : 'py-2 text-[13.5px]'
+                      }`}
+                    >
+                      <span className="font-semibold text-[var(--pb-text-primary)]">
+                        {getPaymentMethodLabel(pm.method, lang)}
+                      </span>
+                      <span className="shrink-0 whitespace-nowrap font-bold tabular-nums">
+                        {formatMoney(pm.amount, currency)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
             </div>
           )
         ) : null}
 
         {viewTab === 'accounts_worth' ? (
-          <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-4">
-              <div className="pb-card p-4">
-                <div className="text-xs font-bold text-[var(--pb-text-secondary)]">Transfers (Excluded)</div>
-                <div className="mt-1 text-lg font-extrabold tabular-nums">{formatMoneyClean(report.transfersTotal, currency)}</div>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="pb-card p-3">
+                <div className="text-[11px] font-bold text-[var(--pb-text-secondary)]">
+                  Transfers (Excluded)
+                </div>
+                <div className="mt-0.5 text-base font-extrabold tabular-nums">
+                  {formatMoneyClean(report.transfersTotal, currency)}
+                </div>
               </div>
-              <div className="pb-card p-4">
-                <div className="text-xs font-bold text-[var(--pb-text-secondary)]">CC Bill Payments (Excluded)</div>
-                <div className="mt-1 text-lg font-extrabold tabular-nums">{formatMoneyClean(report.ccPaymentsTotal, currency)}</div>
+              <div className="pb-card p-3">
+                <div className="text-[11px] font-bold text-[var(--pb-text-secondary)]">
+                  CC Payments (Excluded)
+                </div>
+                <div className="mt-0.5 text-base font-extrabold tabular-nums">
+                  {formatMoneyClean(report.ccPaymentsTotal, currency)}
+                </div>
               </div>
-              <div className="pb-card p-4">
-                <div className="text-xs font-bold text-[var(--pb-text-secondary)]">Udhar Receivable</div>
-                <div className="mt-1 text-lg font-extrabold tabular-nums text-[#087F5B]">{formatMoneyClean(udharSummary.totalReceivable, currency)}</div>
+              <div className="pb-card p-3">
+                <div className="text-[11px] font-bold text-[var(--pb-text-secondary)]">
+                  Udhar Receivable
+                </div>
+                <div className="mt-0.5 text-base font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
+                  {formatMoneyClean(udharSummary.totalReceivable, currency)}
+                </div>
               </div>
-              <div className="pb-card p-4">
-                <div className="text-xs font-bold text-[var(--pb-text-secondary)]">Udhar Payable</div>
-                <div className="mt-1 text-lg font-extrabold tabular-nums text-[#C2413B]">{formatMoneyClean(udharSummary.totalPayable, currency)}</div>
+              <div className="pb-card p-3">
+                <div className="text-[11px] font-bold text-[var(--pb-text-secondary)]">
+                  Udhar Payable
+                </div>
+                <div className="mt-0.5 text-base font-extrabold tabular-nums text-[#C2413B] dark:text-red-300">
+                  {formatMoneyClean(udharSummary.totalPayable, currency)}
+                </div>
               </div>
             </div>
-            <div className="pb-card p-5 space-y-2.5">
-              <h2 className="pb-heading-section">Account-wise Balances</h2>
-              <ul className="divide-y divide-[var(--pb-border)] text-sm">
+            <div className="pb-card p-3 sm:p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="pb-heading-section">Account-wise Balances</h2>
+                <span className="text-xs font-bold tabular-nums text-[var(--pb-text-secondary)]">
+                  Net Worth: {formatMoneyClean(netWorth.netWorth, currency)}
+                </span>
+              </div>
+              <ul className="divide-y divide-[var(--pb-border)] pb-list-text">
                 {accountBalances.map((item) => (
-                  <li key={item.account.id} className="flex justify-between py-2.5">
-                    <span className="font-bold">
+                  <li key={item.account.id} className="flex items-center justify-between gap-2 py-2.5">
+                    <span className="min-w-0 truncate font-bold">
                       {item.account.name}{' '}
                       <span className="text-xs font-normal text-[var(--pb-text-secondary)]">
                         ({item.isLiability ? 'Liability / Owed' : item.account.kind})
                       </span>
                     </span>
-                    <span className={`font-extrabold tabular-nums ${item.isLiability && item.balance > 0 ? 'text-[#C2413B]' : 'text-[#087F5B]'}`}>
+                    <span
+                      className={`shrink-0 whitespace-nowrap font-extrabold tabular-nums ${
+                        item.isLiability && item.balance > 0
+                          ? 'text-[#C2413B] dark:text-red-300'
+                          : 'text-[#087F5B] dark:text-emerald-300'
+                      }`}
+                    >
                       {formatMoneyClean(item.balance, currency)}
                     </span>
                   </li>
@@ -781,32 +1251,40 @@ export const ReportsPage: React.FC = () => {
         ) : null}
 
         {viewTab === 'people_merchants' ? (
-          <div className="grid gap-5 md:grid-cols-2">
-            <div className="pb-card p-5 space-y-3">
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="pb-card p-3 sm:p-4 space-y-2">
               <h2 className="pb-heading-section">Family Member Spending</h2>
               {memberTotals.length === 0 ? (
-                <p className="text-xs text-[var(--pb-text-secondary)]">No spending records in this period.</p>
+                <p className="text-xs text-[var(--pb-text-secondary)]">
+                  No spending records in this period.
+                </p>
               ) : (
-                <ul className="divide-y divide-[var(--pb-border)] text-sm">
+                <ul className="divide-y divide-[var(--pb-border)] pb-list-text">
                   {memberTotals.map((m) => (
-                    <li key={m.name} className="flex justify-between py-2.5">
-                      <span className="font-semibold">{m.name}</span>
-                      <span className="font-extrabold tabular-nums">{formatMoneyClean(m.amount, currency)}</span>
+                    <li key={m.name} className="flex items-center justify-between gap-2 py-2.5">
+                      <span className="min-w-0 truncate font-semibold">{m.name}</span>
+                      <span className="shrink-0 whitespace-nowrap font-extrabold tabular-nums">
+                        {formatMoneyClean(m.amount, currency)}
+                      </span>
                     </li>
                   ))}
                 </ul>
               )}
             </div>
-            <div className="pb-card p-5 space-y-3">
+            <div className="pb-card p-3 sm:p-4 space-y-2">
               <h2 className="pb-heading-section">Top Merchants / Descriptions</h2>
               {merchantTotals.length === 0 ? (
-                <p className="text-xs text-[var(--pb-text-secondary)]">No spending records in this period.</p>
+                <p className="text-xs text-[var(--pb-text-secondary)]">
+                  No spending records in this period.
+                </p>
               ) : (
-                <ul className="divide-y divide-[var(--pb-border)] text-sm">
+                <ul className="divide-y divide-[var(--pb-border)] pb-list-text">
                   {merchantTotals.map((m) => (
-                    <li key={m.name} className="flex justify-between py-2.5">
-                      <span className="truncate font-semibold">{m.name}</span>
-                      <span className="font-extrabold tabular-nums">{formatMoneyClean(m.amount, currency)}</span>
+                    <li key={m.name} className="flex items-center justify-between gap-2 py-2.5">
+                      <span className="min-w-0 flex-1 truncate font-semibold">{m.name}</span>
+                      <span className="shrink-0 whitespace-nowrap font-extrabold tabular-nums">
+                        {formatMoneyClean(m.amount, currency)}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -816,27 +1294,143 @@ export const ReportsPage: React.FC = () => {
         ) : null}
 
         {viewTab === 'calendar' ? (
-          <div className="pb-card p-5 space-y-3">
+          <section
+            data-testid="reports-calendar-list"
+            className="pb-card p-3 sm:p-4 space-y-2"
+          >
             <h2 className="pb-heading-section flex items-center gap-2">
-              <Calendar className="h-5 w-5 text-[#087F5B]" /> Expense Calendar (Daily Totals)
+              <Calendar className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+              <span>Expense Calendar</span>
             </h2>
             {dailyCalendar.length === 0 ? (
-              <p className="text-xs text-[var(--pb-text-secondary)]">No expense days recorded in this range.</p>
+              <p className="text-xs text-[var(--pb-text-secondary)]">
+                No expense days recorded in this range.
+              </p>
             ) : (
-              <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                {dailyCalendar.map((day) => (
-                  <div key={day.date} className="rounded-xl border border-[var(--pb-border)] p-3 flex items-center justify-between">
-                    <span className="text-xs font-bold">{formatIndianDate(day.date, tz)}</span>
-                    <span className="text-sm font-extrabold tabular-nums text-[#C2413B]">
-                      {formatMoneyClean(day.amount, currency)}
-                    </span>
-                  </div>
-                ))}
-              </div>
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="border-b border-[var(--pb-border)] text-[11px] font-bold uppercase text-[var(--pb-text-secondary)]">
+                    <th className="py-1.5 pr-2">Date</th>
+                    <th className="py-1.5 pl-2 text-right">Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--pb-border)]">
+                  {dailyCalendar.map((day) => (
+                    <tr key={day.date}>
+                      <td
+                        className={`pr-2 font-medium tabular-nums text-[var(--pb-text-primary)] ${
+                          isEasyMode ? 'py-3 text-base' : 'py-2 text-[13.5px]'
+                        }`}
+                      >
+                        {formatIndianDate(day.date, tz)}
+                      </td>
+                      <td
+                        className={`pl-2 text-right whitespace-nowrap font-bold tabular-nums text-[#C2413B] dark:text-red-300 ${
+                          isEasyMode ? 'py-3 text-base' : 'py-2 text-[13.5px]'
+                        }`}
+                      >
+                        {formatMoneyClean(day.amount, currency)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             )}
-          </div>
+          </section>
         ) : null}
       </div>
+
+      {/* Reused Edit Expense Modal (existing QuickExpenseForm) */}
+      {expenseFormOpen ? (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
+          onClick={closeExpenseForm}
+        >
+          <div
+            ref={formDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingExpense ? 'Edit Expense' : t(lang, 'addExpenseAction')}
+            tabIndex={-1}
+            style={formMaxHeightPx ? { maxHeight: `${formMaxHeightPx}px` } : undefined}
+            className="flex w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--pb-border)] px-4 py-2.5">
+              <h2 className="pb-heading-section">
+                {editingExpense
+                  ? lang === 'hi'
+                    ? 'खर्च बदलें'
+                    : lang === 'hg'
+                      ? 'Expense Edit Karein'
+                      : 'Edit Expense'
+                  : t(lang, 'addExpenseAction')}
+              </h2>
+              <button
+                type="button"
+                onClick={closeExpenseForm}
+                aria-label={t(lang, 'closeBtn')}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl hover:bg-[var(--pb-surface-muted)]"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-5 pb-safe-bottom">
+              <QuickExpenseForm
+                key={editingExpense?.id ?? 'new'}
+                editingExpense={editingExpense}
+                onCancelEdit={closeExpenseForm}
+                onSaved={closeExpenseForm}
+                autoFocusAmount
+                compactHeader
+                amountInputRef={formAmountInputRef}
+              />
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Reused Full Details Sheet */}
+      <ExpenseRowDetailSheet
+        expense={detailExpense}
+        lang={lang}
+        currency={currency}
+        timeZone={tz}
+        deleting={Boolean(detailExpense && deletingId === detailExpense.id)}
+        onClose={() => setDetailExpense(null)}
+        onEdit={(exp) => startEdit(exp)}
+        onDelete={(exp) => setPendingDeleteExpense(exp)}
+      />
+
+      {/* Reused Delete Confirmation Dialog */}
+      <ConfirmDialog
+        open={Boolean(pendingDeleteExpense)}
+        title={
+          lang === 'hi'
+            ? 'यह एंट्री हटाएं?'
+            : lang === 'hg'
+              ? 'Ye transaction delete karein?'
+              : 'Delete transaction?'
+        }
+        description={
+          pendingDeleteExpense
+            ? lang === 'hi'
+              ? `"${pendingDeleteExpense.description}" (${formatMoney(pendingDeleteExpense.amount, currency)}) हट जाएगा। हटाने के तुरंत बाद Undo कर सकते हैं।`
+              : lang === 'hg'
+                ? `"${pendingDeleteExpense.description}" (${formatMoney(pendingDeleteExpense.amount, currency)}) delete ho jayega. Baad mein Undo kar sakte hain.`
+                : `Delete "${pendingDeleteExpense.description}" (${formatMoney(pendingDeleteExpense.amount, currency)})? You can undo right after deleting.`
+            : ''
+        }
+        confirmLabel={t(lang, 'deleteBtn')}
+        cancelLabel={lang === 'hi' ? 'रद्द करें' : lang === 'gu' ? 'રદ કરો' : 'Cancel'}
+        destructive
+        onCancel={() => setPendingDeleteExpense(null)}
+        onConfirm={() => {
+          if (pendingDeleteExpense) {
+            void handleDeleteExpense(pendingDeleteExpense);
+          }
+        }}
+      />
     </AppShell>
   );
 };

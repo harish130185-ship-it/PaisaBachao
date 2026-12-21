@@ -85,6 +85,33 @@ export function formatCalculatedAmount(value: number): string {
 }
 
 /**
+ * Formats an existing saved numeric amount for prefilling the Edit Expense input
+ * (e.g. 240 -> "240", 123456.78 -> "123456.78") without thousands commas or float noise.
+ */
+export function formatInitialExpenseAmount(amount: number | null | undefined): string {
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return '';
+  const rounded = roundToPaise(amount);
+  if (!Number.isFinite(rounded) || rounded <= 0) return '';
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+}
+
+/**
+ * Checks whether raw input text represents the same rounded numeric amount as target.
+ * Prevents false "unsaved changes" prompts when e.g. "240" formats to "240.00" on blur.
+ */
+export function isAmountValueEqual(
+  raw: string,
+  target: number,
+  lang: LanguageCode = 'en',
+): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed === formatInitialExpenseAmount(target)) return true;
+  const parsed = evaluateAmountExpression(trimmed, lang);
+  return parsed.ok && parsed.value === roundToPaise(target);
+}
+
+/**
  * Normalizes pasted Unicode operators and optional rupee symbol safely.
  * Does NOT strip arbitrary characters so invalid input is still rejected.
  */
