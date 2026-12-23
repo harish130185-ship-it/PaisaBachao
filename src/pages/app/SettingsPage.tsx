@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Download, RotateCcw, Smartphone, Trash2, Upload } from 'lucide-react';
+import { Download, Mic, RotateCcw, Smartphone, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { NotificationAccessSettingsCard } from '@/components/settings/NotificationAccessSettingsCard';
@@ -349,6 +349,108 @@ export const SettingsPage: React.FC = () => {
             Save All Settings
           </button>
         </form>
+
+        {/* Voice Entry preferences (synced across Web & Android via profiles) */}
+        <section className="pb-card p-3.5 sm:p-5 space-y-3" aria-labelledby="settings-voice-heading">
+          <div className="flex items-center gap-2">
+            <Mic className="h-5 w-5 text-[#087F5B]" aria-hidden="true" />
+            <h2 id="settings-voice-heading" className="pb-heading-section">
+              Voice Entry
+            </h2>
+          </div>
+          <p className="text-xs text-[var(--pb-text-secondary)]">
+            Control hands-free direct saving when speaking expenses or income. Uncertain amounts, questions, negative commands (like &ldquo;save mat karo&rdquo;), transfers, and Udhar always stay on the review screen.
+          </p>
+
+          <div className="space-y-2.5 text-sm">
+            <label className="flex min-h-[44px] items-start gap-3 font-medium">
+              <input
+                id="settings-voice-save-on-command"
+                type="checkbox"
+                checked={data.profile.voiceSaveOnCommand !== false}
+                onChange={(e) => {
+                  const nextVal = e.target.checked;
+                  void updateProfile({ voiceSaveOnCommand: nextVal }).then((res) => {
+                    if (res.ok) {
+                      pushToast(
+                        res.savedLocalOnly
+                          ? `Save on Voice Command turned ${nextVal ? 'ON' : 'OFF'} on this device (apply Supabase migration 0010 to sync across devices).`
+                          : `Save on Voice Command turned ${nextVal ? 'ON' : 'OFF'}.`,
+                        res.savedLocalOnly ? 'info' : 'success',
+                      );
+                    }
+                  });
+                }}
+                className="mt-0.5 h-5 w-5 shrink-0 accent-[#087F5B]"
+              />
+              <span>
+                <span className="block font-semibold">Save on Voice Command</span>
+                <span className="block text-xs font-normal text-[var(--pb-text-secondary)]">
+                  Default ON. Directly saves valid, high-confidence entries when you say Save, Add, Entry, Save karo, Add karo, Entry karo, or सेव करो (with Undo). When OFF, always shows the review screen before saving.
+                </span>
+              </span>
+            </label>
+
+            <label
+              className={`flex min-h-[44px] items-start gap-3 font-medium ${
+                data.profile.voiceSaveOnCommand === false ? 'opacity-60' : ''
+              }`}
+            >
+              <input
+                id="settings-quick-voice-save"
+                type="checkbox"
+                disabled={data.profile.voiceSaveOnCommand === false}
+                checked={Boolean(data.profile.quickVoiceSave)}
+                onChange={(e) => {
+                  const nextVal = e.target.checked;
+                  void updateProfile({ quickVoiceSave: nextVal }).then((res) => {
+                    if (res.ok) {
+                      pushToast(
+                        `Auto-save without command turned ${nextVal ? 'ON' : 'OFF'}.`,
+                        'success',
+                      );
+                    }
+                  });
+                }}
+                className="mt-0.5 h-5 w-5 shrink-0 accent-[#087F5B]"
+              />
+              <span>
+                <span className="block font-semibold">Auto-save without a spoken command (Opt-in)</span>
+                <span className="block text-xs font-normal text-[var(--pb-text-secondary)]">
+                  Default OFF. Saves only single high-confidence expenses immediately without saying Save. Disabled while Save on Voice Command is OFF.
+                </span>
+              </span>
+            </label>
+
+            <label className="flex min-h-[44px] items-start gap-3 font-medium">
+              <input
+                id="settings-voice-spoken-confirm"
+                type="checkbox"
+                checked={Boolean(data.profile.voiceGuidance)}
+                onChange={(e) => {
+                  const nextVal = e.target.checked;
+                  void updateProfile({ voiceGuidance: nextVal }).then((res) => {
+                    if (res.ok) {
+                      pushToast(
+                        res.savedLocalOnly
+                          ? `Spoken confirmation turned ${nextVal ? 'ON' : 'OFF'} on this device.`
+                          : `Spoken confirmation turned ${nextVal ? 'ON' : 'OFF'}.`,
+                        res.savedLocalOnly ? 'info' : 'success',
+                      );
+                    }
+                  });
+                }}
+                className="mt-0.5 h-5 w-5 shrink-0 accent-[#087F5B]"
+              />
+              <span>
+                <span className="block font-semibold">Spoken confirmation (Optional)</span>
+                <span className="block text-xs font-normal text-[var(--pb-text-secondary)]">
+                  Reads a brief confirmation aloud after saving. Speech recognition pauses so the app never listens to its own audio.
+                </span>
+              </span>
+            </label>
+          </div>
+        </section>
 
         {/* Android Payment Notification Access (Opt-in, Default OFF, Honest on Web) */}
         <NotificationAccessSettingsCard />

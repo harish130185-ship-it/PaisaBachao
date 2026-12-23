@@ -9,6 +9,8 @@ export interface SavedVoiceRecord {
   createdId: string;
   amount: number;
   label: string;
+  category?: string;
+  savedOffline?: boolean;
   // Used to revert partial Udhar repayments accurately if Undo runs
   previousUdharId?: string;
   previousRepaidAmount?: number;
@@ -58,7 +60,7 @@ export async function executeVoiceBatchSave(params: {
 
   for (const draft of params.drafts) {
     const prev = itemStates[draft.id];
-    const clientMutationId = prev?.clientMutationId || `voice-mut-${draft.id}`;
+    const clientMutationId = prev?.clientMutationId || draft.clientMutationId || `voice-mut-${draft.id}`;
 
     if (prev?.status === 'saved' && prev.savedRecord) {
       skippedAlreadySavedCount += 1;

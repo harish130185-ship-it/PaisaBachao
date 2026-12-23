@@ -26,7 +26,16 @@ import {
   getNativeVoiceBridge,
   getSpeechLocaleTag,
   getVoiceEngineAvailability,
+  isVoiceConfirmationSpeaking,
+  speakVoiceConfirmation,
+  stopVoiceConfirmation,
 } from '@/lib/voiceSpeech';
+import {
+  analyzeVoiceSaveCommand,
+  buildSpokenConfirmationText,
+  evaluateActiveDraftVoiceSave,
+  evaluateDirectSaveEligibility,
+} from '@/lib/voiceSaveCommand';
 import {
   executeVoiceBatchSave,
   executeVoiceBatchUndo,
@@ -74,6 +83,7 @@ interface SpeechRecognitionLike {
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
 }
 
 const COPY: Record<LanguageCode, {
@@ -262,25 +272,39 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   const copy = COPY[lang] ?? COPY.en;
   const currency = data.profile.currency;
   const tz = data.profile.timezone || DEFAULT_TIMEZONE;
+  const voiceSaveOnCommand = data.profile.voiceSaveOnCommand !== false;
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const sessionGuardRef = useRef<VoiceSessionGuard>(new VoiceSessionGuard());
+  const handledSessionTokenRef = useRef<number | null>(null);
+  const activeNativeTokenRef = useRef<number | null>(null);
+  const ttsResumeTimerRef = useRef<number | null>(null);
   const savingRef = useRef<boolean>(false);
 
   const [uiState, setUiState] = useState<VoiceUiState>('ready');
   const [transcript, setTranscript] = useState('');
   const [interimText, setInterimText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [noticeMsg, setNoticeMsg] = useState('');
   const [drafts, setDrafts] = useState<VoiceTransactionDraft[]>([]);
   const [batchStates, setBatchStates] = useState<Record<string, BatchItemState>>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
   const [commandResult, setCommandResult] = useState<Extract<VoiceCommandResult, { matched: true }> | null>(null);
   const [savedSummary, setSavedSummary] = useState('');
+  const [lastSavedRecords, setLastSavedRecords] = useState<SavedVoiceRecord[]>([]);
+  const [undoing, setUndoing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+
+  const draftsRef = useRef<VoiceTransactionDraft[]>(drafts);
+  draftsRef.current = drafts;
+  const selectedIdsRef = useRef<Set<string>>(selectedIds);
+  selectedIdsRef.current = selectedIds;
+  const batchStatesRef = useRef<Record<string, BatchItemState>>(batchStates);
+  batchStatesRef.current = batchStates;
 
   const localizedVoiceErr = useCallback(
     (code: 'denied' | 'no_speech' | 'start_fail' | 'other', raw?: string): string => {
@@ -325,24 +349,55 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   const engineKind = useMemo(() => getVoiceEngineAvailability(), [open]);
 
   const stopAnyRecognition = useCallback(() => {
-    try {
-      recognitionRef.current?.stop();
-    } catch {
-      // ignore stop errors
+    if (ttsResumeTimerRef.current !== null) {
+      window.clearTimeout(ttsResumeTimerRef.current);
+      ttsResumeTimerRef.current = null;
     }
+    const activeRec = recognitionRef.current;
     recognitionRef.current = null;
+    if (activeRec) {
+      try {
+        activeRec.onresult = null;
+        activeRec.onerror = null;
+        activeRec.onend = null;
+        if (typeof activeRec.abort === 'function') {
+          activeRec.abort();
+        } else {
+          activeRec.stop();
+        }
+      } catch {
+        // ignore stop/abort errors
+      }
+    }
     try {
       getNativeVoiceBridge()?.stopVoiceRecognition?.();
     } catch {
       // ignore native stop errors
     }
+    stopVoiceConfirmation();
   }, []);
+
+  const stopAndCancelListening = useCallback(() => {
+    // Invalidate current listening token BEFORE stopping so late speech callbacks NEVER save
+    activeNativeTokenRef.current = null;
+    sessionGuardRef.current.cancelSession();
+    stopAnyRecognition();
+    setInterimText('');
+    setUiState((prev) =>
+      prev === 'listening' || prev === 'processing'
+        ? draftsRef.current.length > 0
+          ? 'review'
+          : 'ready'
+        : prev,
+    );
+  }, [stopAnyRecognition]);
 
   const hasDirtyDraft = uiState !== 'saved' && (Boolean(transcript.trim()) || drafts.length > 0);
 
   const handleDiscardAndClose = useCallback(() => {
     setConfirmDiscardOpen(false);
     // Invalidate active session token so late speech callbacks NEVER preview or trigger Quick Save
+    activeNativeTokenRef.current = null;
     sessionGuardRef.current.cancelSession();
     stopAnyRecognition();
     onClose();
@@ -373,6 +428,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
 
   const triggerUndoWithRetry = useCallback(
     (recordsToUndo: SavedVoiceRecord[]) => {
+      if (recordsToUndo.length === 0) return;
+      setUndoing(true);
       void (async () => {
         const res = await executeVoiceBatchUndo({
           records: recordsToUndo,
@@ -389,9 +446,14 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
             return deleteExpense(rec.createdId);
           },
         });
+        setUndoing(false);
         if (res.failedRecords.length === 0) {
+          setLastSavedRecords([]);
+          setSavedSummary('');
+          setUiState('ready');
           pushToast(`Undo complete — reversed ${res.undoneCount} entry(s).`, 'info');
         } else {
+          setLastSavedRecords(res.failedRecords);
           pushToast(
             `Undid ${res.undoneCount}, failed ${res.failedRecords.length}: ${res.errors.join('; ')}`,
             'error',
@@ -407,15 +469,16 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   );
 
   const saveDraftList = useCallback(
-    async (items: VoiceTransactionDraft[]) => {
+    async (items: VoiceTransactionDraft[], prevStatesOverride?: Record<string, BatchItemState>) => {
       if (items.length === 0 || savingRef.current) return;
       savingRef.current = true;
       setSaving(true);
       setErrorMsg('');
+      setNoticeMsg('');
 
       const result = await executeVoiceBatchSave({
         drafts: items,
-        previousStates: batchStates,
+        previousStates: prevStatesOverride ?? batchStatesRef.current,
         handlers: {
           saveDraft: async (draft, clientMutationId) => {
             if (
@@ -436,6 +499,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                     createdId: draft.id,
                     amount: draft.amount,
                     label: draft.description,
+                    category: draft.category,
                   },
                 };
               }
@@ -462,6 +526,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                     createdId: res.createdId,
                     amount: draft.amount,
                     label: draft.description,
+                    category: draft.category,
+                    savedOffline: Boolean(res.savedOffline),
                   },
                 };
               }
@@ -484,6 +550,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                       previousUdharId: draft.matchedUdharId,
                       amount: draft.amount,
                       label: draft.description,
+                      category: draft.category,
+                      savedOffline: Boolean(res.savedOffline),
                     },
                   };
                 }
@@ -514,6 +582,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                     createdId: res.createdId,
                     amount: draft.amount,
                     label: draft.description,
+                    category: 'Udhar',
+                    savedOffline: Boolean(res.savedOffline),
                   },
                 };
               }
@@ -544,6 +614,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                     createdId: res.createdId,
                     amount: draft.amount,
                     label: draft.description,
+                    category: draft.category,
+                    savedOffline: Boolean(res.savedOffline),
                   },
                 };
               }
@@ -555,7 +627,9 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                 amount: draft.amount,
                 frequency: 'one-time',
                 receivedDate: draft.date,
+                paymentMethod: draft.paymentMethod,
                 notes: `Voice entry${draft.notes ? `: ${draft.notes}` : ''}`,
+                clientMutationId,
               });
               if (!res.ok || !res.createdId) {
                 return { ok: false, error: res.error || 'Could not save income.' };
@@ -569,6 +643,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                   createdId: res.createdId,
                   amount: draft.amount,
                   label: draft.description || 'Salary',
+                  category: 'Income',
+                  savedOffline: Boolean(res.savedOffline),
                 },
               };
             }
@@ -616,6 +692,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                 createdId: res.createdId,
                 amount: draft.amount,
                 label: draft.description || draft.category,
+                category: draft.category || 'Other',
+                savedOffline: Boolean(res.savedOffline),
               },
             };
           },
@@ -627,14 +705,18 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       setSaving(false);
 
       if (result.failedCount > 0) {
+        // Keep failed draft(s) in Review with actual error status so Retry uses the same clientMutationId
+        setDrafts((prev) => (prev.length > 0 ? prev : items));
         const failedNames = result.failedDrafts.map((d) => d.description).join(', ');
+        const firstErr = result.itemStates[result.failedDrafts[0]!.id]?.error;
         setErrorMsg(
-          `Saved ${result.savedCount} entry(s); ${result.failedCount} failed (${failedNames}). Tap Save Selected to retry ONLY unsaved items.`,
+          `Saved ${result.savedCount} entry(s); ${result.failedCount} failed (${failedNames})${firstErr ? `: ${firstErr}` : ''}. Tap Save Selected or say "Save" to retry ONLY unsaved items.`,
         );
         setUiState('review');
         // Keep ONLY failed items selected so Retry never touches already-saved items
         setSelectedIds(new Set(result.failedDrafts.map((d) => d.id)));
         if (result.savedRecords.length > 0) {
+          setLastSavedRecords(result.savedRecords);
           pushToast(
             `Partially saved ${result.savedRecords.length} entry(s). Retry remaining ${result.failedCount}.`,
             'error',
@@ -649,8 +731,15 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
 
       const totalSaved =
         result.savedRecords.reduce((s, r) => s + Math.round(r.amount * 100), 0) / 100;
-      const summary = `${result.savedRecords.length} ${result.savedRecords.length === 1 ? 'entry' : 'entries'} (${formatMoneyClean(totalSaved, currency)})`;
+      const offlineCount = result.savedRecords.filter((r) => r.savedOffline).length;
+      const offlineNote = offlineCount > 0 ? ' • Saved offline, waiting for internet' : '';
+      const summary =
+        result.savedRecords.length === 1
+          ? `${formatMoneyClean(totalSaved, currency)} • ${result.savedRecords[0]!.label} (${result.savedRecords[0]!.category || 'Other'})${offlineNote}`
+          : `${result.savedRecords.length} entries • ${formatMoneyClean(totalSaved, currency)} (${result.savedRecords.map((r) => r.label).join(', ')})${offlineNote}`;
+
       setSavedSummary(summary);
+      setLastSavedRecords(result.savedRecords);
       setUiState('saved');
       setDrafts([]);
       setSelectedIds(new Set());
@@ -666,25 +755,38 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
             }
           : undefined,
       );
+
+      // Optional brief spoken confirmation (never while mic is listening)
+      if (data.profile.voiceGuidance && result.savedRecords.length > 0) {
+        stopAnyRecognition();
+        const spoken = buildSpokenConfirmationText({
+          records: result.savedRecords,
+          lang,
+          currency,
+        });
+        void speakVoiceConfirmation(spoken, lang);
+      }
     },
     [
       addExpense,
       addIncome,
       addRecurringRule,
       addUdharEntry,
-      batchStates,
       copy.savedTitle,
       currency,
       data.profile.name,
+      data.profile.voiceGuidance,
+      lang,
       onSaveSpecialDraft,
       pushToast,
       recordUdharRepayment,
+      stopAnyRecognition,
       triggerUndoWithRetry,
     ],
   );
 
   const processTranscript = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, opts?: { sessionToken?: number }) => {
       const cleaned = rawText.trim();
       if (!cleaned) {
         setErrorMsg('Please speak or type an entry first.');
@@ -694,24 +796,102 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
 
       setUiState('processing');
       setErrorMsg('');
+      setNoticeMsg('');
       setCommandResult(null);
+
+      // 0. Analyze explicit save / negative / cancel / question commands FIRST
+      const cmdAnalysis = analyzeVoiceSaveCommand(cleaned);
+
+      if (cmdAnalysis.intent === 'cancel') {
+        stopAnyRecognition();
+        setNoticeMsg('Cancelled — nothing was saved.');
+        setUiState(draftsRef.current.length > 0 ? 'review' : 'ready');
+        return;
+      }
+
+      // 0b. Standalone "Save" / "Save karo" / "सेव करो" commits the active draft if safe
+      if (cmdAnalysis.isStandaloneCommand && cmdAnalysis.intent === 'save') {
+        const currentDrafts = draftsRef.current;
+        const currentSelected = selectedIdsRef.current;
+        const currentBatch = batchStatesRef.current;
+        const activeUnsaved = currentDrafts.filter(
+          (d) => currentSelected.has(d.id) && currentBatch[d.id]?.status !== 'saved',
+        );
+        const check = evaluateActiveDraftVoiceSave({
+          drafts: activeUnsaved,
+          voiceSaveOnCommand,
+        });
+        if (!check.allowed) {
+          setNoticeMsg(check.reason || 'Please tap Save to confirm.');
+          setUiState(currentDrafts.length > 0 ? 'review' : 'error');
+          if (currentDrafts.length === 0) {
+            setErrorMsg(check.reason || 'No active voice draft to save.');
+          }
+          return;
+        }
+        await saveDraftList(activeUnsaved, currentBatch);
+        return;
+      }
+
+      // 0c. Negative command ("save mat karo") never saves
+      if (cmdAnalysis.intent === 'negative') {
+        const notice = 'Save skipped as requested — review and tap Save manually if needed.';
+        setNoticeMsg(notice);
+        if (draftsRef.current.length > 0) {
+          setUiState('review');
+          return;
+        }
+        if (!cmdAnalysis.cleanedText || cmdAnalysis.isStandaloneCommand) {
+          setUiState('ready');
+          return;
+        }
+        const negParse = parseVoiceUtterance({
+          transcript: cmdAnalysis.cleanedText,
+          referenceToday: todayIso(tz),
+          accounts: data.accounts,
+          udharEntries: data.udharEntries,
+          merchantCategoryRules: data.merchantCategoryRules,
+          idPrefix: opts?.sessionToken ? `u-${opts.sessionToken}` : undefined,
+        });
+        if (negParse.status === 'ok' && negParse.drafts.length > 0) {
+          setDrafts(negParse.drafts);
+          setSelectedIds(new Set(negParse.drafts.map((d) => d.id)));
+          setBatchStates({});
+          setLastSavedRecords([]);
+          setEditingId(null);
+          setUiState('review');
+          return;
+        }
+        setUiState('ready');
+        return;
+      }
 
       // 1. Check natural language questions & commands first
       const cmd = runVoiceCommand(cleaned, data, todayIso(tz));
       if (cmd.matched) {
         setCommandResult(cmd);
         setDrafts([]);
+        setBatchStates({});
         setUiState('review');
         return;
       }
 
-      // 2. Parse transaction(s) or active draft correction
+      if (cmdAnalysis.intent === 'question') {
+        setNoticeMsg('Questions never save automatically. Say an expense with amount and "Save" to record.');
+        setDrafts([]);
+        setUiState('ready');
+        return;
+      }
+
+      // 2. Parse transaction(s) from text WITHOUT the spoken command words
+      const textForParser = cmdAnalysis.cleanedText || cleaned;
       const parsed = parseVoiceUtterance({
-        transcript: cleaned,
+        transcript: textForParser,
         referenceToday: todayIso(tz),
         accounts: data.accounts,
         udharEntries: data.udharEntries,
         merchantCategoryRules: data.merchantCategoryRules,
+        idPrefix: opts?.sessionToken ? `u-${opts.sessionToken}` : undefined,
       });
 
       if (parsed.status === 'empty') {
@@ -721,7 +901,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       }
 
       if (parsed.status === 'correction') {
-        if (drafts.length > 0) {
+        if (draftsRef.current.length > 0) {
           setDrafts((prev) =>
             prev.map((d, idx) =>
               (parsed.oldAmount !== null && Math.abs(d.amount - parsed.oldAmount) < 0.01) ||
@@ -747,38 +927,53 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
         return;
       }
 
-      // Optional Quick Save mode (only single, high-confidence, non-confirmation expense)
-      if (
-        data.profile.quickVoiceSave &&
-        parsed.drafts.length === 1 &&
-        parsed.drafts[0]!.kind === 'expense' &&
-        parsed.drafts[0]!.confidence >= 0.9 &&
-        !parsed.drafts[0]!.requiresConfirmation
-      ) {
-        await saveDraftList(parsed.drafts);
+      // 3. Fail-closed direct-save check (command-based default ON, Quick Save opt-in only)
+      const decision = evaluateDirectSaveEligibility({
+        command: cmdAnalysis,
+        parseResult: parsed,
+        rawText: cleaned,
+        voiceSaveOnCommand,
+        quickVoiceSave: Boolean(data.profile.quickVoiceSave),
+        isInterim: false,
+      });
+
+      if (decision.action === 'direct_save') {
+        setDrafts(parsed.drafts);
+        setSelectedIds(new Set(parsed.drafts.map((d) => d.id)));
+        setBatchStates({});
+        setEditingId(null);
+        await saveDraftList(parsed.drafts, {});
         return;
       }
 
       setDrafts(parsed.drafts);
       setSelectedIds(new Set(parsed.drafts.map((d) => d.id)));
+      setBatchStates({});
+      setLastSavedRecords([]);
       setEditingId(null);
+      if (cmdAnalysis.intent === 'save' && decision.action === 'review') {
+        setNoticeMsg(decision.reason);
+      }
       setUiState('review');
     },
-    [currency, data, drafts.length, pushToast, saveDraftList, tz],
+    [currency, data, pushToast, saveDraftList, stopAnyRecognition, tz, voiceSaveOnCommand],
   );
 
-  // Listen for native Android SpeechRecognizer result event (strictly session-guarded!)
+  // Listen for native Android SpeechRecognizer result event (strictly session-guarded & deduped!)
   useEffect(() => {
     if (!open) return;
-    const activeToken = sessionGuardRef.current.capture();
     const onNativeResult = (ev: Event) => {
-      if (!sessionGuardRef.current.isActive(activeToken)) return;
+      const tok = activeNativeTokenRef.current;
+      if (tok === null || !sessionGuardRef.current.isActive(tok)) return;
+      if (handledSessionTokenRef.current === tok) return;
       const detail = (ev as CustomEvent<{ ok?: boolean; transcript?: string; error?: string }>).detail;
       if (!detail) return;
+      activeNativeTokenRef.current = null;
+      handledSessionTokenRef.current = tok;
       if (detail.ok && detail.transcript) {
         setTranscript(detail.transcript);
         setInterimText('');
-        void processTranscript(detail.transcript);
+        void processTranscript(detail.transcript, { sessionToken: tok });
       } else {
         setInterimText('');
         setErrorMsg(
@@ -798,106 +993,146 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   }, [localizedVoiceErr, open, processTranscript]);
 
   const startListening = useCallback(() => {
+    const wasSpeaking = isVoiceConfirmationSpeaking();
+    stopAnyRecognition();
     setErrorMsg('');
+    setNoticeMsg('');
     setInterimText('');
     setCommandResult(null);
-    const activeToken = sessionGuardRef.current.capture();
+    const activeToken = sessionGuardRef.current.openSession();
+    activeNativeTokenRef.current = null;
 
-    const locale = getSpeechLocaleTag(lang);
-    const nativeBridge = getNativeVoiceBridge();
-    if (
-      nativeBridge &&
-      (typeof nativeBridge.isNativeVoiceAvailable !== 'function' ||
-        nativeBridge.isNativeVoiceAvailable())
-    ) {
-      setUiState('listening');
+    const begin = () => {
+      if (!sessionGuardRef.current.isActive(activeToken)) return;
+
+      const locale = getSpeechLocaleTag(lang);
+      const nativeBridge = getNativeVoiceBridge();
+      if (
+        nativeBridge &&
+        (typeof nativeBridge.isNativeVoiceAvailable !== 'function' ||
+          nativeBridge.isNativeVoiceAvailable())
+      ) {
+        activeNativeTokenRef.current = activeToken;
+        setUiState('listening');
+        try {
+          const started = nativeBridge.startVoiceRecognition?.(locale);
+          if (!started && sessionGuardRef.current.isActive(activeToken)) {
+            activeNativeTokenRef.current = null;
+            setErrorMsg(localizedVoiceErr('start_fail'));
+            setUiState('error');
+          }
+        } catch {
+          if (sessionGuardRef.current.isActive(activeToken)) {
+            activeNativeTokenRef.current = null;
+            setErrorMsg(localizedVoiceErr('denied'));
+            setUiState('error');
+          }
+        }
+        return;
+      }
+
+      const w = window as unknown as {
+        SpeechRecognition?: new () => SpeechRecognitionLike;
+        webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+      };
+      const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+      if (!Ctor) {
+        setErrorMsg(copy.manualOnlyHint);
+        setUiState('error');
+        return;
+      }
+
       try {
-        const started = nativeBridge.startVoiceRecognition?.(locale);
-        if (!started && sessionGuardRef.current.isActive(activeToken)) {
+        const rec = new Ctor();
+        rec.lang = locale;
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+        rec.continuous = false;
+        let latestFinal = '';
+
+        rec.onresult = (ev) => {
+          if (!sessionGuardRef.current.isActive(activeToken)) return;
+          let interim = '';
+          let finalTxt = '';
+          for (let i = 0; i < ev.results.length; i += 1) {
+            const item = ev.results[i];
+            if (!item) continue;
+            const piece = item[0]?.transcript || '';
+            if (item.isFinal) finalTxt += `${piece} `;
+            else interim += piece;
+          }
+          if (finalTxt.trim()) {
+            latestFinal = finalTxt.trim();
+            setTranscript(latestFinal);
+          }
+          setInterimText(interim.trim());
+        };
+
+        rec.onerror = (ev) => {
+          if (!sessionGuardRef.current.isActive(activeToken)) return;
+          setInterimText('');
+          recognitionRef.current = null;
+          if (ev.error === 'aborted') {
+            setUiState((prev) =>
+              prev === 'listening'
+                ? draftsRef.current.length > 0
+                  ? 'review'
+                  : 'ready'
+                : prev,
+            );
+            return;
+          }
+          if (ev.error === 'not-allowed' || ev.error === 'permission-denied') {
+            setErrorMsg(localizedVoiceErr('denied'));
+          } else if (ev.error === 'no-speech') {
+            setErrorMsg(localizedVoiceErr('no_speech'));
+          } else {
+            setErrorMsg(localizedVoiceErr('other', ev.error));
+          }
+          setUiState('error');
+        };
+
+        rec.onend = () => {
+          if (!sessionGuardRef.current.isActive(activeToken)) return;
+          if (handledSessionTokenRef.current === activeToken) return;
+          recognitionRef.current = null;
+          setInterimText('');
+          if (latestFinal.trim()) {
+            handledSessionTokenRef.current = activeToken;
+            void processTranscript(latestFinal.trim(), { sessionToken: activeToken });
+          } else {
+            setUiState((prev) =>
+              prev === 'listening'
+                ? draftsRef.current.length > 0
+                  ? 'review'
+                  : 'ready'
+                : prev,
+            );
+          }
+        };
+
+        recognitionRef.current = rec;
+        setUiState('listening');
+        rec.start();
+      } catch {
+        if (sessionGuardRef.current.isActive(activeToken)) {
           setErrorMsg(localizedVoiceErr('start_fail'));
           setUiState('error');
         }
-      } catch {
-        if (sessionGuardRef.current.isActive(activeToken)) {
-          setErrorMsg(localizedVoiceErr('denied'));
-          setUiState('error');
-        }
       }
-      return;
-    }
-
-    const w = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionLike;
-      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
     };
-    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!Ctor) {
-      setErrorMsg(copy.manualOnlyHint);
-      setUiState('error');
+
+    if (wasSpeaking) {
+      // Allow a brief acoustic tail after cancelling spoken confirmation so the mic never hears itself
+      setUiState('processing');
+      ttsResumeTimerRef.current = window.setTimeout(() => {
+        ttsResumeTimerRef.current = null;
+        begin();
+      }, 280);
       return;
     }
 
-    stopAnyRecognition();
-    try {
-      const rec = new Ctor();
-      rec.lang = locale;
-      rec.interimResults = true;
-      rec.maxAlternatives = 1;
-      rec.continuous = false;
-      let latestFinal = '';
-
-      rec.onresult = (ev) => {
-        if (!sessionGuardRef.current.isActive(activeToken)) return;
-        let interim = '';
-        let finalTxt = '';
-        for (let i = 0; i < ev.results.length; i += 1) {
-          const item = ev.results[i];
-          if (!item) continue;
-          const piece = item[0]?.transcript || '';
-          if (item.isFinal) finalTxt += `${piece} `;
-          else interim += piece;
-        }
-        if (finalTxt.trim()) {
-          latestFinal = finalTxt.trim();
-          setTranscript(latestFinal);
-        }
-        setInterimText(interim.trim());
-      };
-
-      rec.onerror = (ev) => {
-        if (!sessionGuardRef.current.isActive(activeToken)) return;
-        setInterimText('');
-        recognitionRef.current = null;
-        if (ev.error === 'not-allowed' || ev.error === 'permission-denied') {
-          setErrorMsg(localizedVoiceErr('denied'));
-        } else if (ev.error === 'no-speech') {
-          setErrorMsg(localizedVoiceErr('no_speech'));
-        } else {
-          setErrorMsg(localizedVoiceErr('other', ev.error));
-        }
-        setUiState('error');
-      };
-
-      rec.onend = () => {
-        if (!sessionGuardRef.current.isActive(activeToken)) return;
-        recognitionRef.current = null;
-        setInterimText('');
-        if (latestFinal.trim()) {
-          void processTranscript(latestFinal.trim());
-        } else {
-          setUiState((prev) => (prev === 'listening' ? 'ready' : prev));
-        }
-      };
-
-      recognitionRef.current = rec;
-      setUiState('listening');
-      rec.start();
-    } catch {
-      if (sessionGuardRef.current.isActive(activeToken)) {
-        setErrorMsg(localizedVoiceErr('start_fail'));
-        setUiState('error');
-      }
-    }
+    begin();
   }, [copy.manualOnlyHint, lang, localizedVoiceErr, processTranscript, stopAnyRecognition]);
 
   const startListeningRef = useRef(startListening);
@@ -906,21 +1141,27 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   // Reset ONLY when sheet opens/closes (never wipe active drafts on state updates!)
   useEffect(() => {
     if (!open) {
+      activeNativeTokenRef.current = null;
       sessionGuardRef.current.cancelSession();
       stopAnyRecognition();
       return undefined;
     }
     sessionGuardRef.current.openSession();
+    activeNativeTokenRef.current = null;
+    handledSessionTokenRef.current = null;
     savingRef.current = false;
     setTranscript('');
     setInterimText('');
     setErrorMsg('');
+    setNoticeMsg('');
     setDrafts([]);
     setBatchStates({});
     setSelectedIds(new Set());
     setEditingId(null);
     setCommandResult(null);
     setSavedSummary('');
+    setLastSavedRecords([]);
+    setUndoing(false);
     setConfirmDiscardOpen(false);
     setUiState('ready');
     if (autoStartListening && getVoiceEngineAvailability() !== 'manual_only') {
@@ -1011,7 +1252,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
           <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl bg-[var(--pb-surface-muted)] px-3.5 py-4 text-center">
             <button
               type="button"
-              onClick={uiState === 'listening' ? stopAnyRecognition : startListening}
+              onClick={uiState === 'listening' ? stopAndCancelListening : startListening}
               aria-label={uiState === 'listening' ? copy.stopListening : copy.tapSpeak}
               className={`relative flex h-20 w-20 items-center justify-center rounded-full text-white shadow-lg transition-transform active:scale-95 ${
                 uiState === 'listening'
@@ -1089,11 +1330,22 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
               {uiState === 'listening' ? (
                 <button
                   type="button"
-                  onClick={stopAnyRecognition}
+                  onClick={stopAndCancelListening}
                   className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-rose-700"
                 >
                   <MicOff className="h-4 w-4" aria-hidden="true" />
                   <span>{copy.stopListening}</span>
+                </button>
+              ) : null}
+              {uiState === 'saved' && lastSavedRecords.length > 0 ? (
+                <button
+                  type="button"
+                  disabled={undoing}
+                  onClick={() => triggerUndoWithRetry(lastSavedRecords)}
+                  className="pb-btn-secondary min-h-[44px] px-4 text-xs sm:text-sm text-rose-700 border-rose-300 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-200 dark:hover:bg-rose-950/40"
+                >
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  <span>{undoing ? 'Undoing…' : t(lang, 'undoBtn')}</span>
                 </button>
               ) : null}
               {uiState === 'ready' && engineKind !== 'manual_only' ? (
@@ -1136,13 +1388,39 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
               {' '}
               {copy.privacyNote}
             </p>
-            {data.profile.quickVoiceSave ? (
+            {voiceSaveOnCommand ? (
               <p className="text-[11px] font-semibold text-[#087F5B] dark:text-emerald-300">
                 <Sparkles className="mr-1 inline h-3 w-3" />
-                {copy.quickSaveHint}
+                {data.profile.quickVoiceSave
+                  ? copy.quickSaveHint
+                  : 'Say "Save", "Add karo", "Entry karo" or "सेव करो" to save valid entries directly (with Undo).'}
               </p>
-            ) : null}
+            ) : (
+              <p className="text-[11px] font-medium text-[var(--pb-text-secondary)]">
+                Save on Voice Command is OFF — review screen always appears before saving.
+              </p>
+            )}
           </div>
+
+          {noticeMsg ? (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{noticeMsg}</span>
+            </div>
+          ) : null}
+
+          {uiState === 'review' && errorMsg && drafts.length > 0 ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{errorMsg}</span>
+            </div>
+          ) : null}
 
           {/* Text / manual fallback input (also editable after speech) */}
           <div className="space-y-2">
@@ -1496,8 +1774,12 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
               onClick={() => {
                 setTranscript('');
                 setDrafts([]);
+                setSelectedIds(new Set());
+                setBatchStates({});
+                setLastSavedRecords([]);
                 setCommandResult(null);
                 setErrorMsg('');
+                setNoticeMsg('');
                 setSavedSummary('');
                 if (engineKind !== 'manual_only') startListening();
                 else setUiState('ready');

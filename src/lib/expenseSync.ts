@@ -77,11 +77,22 @@ export async function syncAddExpense(params: {
     syncStatus: !userId || !cloud ? 'synced' : 'pending',
   };
 
+  let duplicateExistingId: string | null = null;
   let nextSnapshot: ExpenseEntry[] = [];
   applyState((prev) => {
+    const existing = prev.find((e) => e.clientMutationId === clientMutationId);
+    if (existing) {
+      duplicateExistingId = existing.id;
+      nextSnapshot = prev;
+      return prev;
+    }
     nextSnapshot = [localEntry, ...prev];
     return nextSnapshot;
   });
+
+  if (duplicateExistingId) {
+    return { ok: true, createdId: duplicateExistingId };
+  }
 
   if (!userId || !cloud) {
     persistGuest(nextSnapshot);

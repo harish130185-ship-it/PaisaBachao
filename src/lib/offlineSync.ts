@@ -32,6 +32,7 @@ export interface LocalUiPrefs {
   dismissedInsights: string[];
   simpleMode?: boolean;
   quickVoiceSave?: boolean;
+  voiceSaveOnCommand?: boolean;
   voiceModeConsent?: boolean;
   favoriteCategories?: string[];
   dashboardSections?: AppDataState['profile']['dashboardSections'];

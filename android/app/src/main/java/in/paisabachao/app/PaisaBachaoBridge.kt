@@ -19,6 +19,8 @@ class PaisaBachaoBridge(
     private val isVoiceAvailable: () -> Boolean = { false },
     private val onStartVoice: (String) -> Boolean = { false },
     private val onStopVoice: () -> Unit = {},
+    private val onSpeakText: (String, String) -> Boolean = { _, _ -> false },
+    private val onStopSpeaking: () -> Unit = {},
 ) {
     @JavascriptInterface
     fun isNativeVoiceAvailable(): Boolean = isVoiceAvailable()
@@ -30,6 +32,19 @@ class PaisaBachaoBridge(
     @JavascriptInterface
     fun stopVoiceRecognition(): Boolean {
         onStopVoice()
+        return true
+    }
+
+    @JavascriptInterface
+    fun speakText(text: String?, localeTag: String?): Boolean {
+        val clean = text?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        return onSpeakText(clean, localeTag?.trim().orEmpty().ifEmpty { "en-IN" })
+    }
+
+    @JavascriptInterface
+    fun stopSpeaking(): Boolean {
+        onStopSpeaking()
         return true
     }
     @JavascriptInterface

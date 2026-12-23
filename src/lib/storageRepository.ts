@@ -498,6 +498,7 @@ const isMissingTableErr = (err: { message?: string; code?: string } | null | und
       : (scopedPrefs.dismissedInsights ?? []),
     simpleMode: Boolean(profileRow?.simple_mode ?? scopedPrefs.simpleMode ?? defaults.profile.simpleMode ?? true),
     quickVoiceSave: Boolean(profileRow?.quick_voice_save ?? scopedPrefs.quickVoiceSave ?? false),
+    voiceSaveOnCommand: Boolean(profileRow?.voice_save_on_command ?? scopedPrefs.voiceSaveOnCommand ?? true),
     voiceModeConsent: Boolean(profileRow?.voice_mode_consent ?? scopedPrefs.voiceModeConsent ?? false),
     favoriteCategories: Array.isArray(profileRow?.favorite_categories)
       ? profileRow.favorite_categories

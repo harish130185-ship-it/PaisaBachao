@@ -76,6 +76,7 @@ export function createDefaultAppState(): AppDataState {
       dismissedInsights: [],
       simpleMode: true,
       quickVoiceSave: false,
+      voiceSaveOnCommand: true,
       voiceModeConsent: false,
       favoriteCategories: ['Grocery', 'Food', 'Petrol', 'Medicine'],
       dashboardSections: {

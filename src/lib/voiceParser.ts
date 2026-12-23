@@ -14,14 +14,23 @@ export type VoiceDraftKind =
   | 'loan_repayment'
   | 'recurring';
 
+export type VoiceDateSource =
+  | 'explicit'
+  | 'default_today'
+  | 'kal_default_yesterday'
+  | 'ambiguous_future'
+  | 'ambiguous_conflict';
+
 export interface VoiceTransactionDraft {
   id: string;
+  clientMutationId?: string;
   kind: VoiceDraftKind;
   description: string;
   amount: number;
   category: string;
   subcategory?: string;
   date: string;
+  dateSource?: VoiceDateSource;
   time?: string;
   accountHint?: string | null;
   accountId?: string | null;
@@ -240,8 +249,35 @@ function getLastWeekdayIso(baseIso: string, targetDow: number): string {
 function extractVoiceDate(
   text: string,
   referenceToday: string,
-): { date: string; cleaned: string; ambiguous?: string } {
+): { date: string; cleaned: string; dateSource: VoiceDateSource; ambiguous?: string } {
   let working = text;
+
+  const hasTodayCue = /\b(?:today|aaj)\b|आज|આજે/i.test(working);
+  const hasKalCue = /\bkal\b|कल/i.test(working);
+  const hasYesterdayCue = /\b(?:yesterday)\b|ગઈ\s*કાલે|ગઈકાલે/i.test(working);
+  const hasParsoCue = /\b(?:parso|day\s+before\s+yesterday)\b|परसों|પરમ\s*દિવસે/i.test(working);
+  const hasTomorrowCue = /\btomorrow\b|आने\s*वाला\s*कल|આવતી\s*કાલે|આવતીકાલે/i.test(working);
+
+  // Conflicting date cues (e.g. "Aaj kal 500 petrol") -> never guess silently
+  const distinctDateGroups = [hasTodayCue, hasKalCue || hasYesterdayCue, hasParsoCue, hasTomorrowCue].filter(Boolean).length;
+  if (distinctDateGroups > 1) {
+    return {
+      date: referenceToday,
+      cleaned: working,
+      dateSource: 'ambiguous_conflict',
+      ambiguous: 'Multiple dates detected — please confirm the exact date before saving.',
+    };
+  }
+
+  if (hasTomorrowCue) {
+    working = working.replace(/\btomorrow\b|आने\s*वाला\s*कल|આવતી\s*કાલે|આવતીકાલે/gi, ' ');
+    return {
+      date: shiftDateIso(referenceToday, 1),
+      cleaned: working,
+      dateSource: 'ambiguous_future',
+      ambiguous: 'Future date detected — please confirm whether to log this for tomorrow.',
+    };
+  }
 
   const named = working.match(
     /\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(20\d{2}))?(?:\s+ko)?\b/i,
@@ -250,11 +286,22 @@ function extractVoiceDate(
     const day = Number(named[1]);
     const month = MONTH_MAP[named[2].toLowerCase()];
     const year = named[3] ? Number(named[3]) : Number(referenceToday.slice(0, 4));
-    if (month && day >= 1 && day <= 31) {
+    const maxDay = month ? new Date(Date.UTC(year, month, 0)).getUTCDate() : 0;
+    if (month && day >= 1 && day <= maxDay) {
       working = working.replace(named[0], ' ');
       return {
         date: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
         cleaned: working,
+        dateSource: 'explicit',
+      };
+    }
+    if (month) {
+      working = working.replace(named[0], ' ');
+      return {
+        date: referenceToday,
+        cleaned: working,
+        dateSource: 'ambiguous_conflict',
+        ambiguous: `Date "${named[0].trim()}" is invalid — please pick a valid date.`,
       };
     }
   }
@@ -266,44 +313,46 @@ function extractVoiceDate(
     const dow = WEEKDAY_MAP[lastWd[1].toLowerCase()];
     if (dow !== undefined) {
       working = working.replace(lastWd[0], ' ');
-      return { date: getLastWeekdayIso(referenceToday, dow), cleaned: working };
+      return { date: getLastWeekdayIso(referenceToday, dow), cleaned: working, dateSource: 'explicit' };
     }
   }
 
-  if (/\b(?:parso|day\s+before\s+yesterday)\b|परसों|પરમ\s*દિવસે/i.test(working)) {
+  if (hasParsoCue) {
     working = working.replace(/\b(?:parso|day\s+before\s+yesterday)\b|परसों|પરમ\s*દિવસે/gi, ' ');
-    return { date: shiftDateIso(referenceToday, -2), cleaned: working };
+    return { date: shiftDateIso(referenceToday, -2), cleaned: working, dateSource: 'explicit' };
   }
 
-  if (/\b(?:yesterday)\b|ગઈ\s*કાલે|ગઈકાલે/i.test(working)) {
+  if (hasYesterdayCue) {
     working = working.replace(/\b(?:yesterday)\b|ગઈ\s*કાલે|ગઈકાલે/gi, ' ');
-    return { date: shiftDateIso(referenceToday, -1), cleaned: working };
+    return { date: shiftDateIso(referenceToday, -1), cleaned: working, dateSource: 'explicit' };
   }
 
-  if (/\bkal\b|कल/i.test(working)) {
-    const futureCue = /\b(dena\s+hai|dunga|karna\s+hai|bharega|aayega|jayega|lena\s+hai|due|will\s+pay)\b|देना\s+है|आएगा|भरना\s+है/i.test(working);
+  if (hasKalCue) {
+    const futureCue = /\b(dena\s+hai|dunga|karna\s+hai|bharna\s+hai|bharega|aayega|jayega|lena\s+hai|due|will\s+pay)\b|देना\s+है|आएगा|भरना\s+है/i.test(working);
     const pastCue = /\b(thi|tha|the|li|liya|liye|di|diya|diye|gaya|gaye|gayi|bhara|aaya|aayi|hua|hui|spent|paid|bought)\b|थी|था|लिए|दिए|गए|हुआ|हुई/i.test(working);
     working = working.replace(/\bkal\b|कल/gi, ' ');
     if (futureCue && !pastCue) {
       return {
         date: shiftDateIso(referenceToday, 1),
         cleaned: working,
+        dateSource: 'ambiguous_future',
         ambiguous: 'Did you mean tomorrow or yesterday for "kal"? Please confirm the date.',
       };
     }
     return {
       date: shiftDateIso(referenceToday, -1),
       cleaned: working,
+      dateSource: pastCue ? 'explicit' : 'kal_default_yesterday',
       ambiguous: !pastCue ? '"kal" can mean yesterday or tomorrow — defaulted to yesterday, please confirm.' : undefined,
     };
   }
 
-  if (/\b(?:today|aaj)\b|आज|આજે/i.test(working)) {
+  if (hasTodayCue) {
     working = working.replace(/\b(?:today|aaj)\b|आज|આજે/gi, ' ');
-    return { date: referenceToday, cleaned: working };
+    return { date: referenceToday, cleaned: working, dateSource: 'explicit' };
   }
 
-  return { date: referenceToday, cleaned: working };
+  return { date: referenceToday, cleaned: working, dateSource: 'default_today' };
 }
 
 const VOICE_CATEGORY_RULES: Array<{ category: string; subcategory?: string; keywords: RegExp }> = [
@@ -420,7 +469,7 @@ function cleanLabel(raw: string, fallback: string): string {
     .replace(/(?:₹|rs\.?|inr)\s*/gi, ' ')
     .replace(/\/-/g, ' ')
     .replace(
-      /\b(mein|me|main|ka|ki|ke|ko|se|ne|par|pe|for|on|in|spent|paid|gave|diya|diye|liya|liye|kiya|kiye|thi|tha|the|bhara|kharch|kharcha|hua|hui|hue|gaya|gaye|gayi|rupees|rupaye|rupaya|rs|inr|received|receive|aaya|aayi|mila|mili|nikale|bill|udhar|wapas|transfer)\b|में|का|की|के|को|से|ने|पर|खर्च|किए|दिया|दिए|गए|हुई|हुआ|मिला|रुपये|रुपए|રૂપિયા/gi,
+      /\b(mein|me|main|ka|ki|ke|ko|se|ne|par|pe|for|on|in|spent|paid|gave|diya|diye|liya|liye|kiya|kiye|thi|tha|the|bhara|kharch|kharcha|hua|hui|hue|gaya|gaye|gayi|rupees|rupaye|rupaya|rs|inr|received|receive|aaya|aayi|mila|mili|nikale|bill|udhar|wapas|transfer)\b|में|का|की|के|को|से|ने|पर|खर्च|किया|किए|दिया|दिए|गए|हुई|हुआ|मिला|रुपये|रुपए|રૂપિયા/gi,
       ' ',
     )
     .replace(/[.,;!?]+/g, ' ')
@@ -464,10 +513,12 @@ export function parseVoiceUtterance(params: {
   accounts?: FinanceAccount[];
   udharEntries?: UdharEntry[];
   merchantCategoryRules?: Record<string, string>;
+  idPrefix?: string;
 }): VoiceParseResult {
   const raw = (params.transcript || '').trim();
   if (!raw) return { status: 'empty' };
 
+  const idPrefix = params.idPrefix || `v-${Date.now()}`;
   const detectedLanguage = detectLanguageHint(raw);
   const referenceToday = params.referenceToday || todayIso(DEFAULT_TIMEZONE);
   const normalized = normalizeSpokenIndianNumbers(raw);
@@ -533,7 +584,12 @@ export function parseVoiceUtterance(params: {
     }
   }
 
-  const { date: globalDate, cleaned: afterDate, ambiguous: dateAmbiguous } = extractVoiceDate(
+  const {
+    date: globalDate,
+    cleaned: afterDate,
+    dateSource: globalDateSource,
+    ambiguous: dateAmbiguous,
+  } = extractVoiceDate(
     normalized,
     referenceToday,
   );
@@ -715,12 +771,21 @@ export function parseVoiceUtterance(params: {
 
   // 8. Multi-transaction Expense / Income parsing
   const pmGlobal = extractPaymentMethod(afterDate);
+  // Reject trailing dangling conjunction (e.g. "Nashta 62 aur") instead of dropping an incomplete item
+  if (/(?:,|\+|&|;|\baur\b|\band\b|और|અને)\s*$/i.test(pmGlobal.cleaned.trim())) {
+    return {
+      status: 'needs_clarification',
+      prompt: 'Incomplete entry detected. Please repeat all items with their amounts.',
+      drafts: [],
+    };
+  }
   const segments = pmGlobal.cleaned
     .split(/\s*(?:,|\+|&|;|\baur\b|\band\b|और|અને)\s*/i)
     .map((s) => s.trim())
     .filter(Boolean);
 
   const drafts: VoiceTransactionDraft[] = [];
+  const missingAmountSegments: string[] = [];
 
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i]!;
@@ -731,7 +796,13 @@ export function parseVoiceUtterance(params: {
         ? pmGlobal.method
         : 'cash';
     const amt = extractFirstAmount(segPm.cleaned);
-    if (amt.count === 0) continue;
+    if (amt.count === 0) {
+      const meaningful = cleanLabel(segPm.cleaned, '');
+      if (meaningful.length >= 2) {
+        missingAmountSegments.push(meaningful);
+      }
+      continue;
+    }
     if (amt.count > 1 || !amt.amount) {
       return {
         status: 'needs_clarification',
@@ -741,35 +812,62 @@ export function parseVoiceUtterance(params: {
     }
 
     const textNoAmt = segPm.cleaned.replace(amt.matchText, ' ').trim();
-    const isIncome =
-      /\b(salary|income|bonus|received|credited|aaya|aayi|mila|mili|earned|pagar)\b|वेतन|सैलरी|आय|मिला|પગાર|મળ્યા/i.test(
+    const hasIncomeCue =
+      /\b(salary|income|bonus|received|credited|aaya|aayi|mila|mili|earned|pagar)\b|वेतन|सैलरी|आय|मिला|मिली|પગાર|મળ્યા/i.test(
         textNoAmt,
       );
+    const hasExpenseCue =
+      /\b(spent|paid|kharch|kharcha|gaya|gaye|gayi|diya|diye|bhara|bought|liya|liye)\b|खर्च|दिया|दिए|गए|भरा|ખર્ચ|આપ્યા/i.test(
+        textNoAmt,
+      );
+    const detectedExpenseCat = detectCategoryAndSub(textNoAmt, params.merchantCategoryRules);
+    const hasRefundCue = /\b(refund|cashback|reimburs\w*)\b|रिफंड|કેશબેક/i.test(textNoAmt);
+    const ambiguousDirection =
+      (hasIncomeCue && hasExpenseCue) ||
+      (hasIncomeCue && detectedExpenseCat.category !== 'Other' && !hasRefundCue);
+
+    const isIncome = hasIncomeCue && !ambiguousDirection;
     const { category, subcategory } = isIncome
       ? { category: 'Salary', subcategory: undefined }
-      : detectCategoryAndSub(textNoAmt, params.merchantCategoryRules);
+      : detectedExpenseCat;
 
+    const realDesc = cleanLabel(textNoAmt, '');
     const descFallback = subcategory || category;
-    const rawDesc = cleanLabel(textNoAmt, descFallback);
+    const rawDesc = realDesc || descFallback;
     const description =
       category === 'Grocery' && /દૂધ/i.test(textNoAmt)
         ? 'Milk'
         : rawDesc;
 
-    const confidence = textNoAmt.length >= 2 && !dateAmbiguous ? 0.92 : 0.65;
+    const directionAmbiguity = ambiguousDirection
+      ? 'Unclear whether this is income or an expense — please review before saving.'
+      : undefined;
+    const ambiguityReason = directionAmbiguity || dateAmbiguous;
+    const hasRealDesc = realDesc.length >= 2 || (category === 'Grocery' && /દૂધ/i.test(textNoAmt));
+    const confidence =
+      ambiguousDirection
+        ? 0.55
+        : hasRealDesc && !dateAmbiguous
+          ? 0.92
+          : hasRealDesc && globalDateSource === 'kal_default_yesterday'
+            ? 0.88
+            : 0.65;
+    const draftId = `${idPrefix}-${i}`;
     drafts.push({
-      id: `v-${Date.now()}-${i}`,
+      id: draftId,
+      clientMutationId: `voice-mut-${draftId}`,
       kind: isIncome ? 'income' : 'expense',
       description,
       amount: amt.amount,
       category,
       subcategory,
       date: globalDate,
+      dateSource: globalDateSource,
       paymentMethod: activeMethod,
       confidence,
       confidenceLevel: confidence >= 0.85 ? 'high' : confidence >= 0.6 ? 'medium' : 'low',
-      requiresConfirmation: Boolean(dateAmbiguous) || confidence < 0.75,
-      ambiguityReason: dateAmbiguous,
+      requiresConfirmation: Boolean(ambiguityReason) || confidence < 0.75,
+      ambiguityReason,
     });
   }
 
@@ -778,6 +876,14 @@ export function parseVoiceUtterance(params: {
       status: 'needs_clarification',
       prompt: 'Could not detect an amount. Try saying "Aaj petrol 500" or "Chai 20 aur samosa 30".',
       drafts: [],
+    };
+  }
+
+  if (missingAmountSegments.length > 0) {
+    return {
+      status: 'needs_clarification',
+      prompt: `Missing amount for "${missingAmountSegments.join(', ')}". Please repeat clearly with an amount for each item.`,
+      drafts,
     };
   }
 

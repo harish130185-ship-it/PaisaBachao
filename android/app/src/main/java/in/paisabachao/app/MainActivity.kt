@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -22,6 +23,7 @@ import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.util.Locale
 
 /**
  * Native Android shell loading the built PaisaBachao web bundle over HTTPS
@@ -36,6 +38,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var store: SuggestionStore
     private var speechRecognizer: SpeechRecognizer? = null
     private var pendingVoiceLocale: String = "en-IN"
+    @Volatile private var voiceSessionId: Int = 0
+    private var tts: TextToSpeech? = null
+    private var ttsReady: Boolean = false
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -90,6 +95,8 @@ class MainActivity : AppCompatActivity() {
                 isVoiceAvailable = { SpeechRecognizer.isRecognitionAvailable(this) },
                 onStartVoice = { localeTag -> requestAndStartVoice(localeTag) },
                 onStopVoice = { stopSpeechRecognition() },
+                onSpeakText = { text, localeTag -> speakConfirmationText(text, localeTag) },
+                onStopSpeaking = { stopSpeakingInternal() },
             ),
             "PaisaBachaoAndroid",
         )
@@ -210,6 +217,14 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         NotificationEvents.unregister(pendingUpdateListener)
         stopSpeechRecognition()
+        stopSpeakingInternal()
+        try {
+            tts?.shutdown()
+        } catch (_: Exception) {
+            // ignore TTS shutdown errors
+        }
+        tts = null
+        ttsReady = false
         if (::webView.isInitialized) {
             webView.removeJavascriptInterface("PaisaBachaoAndroid")
             webView.destroy()
@@ -217,9 +232,48 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun stopSpeakingInternal() {
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+            // ignore TTS stop errors
+        }
+    }
+
+    private fun speakConfirmationText(text: String, localeTag: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        // Stop recognition first so the app never listens to its own spoken confirmation
+        stopSpeechRecognition()
+        runOnUiThread {
+            try {
+                if (tts == null) {
+                    tts = TextToSpeech(this) { status ->
+                        ttsReady = status == TextToSpeech.SUCCESS
+                        if (ttsReady) {
+                            try {
+                                tts?.language = Locale.forLanguageTag(localeTag.ifBlank { "en-IN" })
+                                tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "pb-voice-confirm")
+                            } catch (_: Exception) {
+                                // ignore TTS speak errors
+                            }
+                        }
+                    }
+                } else if (ttsReady) {
+                    tts?.language = Locale.forLanguageTag(localeTag.ifBlank { "en-IN" })
+                    tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "pb-voice-confirm")
+                }
+            } catch (_: Exception) {
+                // ignore TTS init errors
+            }
+        }
+        return true
+    }
+
     private fun requestAndStartVoice(localeTag: String): Boolean {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return false
         pendingVoiceLocale = localeTag.ifBlank { "en-IN" }
+        stopSpeakingInternal()
         runOnUiThread {
             val granted = ContextCompat.checkSelfPermission(
                 this,
@@ -235,7 +289,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun beginSpeechRecognitionOnUiThread(localeTag: String) {
+        stopSpeakingInternal()
         stopSpeechRecognition()
+        val sessionToken = ++voiceSessionId
         try {
             val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
             speechRecognizer = recognizer
@@ -246,6 +302,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
                 override fun onError(error: Int) {
+                    if (sessionToken != voiceSessionId) return
                     val msg = when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH,
                         SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
@@ -254,10 +311,11 @@ class MainActivity : AppCompatActivity() {
                         else -> "Speech recognition error. Try typing below."
                     }
                     dispatchVoiceResult(ok = false, transcript = null, error = msg)
-                    stopSpeechRecognition()
+                    destroyRecognizerIfCurrent(sessionToken)
                 }
 
                 override fun onResults(results: Bundle?) {
+                    if (sessionToken != voiceSessionId) return
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val top = matches?.firstOrNull()?.trim().orEmpty()
                     if (top.isNotEmpty()) {
@@ -265,7 +323,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         dispatchVoiceResult(ok = false, transcript = null, error = "No speech detected.")
                     }
-                    stopSpeechRecognition()
+                    destroyRecognizerIfCurrent(sessionToken)
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {}
@@ -280,11 +338,27 @@ class MainActivity : AppCompatActivity() {
             }
             recognizer.startListening(intent)
         } catch (_: Exception) {
-            dispatchVoiceResult(ok = false, transcript = null, error = "Could not start voice recognition.")
+            if (sessionToken == voiceSessionId) {
+                dispatchVoiceResult(ok = false, transcript = null, error = "Could not start voice recognition.")
+            }
         }
     }
 
+    private fun destroyRecognizerIfCurrent(sessionToken: Int) {
+        if (sessionToken != voiceSessionId) return
+        voiceSessionId += 1
+        try {
+            speechRecognizer?.stopListening()
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+            // ignore cleanup errors
+        }
+        speechRecognizer = null
+    }
+
     private fun stopSpeechRecognition() {
+        voiceSessionId += 1
         runOnUiThread {
             try {
                 speechRecognizer?.stopListening()

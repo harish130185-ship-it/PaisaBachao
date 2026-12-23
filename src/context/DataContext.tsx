@@ -326,6 +326,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         dismissedInsights: next.profile.dismissedInsights,
         simpleMode: next.profile.simpleMode,
         quickVoiceSave: next.profile.quickVoiceSave,
+        voiceSaveOnCommand: next.profile.voiceSaveOnCommand,
         voiceModeConsent: next.profile.voiceModeConsent,
         favoriteCategories: next.profile.favoriteCategories,
         dashboardSections: next.profile.dashboardSections,
@@ -369,6 +370,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return {
       insertExpense: async (payload) => {
         const res = await sb.from('expenses').insert(payload).select('id').single();
+        if (
+          res.error &&
+          payload.client_mutation_id &&
+          (res.error.code === '23505' || /duplicate key|unique constraint/i.test(res.error.message))
+        ) {
+          const existing = await sb
+            .from('expenses')
+            .select('id')
+            .eq('user_id', payload.user_id)
+            .eq('client_mutation_id', payload.client_mutation_id)
+            .maybeSingle();
+          if (existing.data?.id) {
+            return { id: existing.data.id as string, error: null };
+          }
+        }
         if (res.error && isMissingSchemaColumnError(res.error.message)) {
           // Backward-compatible V2 fallback if 0005 migration hasn't run yet
           const fallbackRes = await sb
@@ -1250,7 +1266,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const nowIso = new Date().toISOString();
-    return runCloudOp({
+    let savedLocalOnly = false;
+    const result = await runCloudOp({
       optimistic: (prev) => ({
         ...prev,
         profile: { ...prev.profile, ...enrichedPatch, updatedAt: nowIso },
@@ -1263,15 +1280,28 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const { error } = await supabase!.from('profiles').update(payloads.all).eq('id', user!.id);
         if (error) {
           if (isMissingSchemaColumnError(error.message)) {
+            const v42Only = { ...payloads.base, ...payloads.v3, ...payloads.v4, ...payloads.v42 };
+            const { error: v42Err } = await supabase!.from('profiles').update(v42Only).eq('id', user!.id);
+            if (!v42Err) {
+              if (Object.keys(payloads.v43).length > 0) {
+                savedLocalOnly = true;
+                setOfflineSyncState('device_only');
+              }
+              return;
+            }
             const v4Only = { ...payloads.base, ...payloads.v3, ...payloads.v4 };
             const { error: v4Err } = await supabase!.from('profiles').update(v4Only).eq('id', user!.id);
             if (!v4Err) {
-              if (Object.keys(payloads.v42).length > 0) setOfflineSyncState('device_only');
+              if (Object.keys(payloads.v42).length > 0 || Object.keys(payloads.v43).length > 0) {
+                savedLocalOnly = true;
+                setOfflineSyncState('device_only');
+              }
               return;
             }
             const v3Only = { ...payloads.base, ...payloads.v3 };
             const { error: v3Err } = await supabase!.from('profiles').update(v3Only).eq('id', user!.id);
             if (!v3Err) {
+              savedLocalOnly = true;
               setOfflineSyncState('device_only');
               return;
             }
@@ -1282,6 +1312,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 .eq('id', user!.id);
               if (fallbackErr) throw new Error(fallbackErr.message);
             }
+            savedLocalOnly = true;
             setOfflineSyncState('device_only');
             return;
           }
@@ -1290,6 +1321,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
       retryFn: () => updateProfile(patch),
     });
+    return savedLocalOnly && result.ok ? { ...result, savedLocalOnly: true } : result;
   };
 
   const addCategory = async (name: string, monthlyLimit: number | null): Promise<MutationResult> => {
@@ -1375,10 +1407,19 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { ok: false, error: 'Income amount must be greater than zero.' };
     }
     const mutId = income.clientMutationId || `inc-${uid()}`;
+    const existingLocal = dataRef.current.incomes.find((i) => i.clientMutationId === mutId);
+    if (existingLocal) {
+      return { ok: true, createdId: existingLocal.id };
+    }
     const entry: IncomeEntry = { ...income, amount: cleanAmount, id: uid(), clientMutationId: mutId };
     return runCloudOp({
       localCreatedId: entry.id,
-      optimistic: (prev) => ({ ...prev, incomes: [entry, ...prev.incomes] }),
+      optimistic: (prev) => ({
+        ...prev,
+        incomes: prev.incomes.some((i) => i.clientMutationId === mutId)
+          ? prev.incomes
+          : [entry, ...prev.incomes],
+      }),
       rollback: (prev) => ({ ...prev, incomes: prev.incomes.filter((i) => i.id !== entry.id) }),
       cloudWork: async () => {
         const base = {
@@ -1398,6 +1439,28 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           })
           .select()
           .single();
+        if (
+          res.error &&
+          (res.error.code === '23505' || /duplicate key|unique constraint/i.test(res.error.message))
+        ) {
+          const existing = await supabase!
+            .from('incomes')
+            .select('*')
+            .eq('user_id', user!.id)
+            .eq('client_mutation_id', mutId)
+            .maybeSingle();
+          if (existing.data) {
+            commitState((prev) => ({
+              ...prev,
+              incomes: prev.incomes.map((i) =>
+                i.id === entry.id
+                  ? { ...i, id: existing.data.id, updatedAt: existing.data.updated_at ?? undefined }
+                  : i,
+              ),
+            }));
+            return existing.data.id as string;
+          }
+        }
         if (res.error && isMissingSchemaColumnError(res.error.message)) {
           res = await supabase!.from('incomes').insert(base).select().single();
         }
@@ -1412,7 +1475,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }));
         return res.data.id as string;
       },
-      retryFn: () => addIncome(income),
+      retryFn: () => addIncome({ ...income, clientMutationId: mutId }),
     });
   };
 

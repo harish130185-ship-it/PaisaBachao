@@ -384,12 +384,14 @@ export function buildPartialProfilePayload(
   v3: Record<string, unknown>;
   v4: Record<string, unknown>;
   v42: Record<string, unknown>;
+  v43: Record<string, unknown>;
   all: Record<string, unknown>;
 } {
   const base: Record<string, unknown> = { updated_at: nowIso };
   const v3: Record<string, unknown> = {};
   const v4: Record<string, unknown> = {};
   const v42: Record<string, unknown> = {};
+  const v43: Record<string, unknown> = {};
 
   if (patch.name !== undefined) base.name = patch.name;
   if (patch.avatarUrl !== undefined) base.avatar_url = patch.avatarUrl;
@@ -425,12 +427,15 @@ export function buildPartialProfilePayload(
   if (patch.voiceGuidance !== undefined) v42.voice_guidance = patch.voiceGuidance;
   if (patch.voiceModeConsent !== undefined) v42.voice_mode_consent = patch.voiceModeConsent;
 
+  if (patch.voiceSaveOnCommand !== undefined) v43.voice_save_on_command = patch.voiceSaveOnCommand;
+
   return {
     base,
     v3,
     v4,
     v42,
-    all: { ...base, ...v3, ...v4, ...v42 },
+    v43,
+    all: { ...base, ...v3, ...v4, ...v42, ...v43 },
   };
 }
 

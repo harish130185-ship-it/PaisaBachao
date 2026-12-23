@@ -149,6 +149,7 @@ export interface UserProfile {
   dismissedInsights: string[];
   simpleMode?: boolean;
   quickVoiceSave?: boolean;
+  voiceSaveOnCommand?: boolean;
   voiceModeConsent?: boolean;
   favoriteCategories?: string[];
   dashboardSections?: DashboardSectionPrefs;
