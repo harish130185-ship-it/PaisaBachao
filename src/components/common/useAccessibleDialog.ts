@@ -1,4 +1,9 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import {
+  computeDialogMaxHeight,
+  computeVisibleViewportBounds,
+  type DialogViewportBounds,
+} from '@/lib/viewportDialog';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -48,11 +53,16 @@ export function useAccessibleDialog({
   returnFocusRef,
   focusContainerFirst = false,
   onClose,
-}: UseAccessibleDialogOptions): { maxHeightPx: number | null } {
+}: UseAccessibleDialogOptions): {
+  maxHeightPx: number | null;
+  viewportBounds: DialogViewportBounds | null;
+  backdropStyle: CSSProperties | undefined;
+} {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   const fallbackReturnRef = useRef<HTMLElement | null>(null);
+  const [viewportBounds, setViewportBounds] = useState<DialogViewportBounds | null>(null);
   const [maxHeightPx, setMaxHeightPx] = useState<number | null>(null);
 
   useEffect(() => {
@@ -98,17 +108,26 @@ export function useAccessibleDialog({
       window.addEventListener('popstate', handlePopState);
     }
 
-    const updateViewportHeight = () => {
-      const vv = window.visualViewport;
-      const available = vv ? vv.height : window.innerHeight;
-      if (Number.isFinite(available) && available > 0) {
-        setMaxHeightPx(Math.max(240, Math.floor(available - 16)));
-      }
+    let orientationTimer: number | null = null;
+    const updateViewportBounds = () => {
+      const bounds = computeVisibleViewportBounds({
+        visualViewport: window.visualViewport,
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      });
+      setViewportBounds(bounds);
+      setMaxHeightPx(computeDialogMaxHeight(bounds.height, bounds.height < 520 ? 8 : 16));
     };
-    updateViewportHeight();
-    window.addEventListener('resize', updateViewportHeight);
-    window.visualViewport?.addEventListener('resize', updateViewportHeight);
-    window.visualViewport?.addEventListener('scroll', updateViewportHeight);
+    const handleOrientationChange = () => {
+      updateViewportBounds();
+      if (orientationTimer !== null) window.clearTimeout(orientationTimer);
+      orientationTimer = window.setTimeout(updateViewportBounds, 160);
+    };
+    updateViewportBounds();
+    window.addEventListener('resize', updateViewportBounds);
+    window.addEventListener('orientationchange', handleOrientationChange);
+    window.visualViewport?.addEventListener('resize', updateViewportBounds);
+    window.visualViewport?.addEventListener('scroll', updateViewportBounds);
 
     const focusTimer = requestAnimationFrame(() => {
       const container = dialogRef.current;
@@ -160,19 +179,22 @@ export function useAccessibleDialog({
 
     return () => {
       cancelAnimationFrame(focusTimer);
+      if (orientationTimer !== null) window.clearTimeout(orientationTimer);
       document.removeEventListener('keydown', handleKeyDown, true);
       if (historyEntryPushed) {
         window.removeEventListener('popstate', handlePopState);
       }
-      window.removeEventListener('resize', updateViewportHeight);
-      window.visualViewport?.removeEventListener('resize', updateViewportHeight);
-      window.visualViewport?.removeEventListener('scroll', updateViewportHeight);
+      window.removeEventListener('resize', updateViewportBounds);
+      window.removeEventListener('orientationchange', handleOrientationChange);
+      window.visualViewport?.removeEventListener('resize', updateViewportBounds);
+      window.visualViewport?.removeEventListener('scroll', updateViewportBounds);
 
       const idx = openDialogStack.indexOf(dialogId);
       if (idx !== -1) openDialogStack.splice(idx, 1);
       if (openDialogStack.length === 0) {
         document.body.style.overflow = prevOverflow;
       }
+      setViewportBounds(null);
       setMaxHeightPx(null);
 
       // Clean up the pushed history entry only if it is still the active entry (never undo route navigation)
@@ -203,5 +225,17 @@ export function useAccessibleDialog({
     };
   }, [open, dialogRef, initialFocusRef, returnFocusRef, focusContainerFirst]);
 
-  return { maxHeightPx };
+  const backdropStyle: CSSProperties | undefined = viewportBounds
+    ? {
+        top: `${viewportBounds.top}px`,
+        left: `${viewportBounds.left}px`,
+        width: `${viewportBounds.width}px`,
+        height: `${viewportBounds.height}px`,
+        right: 'auto',
+        bottom: 'auto',
+        margin: 0,
+      }
+    : undefined;
+
+  return { maxHeightPx, viewportBounds, backdropStyle };
 }

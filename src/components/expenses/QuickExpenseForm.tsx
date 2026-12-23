@@ -17,6 +17,7 @@ import {
   formatInitialExpenseAmount,
   isAmountValueEqual,
 } from '@/lib/amountCalculator';
+import { revealFieldInScrollContainer } from '@/lib/viewportDialog';
 import { formatMoneyClean, formatShortIndianDate, todayIso } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import { PAYMENT_METHODS, type ExpenseEntry, type PaymentMethod, type TransactionType } from '@/types/domain';
@@ -28,6 +29,8 @@ interface QuickExpenseFormProps {
   autoFocusAmount?: boolean;
   compactHeader?: boolean;
   amountInputRef?: React.RefObject<HTMLInputElement | null>;
+  /** When true, only the form fields scroll and Save/Cancel stays pinned at the bottom above the keyboard. */
+  pinFooter?: boolean;
 }
 
 const QUICK_CHIPS = [50, 100, 200, 500, 1000];
@@ -39,6 +42,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
   autoFocusAmount = false,
   compactHeader = false,
   amountInputRef: externalAmountInputRef,
+  pinFooter = false,
 }) => {
   const { data, addExpense, updateExpense, deleteExpense, pushToast } = useData();
   const lang = data.profile.preferredLanguage;
@@ -50,6 +54,9 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
   const submittingRef = useRef(false);
   const internalAmountInputRef = useRef<HTMLInputElement | null>(null);
   const amountInputRef = externalAmountInputRef ?? internalAmountInputRef;
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const lastFocusedFieldRef = useRef<HTMLElement | null>(null);
+  const revealTimerRef = useRef<number | null>(null);
   const rawAmountRef = useRef(initialAmount);
   const syncedEditIdRef = useRef<string | null>(editingExpense?.id ?? null);
 
@@ -198,7 +205,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       setIsRecurring(false);
       setNextDueDate('');
       onSaved?.(summary);
-      if (!targetEditId) {
+      if (!targetEditId && !pinFooter) {
         requestAnimationFrame(() => {
           amountInputRef.current?.focus({ preventScroll: true });
         });
@@ -268,6 +275,55 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         ? 'e.g. Doodh, Sabzi, Petrol'
         : 'e.g. Milk, Vegetables, Petrol';
 
+  const scheduleRevealField = (field: HTMLElement | null) => {
+    if (!pinFooter || !field) return;
+    lastFocusedFieldRef.current = field;
+    requestAnimationFrame(() => {
+      revealFieldInScrollContainer(scrollBodyRef.current, field, 20);
+    });
+    if (revealTimerRef.current !== null) window.clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = window.setTimeout(() => {
+      revealFieldInScrollContainer(scrollBodyRef.current, lastFocusedFieldRef.current, 20);
+    }, 180);
+  };
+
+  const handleBodyFocusCapture = (e: React.FocusEvent<HTMLDivElement>) => {
+    if (!pinFooter) return;
+    const target = e.target;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement
+    ) {
+      scheduleRevealField(target);
+    }
+  };
+
+  useEffect(() => {
+    if (!pinFooter) return;
+    const onViewportChange = () => {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        scrollBodyRef.current?.contains(active) &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')
+      ) {
+        revealFieldInScrollContainer(scrollBodyRef.current, active, 20);
+      }
+    };
+    window.visualViewport?.addEventListener('resize', onViewportChange);
+    window.visualViewport?.addEventListener('scroll', onViewportChange);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('orientationchange', onViewportChange);
+    return () => {
+      if (revealTimerRef.current !== null) window.clearTimeout(revealTimerRef.current);
+      window.visualViewport?.removeEventListener('resize', onViewportChange);
+      window.visualViewport?.removeEventListener('scroll', onViewportChange);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('orientationchange', onViewportChange);
+    };
+  }, [pinFooter]);
+
   return (
     <form
       onSubmit={(e) => {
@@ -278,8 +334,21 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         }
       }}
       noValidate
-      className="pb-card scroll-mt-20 p-3.5 sm:p-4 space-y-3"
+      className={
+        pinFooter
+          ? 'flex min-h-0 flex-1 flex-col'
+          : 'pb-card scroll-mt-20 p-3.5 sm:p-4 space-y-3'
+      }
     >
+      <div
+        ref={scrollBodyRef}
+        onFocusCapture={handleBodyFocusCapture}
+        className={
+          pinFooter
+            ? 'min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-3'
+            : 'space-y-3'
+        }
+      >
       {!compactHeader ? (
         <div className="flex items-center justify-between gap-2">
           <h2 className="pb-heading-section">
@@ -597,8 +666,16 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         ) : null}
       </div>
 
+      </div>
+
       {/* Primary Save */}
-      <div className="flex flex-wrap items-center gap-2.5 pt-1">
+      <div
+        className={
+          pinFooter
+            ? 'shrink-0 flex flex-wrap items-center gap-2.5 border-t border-[var(--pb-border)] bg-[var(--pb-surface)] px-3.5 py-2.5 pb-safe-bottom sm:px-5'
+            : 'flex flex-wrap items-center gap-2.5 pt-1'
+        }
+      >
         <button
           type="button"
           disabled={saving}

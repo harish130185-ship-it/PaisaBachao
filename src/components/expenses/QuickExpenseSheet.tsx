@@ -19,6 +19,7 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { AmountCalculatorInput } from '@/components/expenses/AmountCalculatorInput';
 import { evaluateAmountExpression } from '@/lib/amountCalculator';
+import { revealFieldInScrollContainer } from '@/lib/viewportDialog';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
 import { formatMoneyClean, formatShortIndianDate, todayIso } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
@@ -52,9 +53,12 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
   const today = todayIso(tz);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const amountRef = useRef<HTMLInputElement | null>(null);
   const rawAmountRef = useRef('');
   const submittingRef = useRef(false);
+  const lastFocusedFieldRef = useRef<HTMLElement | null>(null);
+  const revealTimerRef = useRef<number | null>(null);
 
   const [tab, setTab] = useState<'form' | 'nl'>(initialMode === 'nl' ? 'nl' : 'form');
   const [entryMode, setEntryMode] = useState<'expense' | 'income' | 'transfer'>(
@@ -131,12 +135,60 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
     discardAndClose();
   };
 
-  const { maxHeightPx } = useAccessibleDialog({
+  const { maxHeightPx, backdropStyle } = useAccessibleDialog({
     open,
     dialogRef,
-    initialFocusRef: initialMode === 'nl' ? undefined : amountRef,
+    focusContainerFirst: true,
     onClose: requestClose,
   });
+
+  const scheduleRevealField = (field: HTMLElement | null) => {
+    if (!field) return;
+    lastFocusedFieldRef.current = field;
+    requestAnimationFrame(() => {
+      revealFieldInScrollContainer(scrollBodyRef.current, field, 20);
+    });
+    if (revealTimerRef.current !== null) window.clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = window.setTimeout(() => {
+      revealFieldInScrollContainer(scrollBodyRef.current, lastFocusedFieldRef.current, 20);
+    }, 180);
+  };
+
+  const handleBodyFocusCapture = (e: React.FocusEvent<HTMLDivElement>) => {
+    const target = e.target;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement
+    ) {
+      scheduleRevealField(target);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onViewportChange = () => {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        scrollBodyRef.current?.contains(active) &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')
+      ) {
+        revealFieldInScrollContainer(scrollBodyRef.current, active, 20);
+      }
+    };
+    window.visualViewport?.addEventListener('resize', onViewportChange);
+    window.visualViewport?.addEventListener('scroll', onViewportChange);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('orientationchange', onViewportChange);
+    return () => {
+      if (revealTimerRef.current !== null) window.clearTimeout(revealTimerRef.current);
+      window.visualViewport?.removeEventListener('resize', onViewportChange);
+      window.visualViewport?.removeEventListener('scroll', onViewportChange);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('orientationchange', onViewportChange);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -395,6 +447,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
 
   return (
     <div
+      style={backdropStyle}
       className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
       onClick={requestClose}
     >
@@ -405,11 +458,11 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
         aria-label={t(lang, 'quickAddTitle')}
         tabIndex={-1}
         style={maxHeightPx ? { maxHeight: `${maxHeightPx}px` } : undefined}
-        className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[var(--pb-surface)] text-[var(--pb-text-primary)] shadow-2xl border border-[var(--pb-border)] pb-safe-bottom"
+        className="flex w-full max-w-lg max-h-[92vh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl bg-[var(--pb-surface)] text-[var(--pb-text-primary)] shadow-2xl border border-[var(--pb-border)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Sheet Header */}
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-4 py-3">
+        {/* Top Sheet Header (always pinned) */}
+        <div className="shrink-0 flex items-center justify-between border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-4 py-2.5">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -458,8 +511,13 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
               }
             }}
             noValidate
-            className="p-5 space-y-5"
+            className="flex min-h-0 flex-1 flex-col"
           >
+            <div
+              ref={scrollBodyRef}
+              onFocusCapture={handleBodyFocusCapture}
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4"
+            >
             {/* Entry Type Pill Bar */}
             <div className="grid grid-cols-3 gap-2 rounded-2xl bg-[var(--pb-surface-muted)] p-1">
               {(
@@ -752,7 +810,10 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
               ) : null}
             </div>
 
-            <div className="flex items-center gap-2.5 pt-1">
+            </div>
+
+            {/* Pinned Save Footer (stays visible above keyboard) */}
+            <div className="shrink-0 flex items-center gap-2.5 border-t border-[var(--pb-border)] bg-[var(--pb-surface)] px-4 py-2.5 pb-safe-bottom">
               <button
                 type="button"
                 disabled={saving}
@@ -779,7 +840,12 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
           </form>
         ) : (
           /* Natural Language Conversational Quick Entry */
-          <div className="p-5 space-y-4">
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div
+              ref={scrollBodyRef}
+              onFocusCapture={handleBodyFocusCapture}
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 pb-safe-bottom"
+            >
             <div className="rounded-2xl bg-[#E8F8F0] p-3.5 text-sm text-[#065F46] dark:bg-emerald-950/50 dark:text-emerald-200">
               <div className="flex items-center gap-2 font-bold">
                 <Sparkles className="h-4 w-4" />
@@ -950,6 +1016,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                 </button>
               </div>
             ) : null}
+            </div>
           </div>
         )}
       </div>
