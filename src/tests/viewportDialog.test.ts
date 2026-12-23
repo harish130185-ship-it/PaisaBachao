@@ -146,6 +146,19 @@ describe('viewportDialog positioning & focus helpers', () => {
     expect(expensesSrc).toContain('autoFocusAmount={Boolean(editingExpense)}');
     expect(expensesSrc).toContain('pinFooter');
 
+    const reportsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/app/ReportsPage.tsx'),
+      'utf8',
+    );
+    expect(reportsSrc).toContain('backdropStyle: formBackdropStyle');
+    expect(reportsSrc).toContain('style={formBackdropStyle}');
+    expect(reportsSrc).toContain('focusContainerFirst: true');
+    expect(reportsSrc).not.toContain('initialFocusRef: formAmountInputRef');
+    expect(reportsSrc).toContain('flex min-h-0 flex-1 flex-col overflow-hidden');
+    expect(reportsSrc).toContain('autoFocusAmount={false}');
+    expect(reportsSrc).toContain('pinFooter');
+    expect(reportsSrc).not.toMatch(/\bautoFocusAmount\s*\r?\n/);
+
     expect(shellSrc).toContain("preferredPlacement: addMenuAnchor === 'fab' ? 'above' : 'below'");
     expect(shellSrc).toContain("role=\"menu\"");
     expect(shellSrc).toContain("e.key === 'Escape'");
