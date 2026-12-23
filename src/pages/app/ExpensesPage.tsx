@@ -117,6 +117,7 @@ export const ExpensesPage: React.FC = () => {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const formDialogRef = useRef<HTMLDivElement | null>(null);
+  const formHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const formAmountInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -125,10 +126,10 @@ export const ExpensesPage: React.FC = () => {
     setEditingExpense(null);
   };
 
-  const { maxHeightPx: formMaxHeightPx } = useAccessibleDialog({
+  const { maxHeightPx: formMaxHeightPx, backdropStyle: formBackdropStyle } = useAccessibleDialog({
     open: expenseFormOpen,
     dialogRef: formDialogRef,
-    initialFocusRef: formAmountInputRef,
+    initialFocusRef: editingExpense ? formAmountInputRef : formHeadingRef,
     onClose: closeExpenseForm,
   });
 
@@ -1257,6 +1258,7 @@ export const ExpensesPage: React.FC = () => {
       {/* Accessible Add / Edit Expense Form Sheet (reuses QuickExpenseForm) */}
       {expenseFormOpen ? (
         <div
+          style={formBackdropStyle}
           className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
           onClick={closeExpenseForm}
         >
@@ -1267,11 +1269,15 @@ export const ExpensesPage: React.FC = () => {
             aria-label={editingExpense ? 'Edit Expense' : t(lang, 'addExpenseAction')}
             tabIndex={-1}
             style={formMaxHeightPx ? { maxHeight: `${formMaxHeightPx}px` } : undefined}
-            className="flex w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl"
+            className="flex w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--pb-border)] px-4 py-2.5">
-              <h2 className="pb-heading-section">
+              <h2
+                ref={formHeadingRef}
+                tabIndex={-1}
+                className="pb-heading-section focus:outline-none"
+              >
                 {editingExpense
                   ? lang === 'hi'
                     ? 'खर्च बदलें'
@@ -1289,14 +1295,15 @@ export const ExpensesPage: React.FC = () => {
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-5 pb-safe-bottom">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <QuickExpenseForm
                 key={editingExpense?.id ?? 'new'}
                 editingExpense={editingExpense}
                 onCancelEdit={closeExpenseForm}
                 onSaved={closeExpenseForm}
-                autoFocusAmount
+                autoFocusAmount={Boolean(editingExpense)}
                 compactHeader
+                pinFooter
                 amountInputRef={formAmountInputRef}
               />
             </div>

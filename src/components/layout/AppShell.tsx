@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -46,6 +46,10 @@ import { useTheme } from '@/context/ThemeContext';
 import { QuickExpenseSheet } from '@/components/expenses/QuickExpenseSheet';
 import { VoiceEntrySheet } from '@/components/voice/VoiceEntrySheet';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
+import {
+  computeAnchoredMenuPosition,
+  computeVisibleViewportBounds,
+} from '@/lib/viewportDialog';
 import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 import { currentMonthPrefix, formatMoney, todayIso } from '@/lib/format';
 import { getHtmlLangTag, t, type TranslationKey } from '@/lib/i18n';
@@ -129,24 +133,154 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
-  const [addSheetOpen, setAddSheetOpen] = useState(false);
+  const [addMenuAnchor, setAddMenuAnchor] = useState<'header' | 'fab' | 'mobile' | null>(null);
+  const [desktopMenuPos, setDesktopMenuPos] = useState<{
+    top: number;
+    left: number;
+    maxHeight: number;
+  } | null>(null);
   const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
   const [quickSheetMode, setQuickSheetMode] = useState<'expense' | 'income' | 'nl' | 'transfer' | null>(null);
   const [pendingReviewCount, setPendingReviewCount] = useState(0);
+  const headerAddBtnRef = useRef<HTMLButtonElement | null>(null);
+  const fabAddBtnRef = useRef<HTMLButtonElement | null>(null);
+  const desktopAddMenuRef = useRef<HTMLDivElement | null>(null);
   const addSheetRef = useRef<HTMLDivElement | null>(null);
   const mobileMoreRef = useRef<HTMLDivElement | null>(null);
 
-  useAccessibleDialog({
-    open: addSheetOpen,
-    dialogRef: addSheetRef,
-    onClose: () => setAddSheetOpen(false),
-  });
+  const isDesktopAddMenuOpen = addMenuAnchor === 'header' || addMenuAnchor === 'fab';
+
+  const { maxHeightPx: addSheetMaxHeightPx, backdropStyle: addSheetBackdropStyle } =
+    useAccessibleDialog({
+      open: addMenuAnchor === 'mobile',
+      dialogRef: addSheetRef,
+      focusContainerFirst: true,
+      onClose: () => setAddMenuAnchor(null),
+    });
 
   useAccessibleDialog({
     open: mobileMoreOpen,
     dialogRef: mobileMoreRef,
     onClose: () => setMobileMoreOpen(false),
   });
+
+  const updateDesktopAddMenuPosition = useCallback(() => {
+    if (addMenuAnchor !== 'header' && addMenuAnchor !== 'fab') return;
+    if (typeof window === 'undefined') return;
+    if (window.innerWidth < 1024 && addMenuAnchor === 'fab') {
+      setAddMenuAnchor(null);
+      return;
+    }
+    const anchorEl = addMenuAnchor === 'header' ? headerAddBtnRef.current : fabAddBtnRef.current;
+    if (!anchorEl) return;
+    const anchorRect = anchorEl.getBoundingClientRect();
+    const bounds = computeVisibleViewportBounds({
+      visualViewport: window.visualViewport,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+    });
+    const menuEl = desktopAddMenuRef.current;
+    const menuWidth = menuEl?.offsetWidth || 248;
+    const menuHeight = menuEl?.offsetHeight || 248;
+    const pos = computeAnchoredMenuPosition({
+      anchorRect: {
+        top: anchorRect.top,
+        bottom: anchorRect.bottom,
+        left: anchorRect.left,
+        right: anchorRect.right,
+      },
+      menuWidth,
+      menuHeight,
+      viewportWidth: bounds.width,
+      viewportHeight: bounds.height,
+      preferredPlacement: addMenuAnchor === 'fab' ? 'above' : 'below',
+      gap: 8,
+      margin: 8,
+    });
+    setDesktopMenuPos({
+      top: pos.top + bounds.top,
+      left: pos.left + bounds.left,
+      maxHeight: pos.maxHeight,
+    });
+  }, [addMenuAnchor]);
+
+  useLayoutEffect(() => {
+    if (!isDesktopAddMenuOpen) {
+      setDesktopMenuPos(null);
+      return;
+    }
+    updateDesktopAddMenuPosition();
+    const raf = requestAnimationFrame(() => {
+      updateDesktopAddMenuPosition();
+      desktopAddMenuRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isDesktopAddMenuOpen, updateDesktopAddMenuPosition]);
+
+  useEffect(() => {
+    if (!isDesktopAddMenuOpen) return;
+    const onViewportChange = () => updateDesktopAddMenuPosition();
+    const getTrigger = () =>
+      addMenuAnchor === 'header' ? headerAddBtnRef.current : fabAddBtnRef.current;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        const trigger = getTrigger();
+        setAddMenuAnchor(null);
+        requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
+        return;
+      }
+      if (
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'Home' ||
+        e.key === 'End'
+      ) {
+        const menu = desktopAddMenuRef.current;
+        if (!menu) return;
+        const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+        if (!items.length) return;
+        e.preventDefault();
+        const curIdx = items.indexOf(document.activeElement as HTMLElement);
+        let nextIdx = 0;
+        if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = items.length - 1;
+        else if (e.key === 'ArrowDown') nextIdx = curIdx >= 0 ? (curIdx + 1) % items.length : 0;
+        else if (e.key === 'ArrowUp')
+          nextIdx = curIdx >= 0 ? (curIdx - 1 + items.length) % items.length : items.length - 1;
+        items[nextIdx]?.focus({ preventScroll: true });
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      const menu = desktopAddMenuRef.current;
+      const trigger = getTrigger();
+      if (target && (menu?.contains(target) || trigger?.contains(target))) {
+        return;
+      }
+      setAddMenuAnchor(null);
+      if (
+        !(target instanceof HTMLElement && target.closest('button, a, input, select, textarea'))
+      ) {
+        requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
+      }
+    };
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
+    window.visualViewport?.addEventListener('resize', onViewportChange);
+    window.visualViewport?.addEventListener('scroll', onViewportChange);
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('mousedown', onMouseDown);
+    return () => {
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
+      window.visualViewport?.removeEventListener('resize', onViewportChange);
+      window.visualViewport?.removeEventListener('scroll', onViewportChange);
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('mousedown', onMouseDown);
+    };
+  }, [isDesktopAddMenuOpen, addMenuAnchor, updateDesktopAddMenuPosition]);
 
   const scopeId = user?.id ?? (isGuest ? 'guest' : 'guest');
 
@@ -433,8 +567,19 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
           {/* Visible Quick + Add Action (Mobile & Desktop) */}
           <button
+            ref={headerAddBtnRef}
             type="button"
-            onClick={() => setAddSheetOpen(true)}
+            aria-haspopup="menu"
+            aria-expanded={addMenuAnchor === 'header' || addMenuAnchor === 'mobile'}
+            onClick={() => {
+              setNotifOpen(false);
+              setProfileOpen(false);
+              if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+                setAddMenuAnchor((prev) => (prev === 'header' ? null : 'header'));
+              } else {
+                setAddMenuAnchor('mobile');
+              }
+            }}
             aria-label={
               lang === 'hi'
                 ? 'खर्च या आय जोड़ें'
@@ -983,8 +1128,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       {/* Desktop floating Quick Add + Voice Entry controls */}
       <div className="no-print fixed bottom-6 right-6 z-30 hidden lg:flex items-center gap-2.5">
         <button
+          ref={fabAddBtnRef}
           type="button"
-          onClick={() => setAddSheetOpen(true)}
+          aria-haspopup="menu"
+          aria-expanded={addMenuAnchor === 'fab'}
+          onClick={() => {
+            setNotifOpen(false);
+            setProfileOpen(false);
+            setAddMenuAnchor((prev) => (prev === 'fab' ? null : 'fab'));
+          }}
           aria-label="Add Expense or Income"
           className="inline-flex min-h-[52px] items-center gap-2 rounded-full border border-[var(--pb-border)] bg-[var(--pb-surface)] px-4 py-2.5 text-sm font-extrabold text-[var(--pb-text-primary)] shadow-lg hover:bg-[var(--pb-surface-muted)]"
         >
@@ -1002,11 +1154,87 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </button>
       </div>
 
-      {/* Central Add Bottom Action Sheet */}
-      {addSheetOpen ? (
+      {/* Desktop Anchored Compact + Add Menu (above floating + or below header +) */}
+      {isDesktopAddMenuOpen ? (
         <div
-          className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60"
-          onClick={() => setAddSheetOpen(false)}
+          ref={desktopAddMenuRef}
+          role="menu"
+          aria-label="Quick Add Menu"
+          tabIndex={-1}
+          style={
+            desktopMenuPos
+              ? {
+                  top: `${desktopMenuPos.top}px`,
+                  left: `${desktopMenuPos.left}px`,
+                  maxHeight: `${desktopMenuPos.maxHeight}px`,
+                }
+              : { top: '-9999px', left: '-9999px' }
+          }
+          className="no-print fixed z-50 w-60 overflow-y-auto rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-1.5 shadow-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B]"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setAddMenuAnchor(null);
+              setQuickSheetMode('expense');
+            }}
+            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl bg-[#087F5B] px-3 py-2 text-left text-sm font-bold text-white hover:bg-[#065F46]"
+          >
+            <Wallet className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{t(lang, 'addExpenseAction')}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setAddMenuAnchor(null);
+              setQuickSheetMode('income');
+            }}
+            className="mt-1 flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+          >
+            <TrendingUp className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+            <span>{t(lang, 'addIncomeAction')}</span>
+          </button>
+          <Link
+            to="/app/scanner"
+            role="menuitem"
+            onClick={() => setAddMenuAnchor(null)}
+            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+          >
+            <Camera className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+            <span>{t(lang, 'scanBillShortcut')}</span>
+          </Link>
+          <Link
+            to="/app/grocery"
+            role="menuitem"
+            onClick={() => setAddMenuAnchor(null)}
+            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+          >
+            <ShoppingBasket className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+            <span>{t(lang, 'addGroceryItemAction')}</span>
+          </Link>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setAddMenuAnchor(null);
+              setQuickSheetMode('transfer');
+            }}
+            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl border-t border-[var(--pb-border)] px-3 py-2 pt-2.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+          >
+            <ArrowLeftRight className="h-4 w-4 shrink-0 text-[#2563EB]" aria-hidden="true" />
+            <span>{t(lang, 'transferGoalAction')}</span>
+          </button>
+        </div>
+      ) : null}
+
+      {/* Mobile Add Bottom Action Sheet (positioned above the bottom navigation) */}
+      {addMenuAnchor === 'mobile' ? (
+        <div
+          style={addSheetBackdropStyle}
+          className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 pb-[calc(68px+env(safe-area-inset-bottom))] lg:hidden"
+          onClick={() => setAddMenuAnchor(null)}
         >
           <div
             ref={addSheetRef}
@@ -1014,7 +1242,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             aria-modal="true"
             aria-label="Quick Add Menu"
             tabIndex={-1}
-            className="w-full max-w-lg rounded-t-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-5 pb-safe-bottom space-y-3 shadow-2xl"
+            style={
+              addSheetMaxHeightPx
+                ? { maxHeight: `${Math.max(180, addSheetMaxHeightPx - 76)}px` }
+                : undefined
+            }
+            className="w-full max-w-lg overflow-y-auto rounded-t-3xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-5 space-y-3 shadow-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -1023,7 +1256,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               </h2>
               <button
                 type="button"
-                onClick={() => setAddSheetOpen(false)}
+                onClick={() => setAddMenuAnchor(null)}
                 aria-label="Close"
                 className="flex h-11 w-11 items-center justify-center rounded-xl"
               >
@@ -1035,7 +1268,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <button
                 type="button"
                 onClick={() => {
-                  setAddSheetOpen(false);
+                  setAddMenuAnchor(null);
                   setQuickSheetMode('expense');
                 }}
                 className="flex min-h-[56px] items-center gap-3 rounded-2xl bg-[#087F5B] px-4 py-3 text-left font-bold text-white"
@@ -1046,7 +1279,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <button
                 type="button"
                 onClick={() => {
-                  setAddSheetOpen(false);
+                  setAddMenuAnchor(null);
                   setQuickSheetMode('income');
                 }}
                 className="flex min-h-[56px] items-center gap-3 rounded-2xl border border-[var(--pb-border)] px-4 py-3 text-left font-bold hover:bg-[var(--pb-surface-muted)]"
@@ -1056,7 +1289,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               </button>
               <Link
                 to="/app/scanner"
-                onClick={() => setAddSheetOpen(false)}
+                onClick={() => setAddMenuAnchor(null)}
                 className="flex min-h-[56px] items-center gap-3 rounded-2xl border border-[var(--pb-border)] px-4 py-3 text-left font-bold hover:bg-[var(--pb-surface-muted)]"
               >
                 <Camera className="h-5 w-5 shrink-0 text-[#087F5B]" />
@@ -1064,7 +1297,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               </Link>
               <Link
                 to="/app/grocery"
-                onClick={() => setAddSheetOpen(false)}
+                onClick={() => setAddMenuAnchor(null)}
                 className="flex min-h-[56px] items-center gap-3 rounded-2xl border border-[var(--pb-border)] px-4 py-3 text-left font-bold hover:bg-[var(--pb-surface-muted)]"
               >
                 <ShoppingBasket className="h-5 w-5 shrink-0 text-[#087F5B]" />
@@ -1073,7 +1306,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <button
                 type="button"
                 onClick={() => {
-                  setAddSheetOpen(false);
+                  setAddMenuAnchor(null);
                   setQuickSheetMode('transfer');
                 }}
                 className="flex min-h-[56px] items-center gap-3 rounded-2xl border border-[var(--pb-border)] px-4 py-3 text-left font-bold hover:bg-[var(--pb-surface-muted)] sm:col-span-2"
