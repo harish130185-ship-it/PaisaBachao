@@ -164,4 +164,28 @@ describe('Multi-company white-label branding & theme engine (Step 1)', () => {
     expect(manifestSrc).toContain('"short_name": "PaisaBachao"');
     expect(manifestSrc).toContain('"theme_color": "#087F5B"');
   });
+
+  it('keeps BrandingPreviewPage appearance strictly isolated and responsive (Step 1.1)', () => {
+    const previewSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/dev/BrandingPreviewPage.tsx'),
+      'utf8',
+    );
+
+    // Theme persistence isolation: read-only useTheme(), zero mutations or storage writes
+    expect(previewSrc).not.toContain('setTheme(');
+    expect(previewSrc).not.toContain('toggleTheme(');
+    expect(previewSrc).not.toContain('applyRemoteTheme(');
+    expect(previewSrc).not.toContain('localStorage.setItem');
+    expect(previewSrc).not.toContain('localStorage.removeItem');
+    expect(previewSrc).toContain('setPreviewMode(resolvedTheme)');
+    expect(previewSrc).not.toContain('dark:bg-emerald-950');
+
+    // Responsive grid/flex guards: minmax(0,1fr), single-column narrow presets, no raw 1fr tracks
+    expect(previewSrc).toContain('lg:grid-cols-[360px_minmax(0,1fr)]');
+    expect(previewSrc).toContain('sm:grid-cols-[168px_minmax(0,1fr)]');
+    expect(previewSrc).not.toContain('grid-cols-[360px_1fr]');
+    expect(previewSrc).not.toContain('grid-cols-[176px_1fr]');
+    expect(previewSrc).toContain('grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2');
+    expect(previewSrc).not.toContain('overflow-x-hidden');
+  });
 });
