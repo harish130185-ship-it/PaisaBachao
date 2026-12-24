@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
@@ -144,7 +145,7 @@ const COPY: Record<LanguageCode, {
     manualOnlyHint: 'Voice mic is unavailable on this browser — type below in EN / HI / HG / GU.',
     nativeHint: 'Using Android speech recognition (on-device preferred, not guaranteed — audio may go to your device speech provider if offline pack is unavailable).',
     webHint: 'Using browser speech recognition (audio may be processed by your browser speech service).',
-    privacyNote: 'Mic activates only when tapped. PaisaBachao does not store raw audio.',
+    privacyNote: 'Mic activates only when tapped. Raw audio is not stored.',
   },
   hi: {
     title: 'बोलकर एंट्री करें',
@@ -268,6 +269,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   } = useData();
   const navigate = useNavigate();
 
+  const { brand } = useBranding();
   const lang = data.profile.preferredLanguage;
   const copy = COPY[lang] ?? COPY.en;
   const currency = data.profile.currency;
@@ -1386,7 +1388,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                   ? copy.webHint
                   : copy.manualOnlyHint}
               {' '}
-              {copy.privacyNote}
+              {copy.privacyNote.replace('Raw audio is not stored.', `${brand.appName} does not store raw audio.`)}
             </p>
             {voiceSaveOnCommand ? (
               <p className="text-[11px] font-semibold text-[#087F5B] dark:text-emerald-300">

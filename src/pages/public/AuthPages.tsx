@@ -13,7 +13,9 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
+import { BrandLogo, PoweredByBadge } from '@/components/common/BrandLogo';
 import { isAndroidNotificationBridgeAvailable } from '@/lib/androidBridge';
 import { hasOAuthCallbackParams, resolveAuthCallback } from '@/lib/authCallback';
 import { getHtmlLangTag, t } from '@/lib/i18n';
@@ -30,6 +32,7 @@ const GoogleMark: React.FC = () => (
 );
 
 const AuthCardShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { brand } = useBranding();
   const { data, updateProfile } = useData();
   const lang = data.profile.preferredLanguage;
 
@@ -43,7 +46,7 @@ const AuthCardShell: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         <div className="flex items-center justify-between">
           <Link
             to="/"
-            className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl px-2 text-xs font-bold text-[var(--pb-text-secondary)] hover:text-[#087F5B]"
+            className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl px-2 text-xs font-bold text-[var(--pb-text-secondary)] hover:text-[var(--pb-primary-text)]"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>{t(lang, 'homeTab')}</span>
@@ -64,18 +67,24 @@ const AuthCardShell: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
         <div className="pb-card p-6 sm:p-8 space-y-5">
           <div className="flex items-center gap-3">
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#087F5B] text-xl font-extrabold text-white shadow-sm">
-              ₹
-            </span>
+            <BrandLogo brand={brand} sizeClass="h-11 w-11" textClass="text-xl" roundedClass="rounded-2xl" />
             <div className="min-w-0 leading-tight">
-              <div className="text-xl font-extrabold tracking-tight">PaisaBachao</div>
-              <div className="text-xs font-semibold text-[#087F5B] dark:text-emerald-300">
-                {t(lang, 'tagline')}
+              <div className="truncate text-xl font-extrabold tracking-tight">{brand.displayName}</div>
+              <div className="truncate text-xs font-semibold text-[var(--pb-primary-text)]">
+                {brand.tagline || t(lang, 'tagline')}
               </div>
             </div>
           </div>
 
+          {brand.welcomeMessage ? (
+            <p className="rounded-xl bg-[var(--pb-primary-light)] px-3 py-2 text-xs font-medium text-[var(--pb-primary-text)]">
+              {brand.welcomeMessage}
+            </p>
+          ) : null}
+
           {children}
+
+          <PoweredByBadge brand={brand} className="pt-1 text-center" />
         </div>
       </div>
     </div>
@@ -112,6 +121,7 @@ export const LoginPage: React.FC = () => {
     enterGuestMode,
     isSupabaseReady,
   } = useAuth();
+  const { brand } = useBranding();
   const { data } = useData();
   const navigate = useNavigate();
 
@@ -204,7 +214,7 @@ export const LoginPage: React.FC = () => {
             className="pb-btn-secondary w-full justify-between px-4"
           >
             <span className="inline-flex items-center gap-2">
-              <Mail className="h-4 w-4 text-[#087F5B]" />
+              <Mail className="h-4 w-4 text-[var(--pb-primary-text)]" />
               <span>{t(lang, 'continueEmail')}</span>
             </span>
             {emailOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
@@ -236,7 +246,7 @@ export const LoginPage: React.FC = () => {
                   </label>
                   <Link
                     to="/forgot-password"
-                    className="text-xs font-bold text-[#087F5B] hover:underline"
+                    className="text-xs font-bold text-[var(--pb-primary-text)] hover:underline"
                   >
                     Forgot password?
                   </Link>
@@ -271,8 +281,8 @@ export const LoginPage: React.FC = () => {
                 {busy ? 'Signing in...' : t(lang, 'login')}
               </button>
               <p className="text-center text-xs text-[var(--pb-text-secondary)]">
-                New to PaisaBachao?{' '}
-                <Link to="/register" className="font-bold text-[#087F5B] hover:underline">
+                New to {brand.displayName}?{' '}
+                <Link to="/register" className="font-bold text-[var(--pb-primary-text)] hover:underline">
                   Create account
                 </Link>
               </p>
@@ -387,7 +397,7 @@ export const RegisterPage: React.FC = () => {
                 className="pb-btn-secondary w-full justify-between px-4"
               >
                 <span className="inline-flex items-center gap-2">
-                  <Mail className="h-4 w-4 text-[#087F5B]" />
+                  <Mail className="h-4 w-4 text-[var(--pb-primary-text)]" />
                   <span>Sign up with Email</span>
                 </span>
                 {emailOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
@@ -487,7 +497,7 @@ export const RegisterPage: React.FC = () => {
 
             <p className="text-center text-xs text-[var(--pb-text-secondary)]">
               Already have an account?{' '}
-              <Link to="/login" className="font-bold text-[#087F5B] hover:underline">
+              <Link to="/login" className="font-bold text-[var(--pb-primary-text)] hover:underline">
                 {t(lang, 'login')}
               </Link>
             </p>
@@ -550,7 +560,7 @@ export const ForgotPasswordPage: React.FC = () => {
         )}
         <Link
           to="/login"
-          className="inline-flex min-h-[48px] w-full items-center justify-center text-sm font-bold text-[#087F5B] hover:underline"
+          className="inline-flex min-h-[48px] w-full items-center justify-center text-sm font-bold text-[var(--pb-primary-text)] hover:underline"
         >
           Back to Sign In
         </Link>
@@ -624,7 +634,7 @@ export const ResetPasswordPage: React.FC = () => {
         <h1 className="text-lg font-bold">Choose a new password</h1>
         {verifyingLink ? (
           <div className="flex items-center gap-2 text-sm text-[var(--pb-text-secondary)]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#087F5B]" />
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--pb-primary-text)]" />
             <span>Verifying reset link...</span>
           </div>
         ) : done ? (
@@ -710,7 +720,7 @@ export const AuthCallbackPage: React.FC = () => {
     <AuthCardShell>
       {checking ? (
         <div className="flex flex-col items-center justify-center gap-3 py-6 text-center">
-          <Loader2 className="h-7 w-7 animate-spin text-[#087F5B]" />
+          <Loader2 className="h-7 w-7 animate-spin text-[var(--pb-primary-text)]" />
           <div className="text-sm font-semibold">Completing secure sign-in...</div>
           <p className="text-xs text-[var(--pb-text-secondary)]">Please wait a moment.</p>
         </div>

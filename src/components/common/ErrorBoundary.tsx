@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCw } from 'lucide-react';
+import { getLastAppliedBrandName } from '@/context/BrandingContext';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -43,7 +44,7 @@ export class ErrorBoundary extends React.Component<
               className="pb-btn-primary w-full"
             >
               <RotateCw className="h-4 w-4" />
-              Reload PaisaBachao
+              Reload {getLastAppliedBrandName()}
             </button>
           </div>
         </div>

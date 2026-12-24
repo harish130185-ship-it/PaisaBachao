@@ -2,6 +2,28 @@
   --pb-primary: #087F5B;
   --pb-primary-dark: #065F46;
   --pb-primary-light: #E8F8F0;
+  --pb-secondary: #065F46;
+  --pb-accent: #0F9A6E;
+  --pb-on-primary: #FFFFFF;
+  --pb-on-secondary: #FFFFFF;
+  --pb-on-accent: #FFFFFF;
+  --pb-primary-text: #087F5B;
+  --pb-header-bg: var(--pb-surface);
+  --pb-header-border: var(--pb-border);
+  --pb-nav-active-bg: var(--pb-primary);
+  --pb-nav-active-text: var(--pb-on-primary);
+  --pb-focus-ring: var(--pb-primary);
+  --pb-brand-50-rgb: 232 248 240;
+  --pb-brand-100-rgb: 209 242 225;
+  --pb-brand-200-rgb: 163 228 196;
+  --pb-brand-300-rgb: 110 207 162;
+  --pb-brand-400-rgb: 53 179 124;
+  --pb-brand-500-rgb: 15 154 110;
+  --pb-brand-600-rgb: 8 127 91;
+  --pb-brand-700-rgb: 6 95 70;
+  --pb-brand-800-rgb: 5 75 55;
+  --pb-brand-900-rgb: 4 58 43;
+  --pb-brand-950-rgb: 2 36 27;
   --pb-navy: #0F1F2E;
   --pb-mic-accent: #E65100;
   --pb-mic-accent-dark: #BF360C;
@@ -36,6 +58,17 @@ html.dark {
   --pb-primary: #12A376;
   --pb-primary-dark: #087F5B;
   --pb-primary-light: #0A2E23;
+  --pb-secondary: #087F5B;
+  --pb-accent: #34D399;
+  --pb-on-primary: #FFFFFF;
+  --pb-on-secondary: #FFFFFF;
+  --pb-on-accent: #0F172A;
+  --pb-primary-text: #34D399;
+  --pb-header-bg: var(--pb-surface);
+  --pb-header-border: var(--pb-border);
+  --pb-nav-active-bg: var(--pb-primary);
+  --pb-nav-active-text: var(--pb-on-primary);
+  --pb-focus-ring: var(--pb-primary);
   --pb-navy: #E6EEF4;
   --pb-mic-accent: #F97316;
   --pb-mic-accent-dark: #EA580C;
@@ -63,6 +96,9 @@ html.pb-high-contrast:not(.dark) {
   --pb-text-secondary: #1E2E26;
   --pb-primary: #065F46;
   --pb-primary-dark: #043A2B;
+  --pb-on-primary: #FFFFFF;
+  --pb-primary-text: #043A2B;
+  --pb-focus-ring: #043A2B;
   --pb-expense: #991B1B;
   --pb-info: #1D4ED8;
   --pb-warning: #92400E;
@@ -77,6 +113,9 @@ html.pb-high-contrast.dark {
   --pb-text-secondary: #E2ECE7;
   --pb-primary: #34D399;
   --pb-primary-dark: #10B981;
+  --pb-on-primary: #000000;
+  --pb-primary-text: #6EE7B7;
+  --pb-focus-ring: #6EE7B7;
 }
 
 html.pb-large-text,

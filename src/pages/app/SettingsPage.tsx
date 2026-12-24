@@ -12,6 +12,7 @@ import {
   loadAppLockConfig,
 } from '@/lib/appLock';
 import { useAuth } from '@/context/AuthContext';
+import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
 import { useTheme } from '@/context/ThemeContext';
 import { usePwaInstall } from '@/lib/pwaInstall';
@@ -25,6 +26,7 @@ import type { CurrencyCode, LanguageCode, ThemeMode } from '@/types/domain';
 
 export const SettingsPage: React.FC = () => {
   const { user, deleteAccount } = useAuth();
+  const { brand, isDevPreviewAllowed, isPreviewActive, resetBranding } = useBranding();
   const {
     data,
     updateProfile,
@@ -83,7 +85,7 @@ export const SettingsPage: React.FC = () => {
       return;
     }
     const res = await updateProfile({
-      name: name.trim() || 'PaisaBachao User',
+      name: name.trim() || `${brand.companyName} User`,
       city: city.trim(),
       pinCode: pinCode.trim(),
       monthlyBudget: Math.max(0, Number(monthlyBudget) || 0),
@@ -290,7 +292,7 @@ export const SettingsPage: React.FC = () => {
                 type="checkbox"
                 checked={easyMode}
                 onChange={(e) => setEasyMode(e.target.checked)}
-                className="h-5 w-5 accent-[#087F5B]"
+                className="h-5 w-5 accent-[var(--pb-primary)]"
               />
               Easy Mode / Aasaan Mode (larger buttons, simple home screen, reduced motion)
             </label>
@@ -299,7 +301,7 @@ export const SettingsPage: React.FC = () => {
                 type="checkbox"
                 checked={largeTextMode}
                 onChange={(e) => setLargeTextMode(e.target.checked)}
-                className="h-5 w-5 accent-[#087F5B]"
+                className="h-5 w-5 accent-[var(--pb-primary)]"
               />
               Large Text Mode (18–20px readable body text for senior citizens)
             </label>
@@ -308,7 +310,7 @@ export const SettingsPage: React.FC = () => {
                 type="checkbox"
                 checked={highContrastMode}
                 onChange={(e) => setHighContrastMode(e.target.checked)}
-                className="h-5 w-5 accent-[#087F5B]"
+                className="h-5 w-5 accent-[var(--pb-primary)]"
               />
               High Contrast Mode (stronger borders & maximum contrast)
             </label>
@@ -317,7 +319,7 @@ export const SettingsPage: React.FC = () => {
                 type="checkbox"
                 checked={hideAmounts}
                 onChange={(e) => setHideAmounts(e.target.checked)}
-                className="h-5 w-5 accent-[#087F5B]"
+                className="h-5 w-5 accent-[var(--pb-primary)]"
               />
               Hide financial amounts on Home by default (Privacy)
             </label>
@@ -328,7 +330,7 @@ export const SettingsPage: React.FC = () => {
                 onChange={(e) =>
                   setNotifications((prev) => ({ ...prev, budgetAlerts: e.target.checked }))
                 }
-                className="h-5 w-5 accent-[#087F5B]"
+                className="h-5 w-5 accent-[var(--pb-primary)]"
               />
               Budget limit alerts
             </label>
@@ -339,7 +341,7 @@ export const SettingsPage: React.FC = () => {
                 onChange={(e) =>
                   setNotifications((prev) => ({ ...prev, billReminders: e.target.checked }))
                 }
-                className="h-5 w-5 accent-[#087F5B]"
+                className="h-5 w-5 accent-[var(--pb-primary)]"
               />
               Bill & EMI reminders
             </label>
@@ -353,7 +355,7 @@ export const SettingsPage: React.FC = () => {
         {/* Voice Entry preferences (synced across Web & Android via profiles) */}
         <section className="pb-card p-3.5 sm:p-5 space-y-3" aria-labelledby="settings-voice-heading">
           <div className="flex items-center gap-2">
-            <Mic className="h-5 w-5 text-[#087F5B]" aria-hidden="true" />
+            <Mic className="h-5 w-5 text-[var(--pb-primary-text)]" aria-hidden="true" />
             <h2 id="settings-voice-heading" className="pb-heading-section">
               Voice Entry
             </h2>
@@ -381,7 +383,7 @@ export const SettingsPage: React.FC = () => {
                     }
                   });
                 }}
-                className="mt-0.5 h-5 w-5 shrink-0 accent-[#087F5B]"
+                className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--pb-primary)]"
               />
               <span>
                 <span className="block font-semibold">Save on Voice Command</span>
@@ -412,7 +414,7 @@ export const SettingsPage: React.FC = () => {
                     }
                   });
                 }}
-                className="mt-0.5 h-5 w-5 shrink-0 accent-[#087F5B]"
+                className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--pb-primary)]"
               />
               <span>
                 <span className="block font-semibold">Auto-save without a spoken command (Opt-in)</span>
@@ -440,7 +442,7 @@ export const SettingsPage: React.FC = () => {
                     }
                   });
                 }}
-                className="mt-0.5 h-5 w-5 shrink-0 accent-[#087F5B]"
+                className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--pb-primary)]"
               />
               <span>
                 <span className="block font-semibold">Spoken confirmation (Optional)</span>
@@ -455,14 +457,47 @@ export const SettingsPage: React.FC = () => {
         {/* Android Payment Notification Access (Opt-in, Default OFF, Honest on Web) */}
         <NotificationAccessSettingsCard />
 
+        {/* Development-only White Label Branding Preview link (excluded from production bundle) */}
+        {import.meta.env.DEV && isDevPreviewAllowed ? (
+          <section className="pb-card border-dashed border-[var(--pb-primary)]/40 p-3.5 sm:p-5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="pb-heading-section">White Label Branding Preview (Dev Only)</h2>
+                <p className="text-xs text-[var(--pb-text-secondary)]">
+                  Preview sample brands, themes, custom colors, and logo fallbacks without changing the database.
+                  {isPreviewActive ? ` Currently previewing: ${brand.displayName}.` : ''}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {isPreviewActive ? (
+                  <button
+                    type="button"
+                    onClick={resetBranding}
+                    className="pb-btn-secondary min-h-[44px] px-3 text-xs"
+                  >
+                    Reset Brand
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => navigate('/dev/branding-preview')}
+                  className="pb-btn-primary min-h-[44px] px-3.5 text-xs"
+                >
+                  Open Branding Preview
+                </button>
+              </div>
+            </div>
+          </section>
+        ) : null}
+
         {/* User-controlled PWA Install */}
         <div className="pb-card p-6 space-y-3">
           <h2 className="pb-heading-section flex items-center gap-2">
-            <Smartphone className="h-5 w-5 text-[#087F5B]" />
-            Install PaisaBachao App
+            <Smartphone className="h-5 w-5 text-[var(--pb-primary-text)]" />
+            Install {brand.appName} App
           </h2>
           <p className="text-xs text-[var(--pb-text-secondary)]">
-            Install PaisaBachao on your home screen for quick offline expense entry and standalone mobile view.
+            Install {brand.appName} on your home screen for quick offline expense entry and standalone mobile view.
           </p>
           {isInstalled ? (
             <div className="inline-block rounded-xl bg-[#E8F8F0] px-3 py-2 text-xs font-bold text-[#065F46]">
@@ -568,7 +603,7 @@ export const SettingsPage: React.FC = () => {
         <div className="pb-card p-3.5 sm:p-5 space-y-3.5">
           <h2 className="pb-heading-section">Personal Data Export & Backup Restore</h2>
           <p className="text-xs text-[var(--pb-text-secondary)]">
-            Export all your personal data as JSON or restore from a PaisaBachao V1/V2/V3/V4 backup file.
+            Export all your personal data as JSON or restore from a {brand.appName} V1/V2/V3/V4 backup file.
             {user ? ' Signed-in restore merges missing records into Supabase with read-back verification.' : ''}
           </p>
           <div className="flex flex-wrap gap-2.5">
@@ -612,7 +647,7 @@ export const SettingsPage: React.FC = () => {
           ) : null}
 
           {jsonRestorePreview ? (
-            <div className="rounded-xl border border-[#087F5B]/40 bg-emerald-50/60 p-3.5 text-xs space-y-2 dark:bg-emerald-950/30">
+            <div className="rounded-xl border border-[var(--pb-primary)]/40 bg-[var(--pb-primary-light)] p-3.5 text-xs space-y-2">
               <div className="font-extrabold">Restore Preview: {jsonRestorePreview.fileName}</div>
               <div>
                 {jsonRestorePreview.preview.totalNew} new record(s) to restore •{' '}
@@ -664,7 +699,7 @@ export const SettingsPage: React.FC = () => {
           <p className="text-xs text-[var(--pb-text-secondary)]">
             {user
               ? 'Permanently deletes your Supabase account, profile, expenses, shopping lists, and privately saved bill images.'
-              : 'Clears your PaisaBachao Guest session data from this browser.'}
+              : `Clears your ${brand.appName} Guest session data from this browser.`}
           </p>
           <button
             type="button"
@@ -678,7 +713,7 @@ export const SettingsPage: React.FC = () => {
 
         <ConfirmDialog
           open={confirmDeleteOpen}
-          title={user ? 'Delete your PaisaBachao account?' : 'Clear local Guest data?'}
+          title={user ? `Delete your ${brand.appName} account?` : 'Clear local Guest data?'}
           description="This action cannot be undone. Consider exporting your personal JSON backup first."
           confirmLabel={user ? 'Yes, Delete Account' : 'Yes, Reset Data'}
           destructive

@@ -7,17 +7,17 @@ const config: Config = {
     extend: {
       colors: {
         brand: {
-          50: '#E8F8F0',
-          100: '#D1F2E1',
-          200: '#A3E4C4',
-          300: '#6ECFA2',
-          400: '#35B37C',
-          500: '#0F9A6E',
-          600: '#087F5B',
-          700: '#065F46',
-          800: '#054B37',
-          900: '#043A2B',
-          950: '#02241B',
+          50: 'rgb(var(--pb-brand-50-rgb) / <alpha-value>)',
+          100: 'rgb(var(--pb-brand-100-rgb) / <alpha-value>)',
+          200: 'rgb(var(--pb-brand-200-rgb) / <alpha-value>)',
+          300: 'rgb(var(--pb-brand-300-rgb) / <alpha-value>)',
+          400: 'rgb(var(--pb-brand-400-rgb) / <alpha-value>)',
+          500: 'rgb(var(--pb-brand-500-rgb) / <alpha-value>)',
+          600: 'rgb(var(--pb-brand-600-rgb) / <alpha-value>)',
+          700: 'rgb(var(--pb-brand-700-rgb) / <alpha-value>)',
+          800: 'rgb(var(--pb-brand-800-rgb) / <alpha-value>)',
+          900: 'rgb(var(--pb-brand-900-rgb) / <alpha-value>)',
+          950: 'rgb(var(--pb-brand-950-rgb) / <alpha-value>)',
         },
         surface: {
           bg: 'var(--pb-bg)',

@@ -2,10 +2,12 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { Camera, Eye, HelpCircle, PlusCircle, Scale, ShieldCheck } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
+import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
 import { t } from '@/lib/i18n';
 
 export const HelpPage: React.FC = () => {
+  const { brand } = useBranding();
   const { data } = useData();
   const lang = data.profile.preferredLanguage;
 
@@ -77,11 +79,11 @@ export const HelpPage: React.FC = () => {
       <div className="space-y-5 max-w-3xl">
         <div>
           <h1 className="pb-heading-screen flex items-center gap-2">
-            <HelpCircle className="h-6 w-6 text-[#087F5B]" />
+            <HelpCircle className="h-6 w-6 text-[var(--pb-primary-text)]" />
             {t(lang, 'helpSupport')}
           </h1>
           <p className="text-sm text-[var(--pb-text-secondary)]">
-            Simple step-by-step help for using PaisaBachao safely.
+            Simple step-by-step help for using {brand.appName} safely.
           </p>
         </div>
 
@@ -90,7 +92,7 @@ export const HelpPage: React.FC = () => {
             const Icon = g.icon;
             return (
               <div key={g.title} className="pb-card p-5 space-y-2">
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#E8F8F0] text-[#087F5B] dark:bg-emerald-950 dark:text-emerald-300">
+                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--pb-primary-light)] text-[var(--pb-primary-text)]">
                   <Icon className="h-5 w-5" />
                 </span>
                 <h2 className="text-base font-bold">{g.title}</h2>
@@ -102,9 +104,28 @@ export const HelpPage: React.FC = () => {
 
         <div className="pb-card p-5 space-y-3">
           <div className="flex items-center gap-2 text-base font-bold">
-            <ShieldCheck className="h-5 w-5 text-[#087F5B]" />
+            <ShieldCheck className="h-5 w-5 text-[var(--pb-primary-text)]" />
             Need more help or want to contact support?
           </div>
+          {brand.supportEmail || brand.supportPhone || brand.websiteUrl ? (
+            <div className="space-y-1 text-xs text-[var(--pb-text-secondary)]">
+              {brand.supportEmail ? <div>Email: {brand.supportEmail}</div> : null}
+              {brand.supportPhone ? <div>Phone: {brand.supportPhone}</div> : null}
+              {brand.websiteUrl ? (
+                <div>
+                  Website:{' '}
+                  <a
+                    href={brand.websiteUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-[var(--pb-primary-text)] hover:underline"
+                  >
+                    {brand.websiteUrl}
+                  </a>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <Link to="/contact" className="pb-btn-primary text-sm">
               Contact Us

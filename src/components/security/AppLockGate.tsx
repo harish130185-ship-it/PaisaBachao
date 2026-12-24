@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Lock } from 'lucide-react';
+import { useBranding } from '@/context/BrandingContext';
 import { loadAppLockConfig, verifyAppPin, type AppLockConfig } from '@/lib/appLock';
 
 export const AppLockGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { brand } = useBranding();
   const [config, setConfig] = useState<AppLockConfig | null>(() => loadAppLockConfig());
   const [locked, setLocked] = useState<boolean>(() => Boolean(loadAppLockConfig()));
   const [pin, setPin] = useState('');
@@ -54,11 +56,11 @@ export const AppLockGate: React.FC<{ children: React.ReactNode }> = ({ children 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[var(--pb-bg)] p-4">
       <form onSubmit={(e) => void handleUnlock(e)} className="pb-card w-full max-w-sm p-6 space-y-4 text-center">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#E8F8F0] text-[#087F5B] dark:bg-emerald-950 dark:text-emerald-300">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--pb-primary-light)] text-[var(--pb-primary-text)]">
           <Lock className="h-7 w-7" />
         </div>
         <div>
-          <h1 className="text-xl font-extrabold">PaisaBachao Locked</h1>
+          <h1 className="text-xl font-extrabold">{brand.appName} Locked</h1>
           <p className="mt-1 text-xs text-[var(--pb-text-secondary)]">
             Enter your 4–6 digit PIN to continue.
           </p>

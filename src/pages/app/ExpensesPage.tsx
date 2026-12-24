@@ -20,6 +20,8 @@ import { QuickExpenseForm } from '@/components/expenses/QuickExpenseForm';
 import { ExpenseRowDetailSheet } from '@/components/expenses/ExpenseRowDetailSheet';
 import { ReviewTransactionsPanel } from '@/components/expenses/ReviewTransactionsPanel';
 import { useAuth } from '@/context/AuthContext';
+import { useBranding } from '@/context/BrandingContext';
+import { buildBrandExportPrefix } from '@/config/branding';
 import { useData } from '@/context/DataContext';
 import { REVIEW_DRAFTS_UPDATED_EVENT, syncAndroidQueueAndLoadDrafts } from '@/lib/androidReviewSync';
 import { isAndroidNotificationBridgeAvailable } from '@/lib/androidBridge';
@@ -46,6 +48,7 @@ const PAGE_SIZE = 25;
 export const ExpensesPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, isGuest } = useAuth();
+  const { brand } = useBranding();
   const scopeId = user?.id ?? 'guest';
   const {
     data,
@@ -343,7 +346,7 @@ export const ExpensesPage: React.FC = () => {
       budgetAmount: period === 'monthly' ? data.profile.monthlyBudget : null,
     });
     downloadTextFile(
-      `paisabachao-transactions-${period}-${today}.csv`,
+      `${buildBrandExportPrefix(brand)}-transactions-${period}-${today}.csv`,
       bundle.csvText,
       'text/csv;charset=utf-8;',
     );
@@ -367,7 +370,7 @@ export const ExpensesPage: React.FC = () => {
                   aria-expanded={searchOpen}
                   className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border transition-colors ${
                     searchOpen || searchTerm.trim()
-                      ? 'border-[#087F5B] bg-[#E8F8F0] text-[#087F5B] dark:bg-emerald-950/60 dark:text-emerald-300'
+                      ? 'border-[var(--pb-primary)] bg-[var(--pb-primary-light)] text-[var(--pb-primary-text)]'
                       : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
                   }`}
                 >
@@ -380,13 +383,13 @@ export const ExpensesPage: React.FC = () => {
                   aria-expanded={filterOpen}
                   className={`relative inline-flex h-11 w-11 items-center justify-center rounded-xl border transition-colors ${
                     filterOpen || categoryFilter !== 'ALL' || memberFilter !== 'ALL' || period !== 'monthly'
-                      ? 'border-[#087F5B] bg-[#E8F8F0] text-[#087F5B] dark:bg-emerald-950/60 dark:text-emerald-300'
+                      ? 'border-[var(--pb-primary)] bg-[var(--pb-primary-light)] text-[var(--pb-primary-text)]'
                       : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
                   }`}
                 >
                   <SlidersHorizontal className="h-[18px] w-[18px]" aria-hidden="true" />
                   {categoryFilter !== 'ALL' || memberFilter !== 'ALL' || period !== 'monthly' ? (
-                    <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#087F5B]" aria-hidden="true" />
+                    <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[var(--pb-primary)]" aria-hidden="true" />
                   ) : null}
                 </button>
               </>
@@ -395,7 +398,7 @@ export const ExpensesPage: React.FC = () => {
               type="button"
               onClick={startAdd}
               aria-label={t(lang, 'addExpenseAction')}
-              className="inline-flex h-11 items-center justify-center gap-1 rounded-xl bg-[#087F5B] px-3 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-[#065F46]"
+              className="inline-flex h-11 items-center justify-center gap-1 rounded-xl bg-[var(--pb-primary)] px-3 text-xs sm:text-sm font-bold text-[var(--pb-on-primary)] shadow-sm hover:bg-[var(--pb-primary-dark)]"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               <span>Add</span>
@@ -433,7 +436,7 @@ export const ExpensesPage: React.FC = () => {
                 aria-label={key === 'review' ? `${t(lang, 'reviewTabLabel')}${pendingReviewCount > 0 ? ` (${pendingReviewCount})` : ''}` : label}
                 className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-bold transition-colors ${
                   sectionTab === key
-                    ? 'bg-[#087F5B] text-white'
+                    ? 'bg-[var(--pb-primary)] text-[var(--pb-on-primary)]'
                     : 'border border-[var(--pb-border)] bg-[var(--pb-surface)] hover:bg-[var(--pb-surface-muted)]'
                 }`}
               >
@@ -442,7 +445,7 @@ export const ExpensesPage: React.FC = () => {
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-[11px] font-extrabold leading-none ${
                       sectionTab === key
-                        ? 'bg-white text-[#087F5B]'
+                        ? 'bg-[var(--pb-on-primary)] text-[var(--pb-primary)]'
                         : 'bg-amber-100 text-[#B45309] dark:bg-amber-950/70 dark:text-amber-200'
                     }`}
                   >
@@ -511,7 +514,7 @@ export const ExpensesPage: React.FC = () => {
                       }}
                       className={`min-h-[38px] rounded-lg px-2.5 text-xs font-bold capitalize ${
                         period === p
-                          ? 'bg-[#087F5B] text-white'
+                          ? 'bg-[var(--pb-primary)] text-[var(--pb-on-primary)]'
                           : 'border border-[var(--pb-border)] bg-[var(--pb-surface)]'
                       }`}
                     >
@@ -550,7 +553,7 @@ export const ExpensesPage: React.FC = () => {
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--pb-border)]">
                   <div className="flex flex-wrap gap-1.5">
                     <Link to="/app/reports" className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
-                      <BarChart3 className="h-3.5 w-3.5 text-[#087F5B]" /> {t(lang, 'reports')}
+                      <BarChart3 className="h-3.5 w-3.5 text-[var(--pb-primary-text)]" /> {t(lang, 'reports')}
                     </Link>
                     <button type="button" onClick={handleExportCsv} className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
                       <Download className="h-3.5 w-3.5" /> CSV
@@ -563,7 +566,7 @@ export const ExpensesPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={clearFilters}
-                      className="text-xs font-bold text-[#087F5B] hover:underline"
+                      className="text-xs font-bold text-[var(--pb-primary-text)] hover:underline"
                     >
                       {t(lang, 'clearFilters')}
                     </button>
@@ -1233,7 +1236,7 @@ export const ExpensesPage: React.FC = () => {
                           <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--pb-surface-muted)]">
                             <div
                               className={`h-full ${
-                                over ? 'bg-[#C2413B]' : near ? 'bg-[#B45309]' : 'bg-[#087F5B]'
+                                over ? 'bg-[#C2413B]' : near ? 'bg-[#B45309]' : 'bg-[var(--pb-primary)]'
                               }`}
                               style={{ width: `${pct}%` }}
                             />
@@ -1269,7 +1272,7 @@ export const ExpensesPage: React.FC = () => {
             aria-label={editingExpense ? 'Edit Expense' : t(lang, 'addExpenseAction')}
             tabIndex={-1}
             style={formMaxHeightPx ? { maxHeight: `${formMaxHeightPx}px` } : undefined}
-            className="flex w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B]"
+            className="flex w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pb-focus-ring)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--pb-border)] px-4 py-2.5">

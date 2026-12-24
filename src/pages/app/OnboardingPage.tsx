@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Check, Sparkles } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { useAuth } from '@/context/AuthContext';
+import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
 import type { LanguageCode } from '@/types/domain';
 
@@ -15,6 +16,7 @@ const GOAL_OPTIONS = [
 
 export const OnboardingPage: React.FC = () => {
   const { user } = useAuth();
+  const { brand } = useBranding();
   const { data, updateProfile, pushToast } = useData();
   const navigate = useNavigate();
 
@@ -55,8 +57,8 @@ export const OnboardingPage: React.FC = () => {
         language === 'hi'
           ? 'स्वागत है! आपका डैशबोर्ड तैयार है।'
           : language === 'hg'
-            ? 'Swagat hai! Aapka PaisaBachao taiyaar hai.'
-            : 'Welcome to PaisaBachao! You are all set.',
+            ? `Swagat hai! Aapka ${brand.appName} taiyaar hai.`
+            : `Welcome to ${brand.appName}! You are all set.`,
         'success',
       );
       navigate('/app');
@@ -69,7 +71,7 @@ export const OnboardingPage: React.FC = () => {
         <div className="pb-card p-6 sm:p-8 space-y-6">
           {/* Progress Dots */}
           <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E8F8F0] px-3 py-1 text-xs font-extrabold text-[#065F46] dark:bg-emerald-950 dark:text-emerald-200">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--pb-primary-light)] px-3 py-1 text-xs font-extrabold text-[var(--pb-primary-text)]">
               <Sparkles className="h-3.5 w-3.5" /> Step {step} of 3
             </span>
             <button
@@ -85,9 +87,9 @@ export const OnboardingPage: React.FC = () => {
           {step === 1 ? (
             <div className="space-y-5">
               <div>
-                <h1 className="pb-heading-screen">Welcome to PaisaBachao 👋</h1>
+                <h1 className="pb-heading-screen">Welcome to {brand.appName} 👋</h1>
                 <p className="mt-1 text-sm text-[var(--pb-text-secondary)]">
-                  Har Kharch Mein Bachat — Choose your preferred language.
+                  {brand.welcomeMessage || `${brand.tagline || 'Har Kharch Mein Bachat'} — Choose your preferred language.`}
                 </p>
               </div>
 

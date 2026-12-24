@@ -17,6 +17,8 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { ExpenseRowDetailSheet } from '@/components/expenses/ExpenseRowDetailSheet';
 import { QuickExpenseForm } from '@/components/expenses/QuickExpenseForm';
+import { useBranding } from '@/context/BrandingContext';
+import { buildBrandExportPrefix } from '@/config/branding';
 import { useData } from '@/context/DataContext';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
 import {
@@ -275,6 +277,7 @@ const ReportTransactionRow: React.FC<ReportTransactionRowProps> = ({
 };
 
 export const ReportsPage: React.FC = () => {
+  const { brand } = useBranding();
   const { data, deleteExpense, restoreExpense, pushToast } = useData();
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
@@ -610,8 +613,9 @@ export const ReportsPage: React.FC = () => {
   );
 
   const handleExportCsv = () => {
+    const prefix = buildBrandExportPrefix(brand);
     downloadTextFile(
-      `paisabachao-report-${startDate}-to-${endDate}.csv`,
+      `${prefix}-report-${startDate}-to-${endDate}.csv`,
       exportBundle.csvText,
       'text/csv;charset=utf-8;',
     );
@@ -619,8 +623,9 @@ export const ReportsPage: React.FC = () => {
   };
 
   const handleExportXlsx = () => {
+    const prefix = buildBrandExportPrefix(brand);
     downloadXlsxFile(
-      `paisabachao-report-${startDate}-to-${endDate}.xlsx`,
+      `${prefix}-report-${startDate}-to-${endDate}.xlsx`,
       'Report',
       exportBundle.xlsxRows,
     );
@@ -628,8 +633,9 @@ export const ReportsPage: React.FC = () => {
   };
 
   const handleExportJson = () => {
+    const prefix = buildBrandExportPrefix(brand);
     downloadTextFile(
-      `paisabachao-report-${startDate}-to-${endDate}.json`,
+      `${prefix}-report-${startDate}-to-${endDate}.json`,
       JSON.stringify(
         {
           exportedAt: new Date().toISOString(),
@@ -723,7 +729,7 @@ export const ReportsPage: React.FC = () => {
                     }}
                     className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
                   >
-                    <FileSpreadsheet className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+                    <FileSpreadsheet className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
                     <span>XLSX</span>
                   </button>
                   <button
@@ -735,7 +741,7 @@ export const ReportsPage: React.FC = () => {
                     }}
                     className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
                   >
-                    <Download className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+                    <Download className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
                     <span>CSV</span>
                   </button>
                   <button
@@ -747,7 +753,7 @@ export const ReportsPage: React.FC = () => {
                     }}
                     className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
                   >
-                    <Download className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+                    <Download className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
                     <span>JSON</span>
                   </button>
                   <button
@@ -759,7 +765,7 @@ export const ReportsPage: React.FC = () => {
                     }}
                     className="flex min-h-[44px] w-full items-center gap-2.5 border-t border-[var(--pb-border)] px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
                   >
-                    <Printer className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+                    <Printer className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
                     <span>PDF / Print</span>
                   </button>
                 </div>
@@ -917,7 +923,7 @@ export const ReportsPage: React.FC = () => {
                 >
                   <div
                     className={`h-full rounded-full ${
-                      isOverBudget ? 'bg-[#C2413B]' : budgetUsedPct >= 85 ? 'bg-[#B45309]' : 'bg-[#087F5B]'
+                      isOverBudget ? 'bg-[#C2413B]' : budgetUsedPct >= 85 ? 'bg-[#B45309]' : 'bg-[var(--pb-primary)]'
                     }`}
                     style={{ width: `${budgetUsedPct}%` }}
                   />
@@ -945,7 +951,7 @@ export const ReportsPage: React.FC = () => {
               onClick={() => setViewTab(id)}
               className={`min-h-[44px] shrink-0 whitespace-nowrap rounded-xl border px-3 text-xs font-bold transition-colors ${
                 viewTab === id
-                  ? 'border-[#087F5B] bg-[#E8F8F0] text-[#065F46] dark:bg-emerald-950 dark:text-emerald-200'
+                  ? 'border-[var(--pb-primary)] bg-[var(--pb-primary-light)] text-[var(--pb-primary-text)]'
                   : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
               }`}
             >
@@ -980,7 +986,7 @@ export const ReportsPage: React.FC = () => {
                     type="button"
                     aria-expanded={showCharts}
                     onClick={() => setShowCharts((v) => !v)}
-                    className="no-print inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 sm:px-3 text-[11.5px] sm:text-xs font-bold text-[#087F5B] hover:bg-[var(--pb-surface-muted)] dark:text-emerald-300"
+                    className="no-print inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 sm:px-3 text-[11.5px] sm:text-xs font-bold text-[var(--pb-primary-text)] hover:bg-[var(--pb-surface-muted)]"
                   >
                     <BarChart3 className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" aria-hidden="true" />
                     <span>{showCharts ? 'Hide charts' : 'View charts'}</span>
@@ -1087,7 +1093,7 @@ export const ReportsPage: React.FC = () => {
                               </span>
                               {isExpanded ? (
                                 <ChevronDown
-                                  className="h-4 w-4 shrink-0 text-[#087F5B]"
+                                  className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]"
                                   aria-hidden="true"
                                 />
                               ) : (
@@ -1299,7 +1305,7 @@ export const ReportsPage: React.FC = () => {
             className="pb-card p-3 sm:p-4 space-y-2"
           >
             <h2 className="pb-heading-section flex items-center gap-2">
-              <Calendar className="h-4 w-4 shrink-0 text-[#087F5B]" aria-hidden="true" />
+              <Calendar className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
               <span>Expense Calendar</span>
             </h2>
             {dailyCalendar.length === 0 ? (
@@ -1354,7 +1360,7 @@ export const ReportsPage: React.FC = () => {
             aria-label={editingExpense ? 'Edit Expense' : t(lang, 'addExpenseAction')}
             tabIndex={-1}
             style={formMaxHeightPx ? { maxHeight: `${formMaxHeightPx}px` } : undefined}
-            className="flex w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B]"
+            className="flex w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface)] shadow-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pb-focus-ring)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--pb-border)] px-4 py-2.5">

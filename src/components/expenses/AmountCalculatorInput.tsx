@@ -155,7 +155,7 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
   return (
     <div className="space-y-1.5">
       <div
-        className={`flex items-center gap-2 bg-[var(--pb-surface)] focus-within:border-[#087F5B] ${
+        className={`flex items-center gap-2 bg-[var(--pb-surface)] focus-within:border-[var(--pb-focus-ring)] ${
           isSheet
             ? 'rounded-2xl border-2 px-4 py-2'
             : 'rounded-xl border px-3'
@@ -168,8 +168,8 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
         <span
           className={
             isSheet
-              ? 'text-3xl font-extrabold text-[#087F5B]'
-              : 'text-xl font-extrabold text-[#087F5B]'
+              ? 'text-3xl font-extrabold text-[var(--pb-primary-text)]'
+              : 'text-xl font-extrabold text-[var(--pb-primary-text)]'
           }
         >
           {currencySymbol}
@@ -243,7 +243,7 @@ export const AmountCalculatorInput: React.FC<AmountCalculatorInputProps> = ({
               e.preventDefault();
             }}
             onClick={() => handleInsertOperator(btn.token)}
-            className="flex min-h-[44px] items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] text-lg font-extrabold text-[var(--pb-text-primary)] hover:border-[#087F5B] active:bg-[#E8F8F0] dark:active:bg-emerald-950/60"
+            className="flex min-h-[44px] items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] text-lg font-extrabold text-[var(--pb-text-primary)] hover:border-[var(--pb-primary)] active:bg-[var(--pb-primary-light)]"
           >
             {btn.label}
           </button>

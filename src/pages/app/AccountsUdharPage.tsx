@@ -13,6 +13,7 @@ import {
 import { AppShell } from '@/components/layout/AppShell';
 import { EmptyState } from '@/components/common/EmptyState';
 import { useAuth } from '@/context/AuthContext';
+import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
 import { getSyncDisplayLabel, type SyncDisplayStatus } from '@/lib/cloudSyncHelpers';
 import {
@@ -68,6 +69,7 @@ const ACCOUNT_KIND_LABELS: Record<AccountKind, string> = {
 
 export const AccountsUdharPage: React.FC = () => {
   const { isGuest } = useAuth();
+  const { brand } = useBranding();
   const {
     data,
     addExpense,
@@ -249,7 +251,7 @@ export const AccountsUdharPage: React.FC = () => {
       (u) => u.personName.trim().toLowerCase() === personName.trim().toLowerCase(),
     );
     const lines = [
-      `PaisaBachao Udhar Statement — ${personName}`,
+      `${brand.appName} Udhar Statement — ${personName}`,
       `Date: ${formatIndianDate(today, tz)}`,
       '',
       ...personEntries.map((u) => {

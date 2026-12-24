@@ -30,6 +30,7 @@ import { QuickExpenseSheet } from '@/components/expenses/QuickExpenseSheet';
 import { VoiceEntrySheet } from '@/components/voice/VoiceEntrySheet';
 import { EasyModeHome } from '@/components/dashboard/EasyModeHome';
 import { useAuth } from '@/context/AuthContext';
+import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
 import { generateBachatDostInsights } from '@/lib/bachatDost';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
@@ -68,6 +69,7 @@ const DEFAULT_SECTIONS: DashboardSectionPrefs = {
 
 export const DashboardPage: React.FC = () => {
   const { user, isGuest } = useAuth();
+  const { brand } = useBranding();
   const { data, loading, cloudLoadError, retryCloudLoad, updateProfile } = useData();
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
@@ -239,7 +241,7 @@ export const DashboardPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <h1 className="pb-heading-screen truncate">{greeting.title}</h1>
-              <p className="pb-secondary-text">{greeting.subtitle}</p>
+              <p className="pb-secondary-text">{brand.welcomeMessage || greeting.subtitle}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div
@@ -253,7 +255,7 @@ export const DashboardPage: React.FC = () => {
                   aria-pressed={isSimpleMode}
                   className={`min-h-[40px] rounded-lg px-3 text-xs font-bold transition-colors ${
                     isSimpleMode
-                      ? 'bg-[#087F5B] text-white'
+                      ? 'bg-[var(--pb-primary)] text-[var(--pb-on-primary)]'
                       : 'text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]'
                   }`}
                 >
@@ -265,7 +267,7 @@ export const DashboardPage: React.FC = () => {
                   aria-pressed={!isSimpleMode}
                   className={`min-h-[40px] rounded-lg px-3 text-xs font-bold transition-colors ${
                     !isSimpleMode
-                      ? 'bg-[#087F5B] text-white'
+                      ? 'bg-[var(--pb-primary)] text-[var(--pb-on-primary)]'
                       : 'text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]'
                   }`}
                 >
@@ -304,7 +306,7 @@ export const DashboardPage: React.FC = () => {
                     aria-pressed={accountScope === opt.id}
                     className={`inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2.5 text-xs font-bold transition-colors ${
                       accountScope === opt.id
-                        ? 'bg-[#E8F8F0] text-[#065F46] dark:bg-emerald-950 dark:text-emerald-200'
+                        ? 'bg-[var(--pb-primary-light)] text-[var(--pb-primary-text)]'
                         : 'text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]'
                     }`}
                   >
@@ -321,7 +323,7 @@ export const DashboardPage: React.FC = () => {
                 aria-label="Pending notification approvals"
                 className="relative inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
               >
-                <Bell className="h-4 w-4 text-[#087F5B]" />
+                <Bell className="h-4 w-4 text-[var(--pb-primary-text)]" />
                 {pendingApprovals > 0 ? (
                   <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] px-1 text-[10px] font-extrabold text-white">
                     {pendingApprovals}
@@ -343,7 +345,7 @@ export const DashboardPage: React.FC = () => {
 
           {/* Optional Customize Home Drawer */}
           {customizeOpen ? (
-            <section className="pb-card p-4 space-y-3 border-2 border-[#087F5B]/30">
+            <section className="pb-card p-4 space-y-3 border-2 border-[var(--pb-primary)]/30">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-extrabold">Customize Home Dashboard</h2>
                 <button
@@ -373,7 +375,7 @@ export const DashboardPage: React.FC = () => {
                       type="checkbox"
                       checked={sections[key]}
                       onChange={() => handleToggleSection(key)}
-                      className="h-5 w-5 accent-[#087F5B]"
+                      className="h-5 w-5 accent-[var(--pb-primary)]"
                     />
                   </label>
                 ))}
@@ -574,7 +576,7 @@ export const DashboardPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setSheetMode('expense')}
-                  className="inline-flex min-h-[40px] items-center gap-1 text-xs font-bold text-[#087F5B] dark:text-emerald-300"
+                  className="inline-flex min-h-[40px] items-center gap-1 text-xs font-bold text-[var(--pb-primary-text)]"
                 >
                   <Plus className="h-4 w-4" /> Manual
                 </button>
@@ -640,12 +642,12 @@ export const DashboardPage: React.FC = () => {
             <section className="pb-card p-3.5 sm:p-4 space-y-2">
               <div className="flex items-center justify-between">
                 <h2 className="pb-heading-section flex items-center gap-1.5">
-                  <ReceiptIndianRupee className="h-4 w-4 text-[#087F5B]" />
+                  <ReceiptIndianRupee className="h-4 w-4 text-[var(--pb-primary-text)]" />
                   {t(lang, 'recentExpenses')}
                 </h2>
                 <Link
                   to="/app/expenses"
-                  className="inline-flex min-h-[40px] items-center text-xs font-bold text-[#087F5B] hover:underline dark:text-emerald-300"
+                  className="inline-flex min-h-[40px] items-center text-xs font-bold text-[var(--pb-primary-text)] hover:underline dark:text-emerald-300"
                 >
                   {t(lang, 'viewAll')}
                 </Link>
@@ -743,7 +745,7 @@ export const DashboardPage: React.FC = () => {
                   <CalendarClock className="h-4 w-4 text-[#B45309]" />
                   Upcoming Bills
                 </h2>
-                <Link to="/app/bills" className="text-xs font-bold text-[#087F5B] hover:underline">
+                <Link to="/app/bills" className="text-xs font-bold text-[var(--pb-primary-text)] hover:underline">
                   Manage
                 </Link>
               </div>
@@ -789,7 +791,7 @@ export const DashboardPage: React.FC = () => {
                   to="/app/compare"
                   className="pb-card flex min-h-[64px] flex-col items-center justify-center gap-1 p-3 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
                 >
-                  <Scale className="h-5 w-5 text-[#087F5B]" />
+                  <Scale className="h-5 w-5 text-[var(--pb-primary-text)]" />
                   <span>{t(lang, 'compareTab')}</span>
                 </Link>
               </div>
@@ -797,10 +799,10 @@ export const DashboardPage: React.FC = () => {
               {sections.showBachatDost && currentInsight ? (
                 <section
                   aria-label="Bachat Dost Smart Saving Tip"
-                  className="pb-card p-5 space-y-2.5 border-l-4 border-l-[#087F5B]"
+                  className="pb-card p-5 space-y-2.5 border-l-4 border-l-[var(--pb-primary)]"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#087F5B] dark:text-emerald-300">
+                    <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[var(--pb-primary-text)]">
                       <Lightbulb className="h-4 w-4" />
                       <span>{t(lang, 'bachatDostTitle')}</span>
                     </div>
@@ -831,7 +833,7 @@ export const DashboardPage: React.FC = () => {
                   </p>
                   <Link
                     to={currentInsight.actionTo}
-                    className="inline-flex min-h-[40px] items-center gap-1 text-sm font-bold text-[#087F5B] hover:underline dark:text-emerald-300"
+                    className="inline-flex min-h-[40px] items-center gap-1 text-sm font-bold text-[var(--pb-primary-text)] hover:underline dark:text-emerald-300"
                   >
                     {currentInsight.actionLabel} <ArrowRight className="h-4 w-4" />
                   </Link>
@@ -842,10 +844,10 @@ export const DashboardPage: React.FC = () => {
                 <section className="pb-card p-5 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <h2 className="text-sm font-extrabold flex items-center gap-2">
-                      <Target className="h-4 w-4 text-[#087F5B]" />
+                      <Target className="h-4 w-4 text-[var(--pb-primary-text)]" />
                       {t(lang, 'activeSavingGoal')}
                     </h2>
-                    <Link to="/app/goals" className="text-xs font-bold text-[#087F5B] hover:underline">
+                    <Link to="/app/goals" className="text-xs font-bold text-[var(--pb-primary-text)] hover:underline">
                       Manage
                     </Link>
                   </div>
@@ -858,10 +860,10 @@ export const DashboardPage: React.FC = () => {
                       <>
                         <div className="flex justify-between text-sm font-bold">
                           <span>{activeGoal.title}</span>
-                          <span className="tabular-nums text-[#087F5B]">{pct}%</span>
+                          <span className="tabular-nums text-[var(--pb-primary-text)]">{pct}%</span>
                         </div>
                         <div className="h-2.5 overflow-hidden rounded-full bg-[var(--pb-surface-muted)]">
-                          <div className="h-full rounded-full bg-[#087F5B]" style={{ width: `${pct}%` }} />
+                          <div className="h-full rounded-full bg-[var(--pb-primary)]" style={{ width: `${pct}%` }} />
                         </div>
                         <div className="text-xs text-[var(--pb-text-secondary)]">
                           {hideAmounts

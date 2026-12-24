@@ -2,14 +2,17 @@ import React, { useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import { Download, Menu, Moon, Sun, X } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
+import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
 import { useTheme } from '@/context/ThemeContext';
+import { BrandLogo, PoweredByBadge } from '@/components/common/BrandLogo';
 import { t } from '@/lib/i18n';
 import { usePwaInstall } from '@/lib/pwaInstall';
 import type { LanguageCode } from '@/types/domain';
 
 export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, isGuest } = useAuth();
+  const { brand } = useBranding();
   const { data, updateProfile } = useData();
   const { resolvedTheme, toggleTheme } = useTheme();
   const { canInstall, promptInstall } = usePwaInstall();
@@ -22,16 +25,14 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
     <div className="min-h-screen flex flex-col bg-[var(--pb-bg)] text-[var(--pb-text-primary)]">
       <header className="sticky top-0 z-30 border-b border-[var(--pb-border)] bg-[var(--pb-surface)]">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
-          <Link to="/" className="flex items-center gap-2.5 shrink-0">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#087F5B] text-xl font-bold text-white shadow-sm">
-              ₹
-            </span>
-            <span className="flex flex-col leading-tight">
-              <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
-                PaisaBachao
+          <Link to="/" className="flex items-center gap-2.5 min-w-0">
+            <BrandLogo brand={brand} />
+            <span className="flex min-w-0 flex-col leading-tight">
+              <span className="truncate text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+                {brand.displayName}
               </span>
-              <span className="text-[11px] font-medium text-brand-700 dark:text-brand-300">
-                {t(lang, 'tagline')}
+              <span className="truncate text-[11px] font-medium text-[var(--pb-primary-text)]">
+                {brand.tagline || t(lang, 'tagline')}
               </span>
             </span>
           </Link>
@@ -180,14 +181,15 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
         <div className="mx-auto grid max-w-7xl gap-8 px-4 py-10 sm:px-6 md:grid-cols-4">
           <div className="md:col-span-2 space-y-3">
             <div className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-600 text-lg font-bold text-white">
-                ₹
-              </span>
-              <div>
-                <div className="font-bold text-slate-900 dark:text-white">PaisaBachao</div>
-                <div className="text-xs text-brand-700 dark:text-brand-300">Har Kharch Mein Bachat</div>
+              <BrandLogo brand={brand} sizeClass="h-9 w-9" textClass="text-lg" showShadow={false} />
+              <div className="min-w-0">
+                <div className="truncate font-bold text-slate-900 dark:text-white">{brand.displayName}</div>
+                <div className="truncate text-xs text-[var(--pb-primary-text)]">
+                  {brand.tagline || 'Har Kharch Mein Bachat'}
+                </div>
               </div>
             </div>
+            <PoweredByBadge brand={brand} />
             <p className="max-w-md text-sm text-slate-600 dark:text-slate-400">
               Honest household expense tracking, family budgeting, local bill OCR, and Smart Basket comparison built for Indian families. No fabricated live prices or misleading savings figures.
             </p>
@@ -211,7 +213,7 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
           </div>
         </div>
         <div className="border-t border-slate-200 px-4 py-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          © {new Date().getFullYear()} PaisaBachao • Designed for transparent household savings in India.
+          © {new Date().getFullYear()} {brand.companyName} • Designed for transparent household savings in India.
         </div>
       </footer>
     </div>

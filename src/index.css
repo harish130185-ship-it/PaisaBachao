@@ -23,7 +23,7 @@
   input,
   select,
   textarea {
-    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950;
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pb-focus-ring)] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950;
   }
 }
 
@@ -83,7 +83,7 @@
     min-height: var(--pb-btn-min-h);
     border-radius: var(--pb-radius-btn);
     background-color: var(--pb-primary);
-    color: #FFFFFF;
+    color: var(--pb-on-primary, #FFFFFF);
     padding: 0.55rem 1rem;
     font-size: 0.9375rem;
     font-weight: 700;
@@ -125,6 +125,7 @@
 
   .pb-btn-secondary:hover:not(:disabled) {
     background-color: var(--pb-surface-muted);
+    border-color: var(--pb-primary);
   }
 
   .pb-btn-secondary:disabled {

@@ -409,7 +409,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
             </label>
             <label
               htmlFor="quick-expense-date-inline"
-              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2 text-xs font-bold text-[var(--pb-text-primary)] hover:border-[#087F5B]"
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2 text-xs font-bold text-[var(--pb-text-primary)] hover:border-[var(--pb-primary)]"
             >
               <span className="sr-only">{t(lang, 'dateLabel')}</span>
               <span>{date === today ? t(lang, 'todayLabel') : formatShortIndianDate(date)}</span>
@@ -447,7 +447,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
                   setAmount(v);
                   setAmountError(null);
                 }}
-                className="min-h-[44px] rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2.5 text-xs font-bold hover:border-[#087F5B]"
+                className="min-h-[44px] rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2.5 text-xs font-bold hover:border-[var(--pb-primary)]"
               >
                 ₹{val}
               </button>
@@ -478,7 +478,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
                 onClick={() => setPaymentMethod(pm.id)}
                 className={`min-h-[44px] rounded-lg border px-2.5 text-xs font-semibold ${
                   paymentMethod === pm.id
-                    ? 'border-[#087F5B] bg-[#087F5B] text-white'
+                    ? 'border-[var(--pb-primary)] bg-[var(--pb-primary)] text-[var(--pb-on-primary)]'
                     : 'border-[var(--pb-border)] bg-[var(--pb-surface)]'
                 }`}
               >
@@ -508,8 +508,8 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
                 onClick={() => setCategory(c.name)}
                 className={`min-h-[44px] rounded-xl border px-3.5 py-2 text-sm font-semibold transition-colors ${
                   active
-                    ? 'border-[#087F5B] bg-[#087F5B] text-white'
-                    : 'border-[var(--pb-border)] bg-[var(--pb-surface-muted)] hover:border-[#087F5B]'
+                    ? 'border-[var(--pb-primary)] bg-[var(--pb-primary)] text-[var(--pb-on-primary)]'
+                    : 'border-[var(--pb-border)] bg-[var(--pb-surface-muted)] hover:border-[var(--pb-primary)]'
                 }`}
               >
                 {getCategoryLabel(c.name, lang)}

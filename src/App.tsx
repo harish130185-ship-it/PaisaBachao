@@ -1,6 +1,7 @@
 import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { BrandingProvider, useBranding } from '@/context/BrandingContext';
 import { DataProvider } from '@/context/DataContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { ToastContainer } from '@/components/common/Toast';
@@ -66,19 +67,31 @@ const SettingsPage = lazy(() =>
 const HelpPage = lazy(() =>
   import('@/pages/app/HelpPage').then((m) => ({ default: m.HelpPage })),
 );
+// Development-only Branding Preview screen (tree-shaken out of production builds)
+const DevBrandingPreviewPage = import.meta.env.DEV
+  ? lazy(() =>
+      import('@/pages/dev/BrandingPreviewPage').then((m) => ({
+        default: m.BrandingPreviewPage,
+      })),
+    )
+  : null;
 
-const PageLoader: React.FC = () => (
-  <div className="flex min-h-[60vh] items-center justify-center text-sm font-semibold text-[var(--pb-text-secondary)]">
-    Loading PaisaBachao...
-  </div>
-);
+const PageLoader: React.FC = () => {
+  const { brand } = useBranding();
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center text-sm font-semibold text-[var(--pb-text-secondary)]">
+      Loading {brand.displayName}...
+    </div>
+  );
+};
 
 const RequireAppAccess: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, isGuest, loading } = useAuth();
+  const { brand } = useBranding();
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--pb-bg)] text-sm font-semibold text-[var(--pb-text-secondary)]">
-        Loading PaisaBachao...
+        Loading {brand.displayName}...
       </div>
     );
   }
@@ -100,8 +113,9 @@ export const App: React.FC = () => (
   <ErrorBoundary>
     <ThemeProvider>
       <AuthProvider>
-        <DataProvider>
-          <AppLockGate>
+        <BrandingProvider>
+          <DataProvider>
+            <AppLockGate>
           <BrowserRouter>
             <Routes>
               {/* Public Website */}
@@ -248,12 +262,24 @@ export const App: React.FC = () => (
                 }
               />
 
+              {import.meta.env.DEV && DevBrandingPreviewPage ? (
+                <Route
+                  path="/dev/branding-preview"
+                  element={
+                    <Suspense fallback={<PageLoader />}>
+                      <DevBrandingPreviewPage />
+                    </Suspense>
+                  }
+                />
+              ) : null}
+
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
             <ToastContainer />
           </BrowserRouter>
           </AppLockGate>
         </DataProvider>
+        </BrandingProvider>
       </AuthProvider>
     </ThemeProvider>
   </ErrorBoundary>
