@@ -97,7 +97,14 @@ import type {
   UserProfile,
   WishlistItem,
 } from '@/types/domain';
-import { currentMonthPrefix, DEFAULT_TIMEZONE, downloadTextFile, todayIso } from '@/lib/format';
+import {
+  currentMonthPrefix,
+  currentTimeHHmm,
+  DEFAULT_TIMEZONE,
+  downloadTextFile,
+  normalizeTimeString,
+  todayIso,
+} from '@/lib/format';
 import { addMoney, fromPaise, subtractMoney, toPaise } from '@/lib/finance';
 
 export type { MutationResult } from '@/lib/expenseSync';
@@ -369,7 +376,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const sb = supabase;
     return {
       insertExpense: async (payload) => {
-        const res = await sb.from('expenses').insert(payload).select('id').single();
+        let res = await sb.from('expenses').insert(payload).select('id').single();
+        if (
+          res.error &&
+          isMissingSchemaColumnError(res.error.message) &&
+          'entry_time' in payload &&
+          /entry_time/i.test(res.error.message)
+        ) {
+          const { entry_time: _omitTime, ...withoutTime } = payload;
+          void _omitTime;
+          res = await sb.from('expenses').insert(withoutTime).select('id').single();
+        }
         if (
           res.error &&
           payload.client_mutation_id &&
@@ -411,7 +428,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { id: res.data?.id ?? null, error: res.error?.message ?? null };
       },
       updateExpense: async (id, payload) => {
-        const res = await sb.from('expenses').update(payload).eq('id', id).select('id');
+        let res = await sb.from('expenses').update(payload).eq('id', id).select('id');
+        if (
+          res.error &&
+          isMissingSchemaColumnError(res.error.message) &&
+          'entry_time' in payload &&
+          /entry_time/i.test(res.error.message)
+        ) {
+          const { entry_time: _omitTime, ...withoutTime } = payload;
+          void _omitTime;
+          res = await sb.from('expenses').update(withoutTime).eq('id', id).select('id');
+        }
         if (res.error && isMissingSchemaColumnError(res.error.message)) {
           const fallbackRes = await sb
             .from('expenses')
@@ -1000,6 +1027,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             transaction_type: e.transactionType ?? 'expense',
             deal_saved_amount: e.dealSavedAmount ?? 0,
             client_mutation_id: `guest-mig-${e.id}`,
+            entry_time: e.time ?? null,
           });
         }
       }
@@ -1582,12 +1610,19 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addExpense = async (expense: Omit<ExpenseEntry, 'id'>): Promise<MutationResult> => {
     const token = scopeGuardRef.current.capture();
+    const tz = dataRef.current.profile.timezone || DEFAULT_TIMEZONE;
+    const today = todayIso(tz);
+    const explicitTime = normalizeTimeString(expense.time)?.canonical;
+    const resolvedTime =
+      explicitTime ?? (expense.date === today ? currentTimeHHmm(tz) : undefined);
     const entry: ExpenseEntry = {
       ...expense,
       id: `offline-${uid()}`,
       clientMutationId: expense.clientMutationId || uid(),
       paymentMethod: expense.paymentMethod ?? dataRef.current.profile.lastPaymentMethod ?? 'upi',
       transactionType: expense.transactionType ?? 'expense',
+      time: resolvedTime,
+      createdAt: expense.createdAt || new Date().toISOString(),
     };
 
     if (entry.paymentMethod && entry.paymentMethod !== dataRef.current.profile.lastPaymentMethod) {
@@ -1605,6 +1640,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       entry,
       userId: user?.id ?? null,
       familyGroupId: dataRef.current.familyGroup?.id ?? null,
+      timeZone: tz,
       cloud: buildExpenseCloudAdapter(),
       applyState: (updater) => {
         if (!scopeGuardRef.current.isCurrent(token)) return;
@@ -1647,6 +1683,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       previousExpenses: dataRef.current.expenses,
       userId: user?.id ?? null,
       familyGroupId: dataRef.current.familyGroup?.id ?? null,
+      timeZone: dataRef.current.profile.timezone || DEFAULT_TIMEZONE,
       cloud: buildExpenseCloudAdapter(),
       applyState: (updater) => {
         if (!scopeGuardRef.current.isCurrent(token)) return;

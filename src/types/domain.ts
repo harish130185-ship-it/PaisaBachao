@@ -308,6 +308,8 @@ export interface ExpenseEntry {
   confidenceScore?: number;
   udharEntryId?: string | null;
   time?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface GoalTransaction {

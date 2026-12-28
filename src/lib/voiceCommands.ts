@@ -1,5 +1,11 @@
 import type { AppDataState, ExpenseEntry } from '@/types/domain';
-import { currentMonthPrefix, DEFAULT_TIMEZONE, formatMoneyClean, todayIso } from './format';
+import {
+  compareExpensesLatestFirst,
+  currentMonthPrefix,
+  DEFAULT_TIMEZONE,
+  formatMoneyClean,
+  todayIso,
+} from './format';
 import { fromPaise, toPaise } from './finance';
 
 export type VoiceCommandResult =
@@ -70,7 +76,10 @@ export function runVoiceCommand(
 
   // 1. Last entry show / edit / delete
   if (/(pichhli|pichli|last|latest)\s+(entry|transaction|kharcha)/i.test(q)) {
-    const latest = [...data.expenses].sort((a, b) => b.date.localeCompare(a.date))[0] ?? null;
+    const latest =
+      [...data.expenses].sort((a, b) =>
+        compareExpensesLatestFirst(a, b, data.profile.timezone || DEFAULT_TIMEZONE),
+      )[0] ?? null;
     if (!latest) {
       return {
         matched: true,

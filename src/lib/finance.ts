@@ -7,7 +7,7 @@ import type {
   UdharEntry,
   UserProfile,
 } from '@/types/domain';
-import { currentMonthPrefix, todayIso } from './format';
+import { currentMonthPrefix, DEFAULT_TIMEZONE, compareExpensesLatestFirst, todayIso } from './format';
 
 /**
  * Convert a rupee/dollar amount to integer minor units (paise/cents)
@@ -307,6 +307,7 @@ export function computeDateRangeSummary(params: {
   expenses: ExpenseEntry[];
   incomes: IncomeEntry[];
   goals: SavingsGoal[];
+  timeZone?: string;
 }): {
   totalIncome: number;
   grossExpenses: number;
@@ -324,10 +325,10 @@ export function computeDateRangeSummary(params: {
   paymentMethodTotals: Array<{ method: PaymentMethod; amount: number }>;
   filteredExpenses: ExpenseEntry[];
 } {
-  const { startDate, endDate, expenses, incomes, goals } = params;
+  const { startDate, endDate, expenses, incomes, goals, timeZone = DEFAULT_TIMEZONE } = params;
   const filteredExpenses = expenses
     .filter((e) => e.date >= startDate && e.date <= endDate)
-    .sort((a, b) => b.date.localeCompare(a.date));
+    .sort((a, b) => compareExpensesLatestFirst(a, b, timeZone));
 
   let grossPaise = 0;
   let refundPaise = 0;

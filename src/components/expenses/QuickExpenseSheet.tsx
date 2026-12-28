@@ -21,7 +21,13 @@ import { AmountCalculatorInput } from '@/components/expenses/AmountCalculatorInp
 import { evaluateAmountExpression } from '@/lib/amountCalculator';
 import { revealFieldInScrollContainer } from '@/lib/viewportDialog';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
-import { formatMoneyClean, formatShortIndianDate, todayIso } from '@/lib/format';
+import {
+  currentTimeHHmm,
+  formatMoneyClean,
+  formatShortIndianDate,
+  normalizeTimeString,
+  todayIso,
+} from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import {
   parseNaturalLanguageTransactions,
@@ -73,6 +79,8 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
     data.profile.lastPaymentMethod || 'upi',
   );
   const [date, setDate] = useState(today);
+  const [time, setTime] = useState(() => currentTimeHHmm(data.profile.timezone));
+  const [timeTouched, setTimeTouched] = useState(false);
   const [memberLabel, setMemberLabel] = useState(data.localFamilyLabels[0] || 'Me');
   const [visibility, setVisibility] = useState<'private' | 'family'>('private');
   const [txType, setTxType] = useState<TransactionType>('expense');
@@ -121,6 +129,9 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
     setAmountError(null);
     setDescription('');
     setNotes('');
+    setDate(today);
+    setTime(currentTimeHHmm(data.profile.timezone));
+    setTimeTouched(false);
     setNlText('');
     setNlDrafts([]);
     setNlClarify(null);
@@ -279,12 +290,19 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
       } else {
         const cleanDesc = description.trim() || getCategoryLabel(category, lang);
         const effectiveType: TransactionType = entryMode === 'transfer' ? 'transfer' : txType;
+        const effectiveDate = date || today;
+        const effectiveTime = timeTouched
+          ? (normalizeTimeString(time)?.canonical || undefined)
+          : effectiveDate === today
+            ? currentTimeHHmm(data.profile.timezone)
+            : undefined;
         const res = await addExpense({
           description: cleanDesc,
           amount: cleanVal,
           category,
           memberLabel,
-          date: date || today,
+          date: effectiveDate,
+          time: effectiveTime,
           visibility,
           familyId: visibility === 'family' ? (data.familyGroup?.id ?? null) : null,
           isRecurring: false,
@@ -324,6 +342,9 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
       setAmountError(null);
       setDescription('');
       setNotes('');
+      setDate(today);
+      setTime(currentTimeHHmm(data.profile.timezone));
+      setTimeTouched(false);
       onClose();
     } finally {
       submittingRef.current = false;
@@ -763,6 +784,19 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                       type="date"
                       value={date}
                       onChange={(e) => setDate(e.target.value)}
+                      className="pb-input"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="sheet-opt-time" className="mb-1 block text-xs font-semibold">{t(lang, 'timeLabel')}</label>
+                    <input
+                      id="sheet-opt-time"
+                      type="time"
+                      value={time}
+                      onChange={(e) => {
+                        setTime(e.target.value);
+                        setTimeTouched(true);
+                      }}
                       className="pb-input"
                     />
                   </div>

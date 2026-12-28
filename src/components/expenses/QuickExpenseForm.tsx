@@ -18,7 +18,13 @@ import {
   isAmountValueEqual,
 } from '@/lib/amountCalculator';
 import { revealFieldInScrollContainer } from '@/lib/viewportDialog';
-import { formatMoneyClean, formatShortIndianDate, todayIso } from '@/lib/format';
+import {
+  currentTimeHHmm,
+  formatMoneyClean,
+  formatShortIndianDate,
+  normalizeTimeString,
+  todayIso,
+} from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import { PAYMENT_METHODS, type ExpenseEntry, type PaymentMethod, type TransactionType } from '@/types/domain';
 
@@ -76,6 +82,11 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
     editingExpense?.dealSavedAmount ? String(editingExpense.dealSavedAmount) : '',
   );
   const [date, setDate] = useState(editingExpense?.date ?? today);
+  const initialTime = editingExpense
+    ? (normalizeTimeString(editingExpense.time)?.hhmm ?? '')
+    : currentTimeHHmm(data.profile.timezone);
+  const [time, setTime] = useState(initialTime);
+  const [timeTouched, setTimeTouched] = useState(false);
   const [memberLabel, setMemberLabel] = useState(
     editingExpense?.memberLabel ?? (data.localFamilyLabels[0] || 'Me'),
   );
@@ -115,6 +126,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         paymentMethod !== (editingExpense.paymentMethod || 'upi') ||
         transactionType !== (editingExpense.transactionType || 'expense') ||
         date !== editingExpense.date ||
+        (timeTouched && time !== (normalizeTimeString(editingExpense.time)?.hhmm ?? '')) ||
         notes !== (editingExpense.notes || '')),
   );
 
@@ -133,6 +145,8 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         editingExpense.dealSavedAmount ? String(editingExpense.dealSavedAmount) : '',
       );
       setDate(editingExpense.date);
+      setTime(normalizeTimeString(editingExpense.time)?.hhmm ?? '');
+      setTimeTouched(false);
       setMemberLabel(editingExpense.memberLabel);
       setVisibility(editingExpense.visibility);
       setIsRecurring(editingExpense.isRecurring);
@@ -202,6 +216,8 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
       setDealSavedAmount('');
       setNotes('');
       setDate(today);
+      setTime(currentTimeHHmm(data.profile.timezone));
+      setTimeTouched(false);
       setIsRecurring(false);
       setNextDueDate('');
       onSaved?.(summary);
@@ -248,12 +264,23 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
     const numeric = calc.value;
     const cleanDesc = description.trim() || category;
     const cleanDeal = dealSavedAmount.trim() ? Math.max(0, Number(dealSavedAmount) || 0) : 0;
+    const effectiveDate = date || today;
+    const effectiveTime = timeTouched
+      ? (normalizeTimeString(time)?.canonical || undefined)
+      : editingExpense
+        ? editingExpense.time
+        : effectiveDate === today
+          ? currentTimeHHmm(data.profile.timezone)
+          : undefined;
     const payload: Omit<ExpenseEntry, 'id'> = {
       description: cleanDesc,
       amount: numeric,
       category,
       memberLabel,
-      date: date || today,
+      date: effectiveDate,
+      ...(editingExpense || effectiveTime !== undefined || timeTouched
+        ? { time: effectiveTime }
+        : {}),
       visibility,
       familyId: visibility === 'family' ? (data.familyGroup?.id ?? null) : null,
       isRecurring,
@@ -548,6 +575,22 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
             </div>
 
             <div>
+              <label htmlFor="expense-time" className="mb-1 block text-xs font-semibold">
+                {t(lang, 'timeLabel')}
+              </label>
+              <input
+                id="expense-time"
+                type="time"
+                value={time}
+                onChange={(e) => {
+                  setTime(e.target.value);
+                  setTimeTouched(true);
+                }}
+                className="pb-input"
+              />
+            </div>
+
+            <div>
               <label htmlFor="expense-type" className="mb-1 block text-xs font-semibold">
                 Entry Type
               </label>
@@ -703,6 +746,8 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
               setAmount('');
               setAmountError(null);
               setDate(today);
+              setTime(currentTimeHHmm(data.profile.timezone));
+              setTimeTouched(false);
               setIsRecurring(false);
               setNextDueDate('');
               setErrorBanner(null);
@@ -731,6 +776,8 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
           setAmount('');
           setAmountError(null);
           setDate(today);
+          setTime(currentTimeHHmm(data.profile.timezone));
+          setTimeTouched(false);
           setIsRecurring(false);
           setNextDueDate('');
           setErrorBanner(null);

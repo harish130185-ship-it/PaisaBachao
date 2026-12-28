@@ -1,7 +1,7 @@
 import React, { useRef } from 'react';
 import { Pencil, Trash2, X } from 'lucide-react';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
-import { formatIndianDate, formatMoney } from '@/lib/format';
+import { formatExpenseTime, formatIndianDate, formatMoney } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import type { CurrencyCode, ExpenseEntry, LanguageCode } from '@/types/domain';
 
@@ -87,7 +87,12 @@ export const ExpenseRowDetailSheet: React.FC<ExpenseRowDetailSheetProps> = ({
             <h2 id="expense-detail-title" className="pb-heading-section">
               {t(lang, 'detailsTitle')}
             </h2>
-            <p className="pb-secondary-text">{formatIndianDate(expense.date, timeZone)}</p>
+            <p className="pb-secondary-text">
+              {formatIndianDate(expense.date, timeZone)}
+              {formatExpenseTime(expense, timeZone)
+                ? ` · ${formatExpenseTime(expense, timeZone)}`
+                : ''}
+            </p>
           </div>
           <button
             type="button"

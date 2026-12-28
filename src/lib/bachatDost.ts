@@ -1,6 +1,12 @@
 import { optimizeSmartBasket } from '@shared/smartBasket';
 import type { AppDataState, LanguageCode } from '@/types/domain';
-import { currentMonthPrefix, DEFAULT_TIMEZONE, formatMoneyClean, todayIso } from './format';
+import {
+  compareExpensesLatestFirst,
+  currentMonthPrefix,
+  DEFAULT_TIMEZONE,
+  formatMoneyClean,
+  todayIso,
+} from './format';
 import {
   computeMonthlyFinancialSummary,
   computeNoSpendDays,
@@ -58,7 +64,7 @@ export function generateBachatDostInsights(
   // 1. Potential duplicate expense check (same amount & category within 24h)
   const sortedExps = data.expenses
     .filter((e) => (e.transactionType ?? 'expense') === 'expense' && e.date.startsWith(curMonth))
-    .sort((a, b) => b.date.localeCompare(a.date));
+    .sort((a, b) => compareExpensesLatestFirst(a, b, data.profile.timezone || DEFAULT_TIMEZONE));
 
   for (let i = 0; i < Math.min(sortedExps.length, 40); i++) {
     const a = sortedExps[i];

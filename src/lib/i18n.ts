@@ -205,6 +205,7 @@ const DICT = {
   },
   hideDetails: { en: 'Hide options', hi: 'विकल्प छुपाएं', hg: 'Options chhupayein' },
   dateLabel: { en: 'Date', hi: 'तारीख', hg: 'Date' },
+  timeLabel: { en: 'Time', hi: 'समय', hg: 'Time', gu: 'સમય' },
   saveExpenseBtn: { en: 'Save Expense', hi: 'खर्च सेव करें', hg: 'Kharcha Save Karein' },
   saveChangesBtn: { en: 'Save Changes', hi: 'बदलाव सेव करें', hg: 'Changes Save Karein' },
   cancelEditBtn: { en: 'Cancel', hi: 'रद्द करें', hg: 'Cancel' },

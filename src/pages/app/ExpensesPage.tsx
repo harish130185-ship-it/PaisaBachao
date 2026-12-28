@@ -29,8 +29,10 @@ import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
 import { fromPaise, toPaise } from '@/lib/finance';
 import {
+  compareExpensesLatestFirst,
   currentMonthPrefix,
   downloadTextFile,
+  formatExpenseTime,
   formatIndianDate,
   formatMoney,
   formatShortIndianDate,
@@ -276,8 +278,8 @@ export const ExpensesPage: React.FC = () => {
         }
         return true;
       })
-      .sort((a, b) => b.date.localeCompare(a.date));
-  }, [data.expenses, period, today, monthPrefix, categoryFilter, memberFilter, searchTerm]);
+      .sort((a, b) => compareExpensesLatestFirst(a, b, tz));
+  }, [data.expenses, period, today, monthPrefix, categoryFilter, memberFilter, searchTerm, tz]);
 
   const visibleExpenses = filteredExpenses.slice(0, visibleLimit);
 
@@ -344,6 +346,7 @@ export const ExpensesPage: React.FC = () => {
       incomes: data.incomes,
       goals: data.goals,
       budgetAmount: period === 'monthly' ? data.profile.monthlyBudget : null,
+      timeZone: tz,
     });
     downloadTextFile(
       `${buildBrandExportPrefix(brand)}-transactions-${period}-${today}.csv`,
@@ -678,6 +681,9 @@ export const ExpensesPage: React.FC = () => {
                               </div>
                               <div className="pb-secondary-text">
                                 {formatIndianDate(exp.date, tz)}
+                                {formatExpenseTime(exp, tz)
+                                  ? ` · ${formatExpenseTime(exp, tz)}`
+                                  : ''}
                                 {exp.paymentMethod && exp.paymentMethod !== 'other'
                                   ? ` · ${getPaymentMethodLabel(exp.paymentMethod, lang)}`
                                   : ''}
@@ -818,7 +824,12 @@ export const ExpensesPage: React.FC = () => {
                               className="cursor-pointer hover:bg-[var(--pb-surface-muted)]/60"
                             >
                               <td className="py-2 pr-3 whitespace-nowrap tabular-nums">
-                                {formatIndianDate(exp.date, tz)}
+                                <div>{formatIndianDate(exp.date, tz)}</div>
+                                {formatExpenseTime(exp, tz) ? (
+                                  <div className="text-[11px] font-normal text-[var(--pb-text-secondary)]">
+                                    {formatExpenseTime(exp, tz)}
+                                  </div>
+                                ) : null}
                               </td>
                               <td className="py-2 pr-3 font-semibold">
                                 {exp.description}

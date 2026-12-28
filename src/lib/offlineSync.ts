@@ -1,5 +1,6 @@
 import type { AppDataState, ExpenseEntry } from '@/types/domain';
 import type { ExpenseCloudAdapter } from './expenseSync';
+import { DEFAULT_TIMEZONE, sortExpensesLatestFirst } from './format';
 
 const USER_CACHE_PREFIX = 'paisabachao-v3-user-cache:';
 const USER_OUTBOX_PREFIX = 'paisabachao-v3-user-outbox:';
@@ -246,6 +247,7 @@ export interface FlushOutboxResult {
 export function mergePendingExpensesIntoCloud(
   cloudExpenses: ExpenseEntry[],
   queue: OutboxMutation[],
+  timeZone = DEFAULT_TIMEZONE,
 ): ExpenseEntry[] {
   if (!queue.length) return cloudExpenses;
   const deletedIds = new Set(
@@ -257,6 +259,13 @@ export function mergePendingExpensesIntoCloud(
       updateMap.set(m.targetId, { ...(updateMap.get(m.targetId) ?? {}), ...m.patch });
     }
   }
+  const applyPatch = (base: ExpenseEntry, patch: Partial<ExpenseEntry>): ExpenseEntry => {
+    const merged: ExpenseEntry = { ...base, ...patch, syncStatus: 'pending' as const };
+    if ('time' in patch && !patch.time) {
+      merged.time = undefined;
+    }
+    return merged;
+  };
   const existingIds = new Set(cloudExpenses.map((e) => e.id));
   const existingMutIds = new Set(
     cloudExpenses.map((e) => e.clientMutationId).filter((x): x is string => Boolean(x)),
@@ -272,17 +281,20 @@ export function mergePendingExpensesIntoCloud(
     )
     .map((m) => {
       const patch = updateMap.get(m.targetId);
-      return patch ? { ...m.expense!, ...patch, syncStatus: 'pending' as const } : { ...m.expense!, syncStatus: 'pending' as const };
+      return patch
+        ? applyPatch(m.expense!, patch)
+        : { ...m.expense!, syncStatus: 'pending' as const };
     });
 
   const mergedCloud = cloudExpenses
     .filter((e) => !deletedIds.has(e.id))
     .map((e) => {
       const patch = updateMap.get(e.id);
-      return patch ? { ...e, ...patch, syncStatus: 'pending' as const } : e;
+      return patch ? applyPatch(e, patch) : e;
     });
 
-  return pendingAdds.length > 0 ? [...pendingAdds, ...mergedCloud] : mergedCloud;
+  const combined = pendingAdds.length > 0 ? [...pendingAdds, ...mergedCloud] : mergedCloud;
+  return sortExpensesLatestFirst(combined, timeZone);
 }
 
 /**
@@ -340,6 +352,7 @@ export async function flushExpenseOutbox(params: {
           deal_saved_amount: exp.dealSavedAmount ?? 0,
           bill_hash: exp.billHash ?? null,
           client_mutation_id: item.clientMutationId,
+          entry_time: exp.time ?? null,
         });
 
         if (res.error || !res.id) {
@@ -366,6 +379,7 @@ export async function flushExpenseOutbox(params: {
           ...(item.patch.paymentMethod !== undefined ? { payment_method: item.patch.paymentMethod } : {}),
           ...(item.patch.transactionType !== undefined ? { transaction_type: item.patch.transactionType } : {}),
           ...(item.patch.notes !== undefined ? { notes: item.patch.notes } : {}),
+          ...('time' in item.patch ? { entry_time: item.patch.time || null } : {}),
           updated_at: new Date().toISOString(),
         });
         if (res.error || !res.updated) {

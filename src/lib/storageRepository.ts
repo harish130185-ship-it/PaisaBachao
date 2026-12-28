@@ -31,7 +31,7 @@ import {
   type UserProfile,
   type WishlistItem,
 } from '@/types/domain';
-import { todayIso } from './format';
+import { DEFAULT_TIMEZONE, sortExpensesLatestFirst, todayIso } from './format';
 import { isCacheOwnedByUser } from './accountIsolation';
 import { loadScopedUiPrefs, loadUserScopedCache, saveUserScopedCache } from './offlineSync';
 
@@ -61,23 +61,27 @@ export function loadGuestState(): AppDataState {
         ]
       : defaults.storeConfigs;
 
+    const guestProfile = {
+      ...defaults.profile,
+      ...(parsed.profile ?? {}),
+      ...scopedPrefs,
+      notifications: {
+        ...defaults.profile.notifications,
+        ...(parsed.profile?.notifications ?? {}),
+      },
+      monthlyBudgets: {
+        ...defaults.profile.monthlyBudgets,
+        ...(parsed.profile?.monthlyBudgets ?? {}),
+        ...(scopedPrefs.monthlyBudgets ?? {}),
+      },
+    };
+    const guestTz = guestProfile.timezone || DEFAULT_TIMEZONE;
+
     return {
       ...defaults,
       ...parsed,
-      profile: {
-        ...defaults.profile,
-        ...(parsed.profile ?? {}),
-        ...scopedPrefs,
-        notifications: {
-          ...defaults.profile.notifications,
-          ...(parsed.profile?.notifications ?? {}),
-        },
-        monthlyBudgets: {
-          ...defaults.profile.monthlyBudgets,
-          ...(parsed.profile?.monthlyBudgets ?? {}),
-          ...(scopedPrefs.monthlyBudgets ?? {}),
-        },
-      },
+      profile: guestProfile,
+      expenses: sortExpensesLatestFirst(parsed.expenses ?? [], guestTz),
       categories: mergedCategories,
       billReminders: parsed.billReminders ?? scopedPrefs.billReminders ?? [],
       billHistory: parsed.billHistory ?? scopedPrefs.billHistory ?? [],
@@ -250,7 +254,11 @@ const isMissingTableErr = (err: { message?: string; code?: string } | null | und
   ] = await Promise.all([
     supabase.from('expense_categories').select('*').eq('user_id', userId),
     supabase.from('incomes').select('*').eq('user_id', userId).order('received_date', { ascending: false }),
-    supabase.from('expenses').select('*').order('expense_date', { ascending: false }),
+    supabase
+      .from('expenses')
+      .select('*')
+      .order('expense_date', { ascending: false })
+      .order('created_at', { ascending: false }),
     supabase.from('savings_goals').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
     supabase.from('shopping_lists').select('*').order('created_at', { ascending: true }),
     supabase.from('shopping_items').select('*').order('created_at', { ascending: true }),
@@ -528,27 +536,33 @@ const isMissingTableErr = (err: { message?: string; code?: string } | null | und
     updatedAt: i.updated_at ?? undefined,
   }));
 
-  const expenses: ExpenseEntry[] = (expRes.data ?? []).map((e) => ({
-    id: e.id,
-    description: e.description,
-    amount: Number(e.amount),
-    category: e.category,
-    memberLabel: e.member_label,
-    date: e.expense_date,
-    visibility: e.visibility,
-    familyId: e.family_id,
-    isRecurring: Boolean(e.is_recurring),
-    recurrenceInterval: e.recurrence_interval,
-    nextDueDate: e.next_due_date,
-    billStoragePath: e.bill_storage_path,
-    notes: e.notes ?? undefined,
-    paymentMethod: e.payment_method ?? 'other',
-    transactionType: e.transaction_type ?? 'expense',
-    dealSavedAmount: Number(e.deal_saved_amount ?? 0),
-    billHash: e.bill_hash ?? null,
-    clientMutationId: e.client_mutation_id ?? undefined,
-    syncStatus: 'synced',
-  }));
+  const expenses: ExpenseEntry[] = sortExpensesLatestFirst(
+    (expRes.data ?? []).map((e) => ({
+      id: e.id,
+      description: e.description,
+      amount: Number(e.amount),
+      category: e.category,
+      memberLabel: e.member_label,
+      date: e.expense_date,
+      visibility: e.visibility,
+      familyId: e.family_id,
+      isRecurring: Boolean(e.is_recurring),
+      recurrenceInterval: e.recurrence_interval,
+      nextDueDate: e.next_due_date,
+      billStoragePath: e.bill_storage_path,
+      notes: e.notes ?? undefined,
+      paymentMethod: e.payment_method ?? 'other',
+      transactionType: e.transaction_type ?? 'expense',
+      dealSavedAmount: Number(e.deal_saved_amount ?? 0),
+      billHash: e.bill_hash ?? null,
+      clientMutationId: e.client_mutation_id ?? undefined,
+      time: typeof e.entry_time === 'string' && e.entry_time.trim() ? e.entry_time.trim() : undefined,
+      createdAt: typeof e.created_at === 'string' ? e.created_at : undefined,
+      updatedAt: typeof e.updated_at === 'string' ? e.updated_at : undefined,
+      syncStatus: 'synced' as const,
+    })),
+    profile.timezone || DEFAULT_TIMEZONE,
+  );
 
   const goals: SavingsGoal[] = (goalRes.data ?? []).map((g) => ({
     id: g.id,

@@ -32,8 +32,10 @@ import {
   toPaise,
 } from '@/lib/finance';
 import {
+  compareExpensesLatestFirst,
   currentMonthPrefix,
   downloadTextFile,
+  formatExpenseTime,
   formatIndianDate,
   formatMoney,
   formatMoneyClean,
@@ -164,6 +166,9 @@ const ReportTransactionRow: React.FC<ReportTransactionRowProps> = ({
           </div>
           <div className="pb-secondary-text">
             {formatIndianDate(expense.date, timeZone)}
+            {formatExpenseTime(expense, timeZone)
+              ? ` · ${formatExpenseTime(expense, timeZone)}`
+              : ''}
             {expense.paymentMethod && expense.paymentMethod !== 'other'
               ? ` · ${getPaymentMethodLabel(expense.paymentMethod, lang)}`
               : ''}
@@ -487,8 +492,9 @@ export const ReportsPage: React.FC = () => {
         expenses: data.expenses,
         incomes: data.incomes,
         goals: data.goals,
+        timeZone: tz,
       }),
-    [startDate, endDate, data.expenses, data.incomes, data.goals],
+    [startDate, endDate, data.expenses, data.incomes, data.goals, tz],
   );
 
   const accountBalances = useMemo(
@@ -565,9 +571,9 @@ export const ReportsPage: React.FC = () => {
       drillCategory
         ? report.filteredExpenses
             .filter((e) => e.category === drillCategory)
-            .sort((a, b) => b.date.localeCompare(a.date))
+            .sort((a, b) => compareExpensesLatestFirst(a, b, tz))
         : [],
-    [drillCategory, report.filteredExpenses],
+    [drillCategory, report.filteredExpenses, tz],
   );
 
   const sixMonthSeries = useMemo(() => {
@@ -602,8 +608,9 @@ export const ReportsPage: React.FC = () => {
         incomes: data.incomes,
         goals: data.goals,
         budgetAmount: budgetForPeriod,
+        timeZone: tz,
       }),
-    [startDate, endDate, data.expenses, data.incomes, data.goals, budgetForPeriod],
+    [startDate, endDate, data.expenses, data.incomes, data.goals, budgetForPeriod, tz],
   );
 
   const matchingIncomes = useMemo(

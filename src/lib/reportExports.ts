@@ -85,9 +85,10 @@ export function buildReconciledReportExport(params: {
   incomes: IncomeEntry[];
   goals?: SavingsGoal[];
   budgetAmount?: number | null;
+  timeZone?: string;
 }): ReconciledReportExport {
-  const { startDate, endDate, expenses, incomes, goals = [], budgetAmount = null } = params;
-  const calc = computeDateRangeSummary({ startDate, endDate, expenses, incomes, goals });
+  const { startDate, endDate, expenses, incomes, goals = [], budgetAmount = null, timeZone } = params;
+  const calc = computeDateRangeSummary({ startDate, endDate, expenses, incomes, goals, timeZone });
 
   const matchingIncomes = incomes
     .filter((i) => i.receivedDate >= startDate && i.receivedDate <= endDate)

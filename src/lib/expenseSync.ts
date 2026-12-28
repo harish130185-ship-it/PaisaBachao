@@ -1,5 +1,10 @@
 import type { ExpenseEntry, PaymentMethod, TransactionType } from '@/types/domain';
 import {
+  DEFAULT_TIMEZONE,
+  normalizeTimeString,
+  sortExpensesLatestFirst,
+} from './format';
+import {
   enqueueOutboxMutation,
   isNetworkLikelyError,
   type OutboxMutation,
@@ -35,6 +40,7 @@ export interface ExpenseCloudAdapter {
       deal_saved_amount?: number;
       bill_hash?: string | null;
       client_mutation_id?: string | null;
+      entry_time?: string | null;
     },
   ) => Promise<{ id: string | null; error: string | null }>;
   updateExpense: (
@@ -54,6 +60,7 @@ export interface ExpenseCloudAdapter {
       transaction_type?: TransactionType;
       deal_saved_amount?: number;
       notes?: string | null;
+      entry_time?: string | null;
       updated_at: string;
     },
   ) => Promise<{ updated: boolean; error: string | null }>;
@@ -64,15 +71,28 @@ export async function syncAddExpense(params: {
   entry: ExpenseEntry;
   userId: string | null;
   familyGroupId: string | null;
+  timeZone?: string;
   cloud: ExpenseCloudAdapter | null;
   applyState: (updater: (prev: ExpenseEntry[]) => ExpenseEntry[]) => void;
   persistGuest: (expenses: ExpenseEntry[]) => void;
   onOfflineQueued?: (queue: OutboxMutation[]) => void;
 }): Promise<MutationResult> {
-  const { entry, userId, familyGroupId, cloud, applyState, persistGuest, onOfflineQueued } = params;
+  const {
+    entry,
+    userId,
+    familyGroupId,
+    timeZone = DEFAULT_TIMEZONE,
+    cloud,
+    applyState,
+    persistGuest,
+    onOfflineQueued,
+  } = params;
   const clientMutationId = entry.clientMutationId || entry.id;
+  const normalizedTime = normalizeTimeString(entry.time)?.canonical;
   const localEntry: ExpenseEntry = {
     ...entry,
+    time: normalizedTime,
+    createdAt: entry.createdAt || new Date().toISOString(),
     clientMutationId,
     syncStatus: !userId || !cloud ? 'synced' : 'pending',
   };
@@ -86,7 +106,7 @@ export async function syncAddExpense(params: {
       nextSnapshot = prev;
       return prev;
     }
-    nextSnapshot = [localEntry, ...prev];
+    nextSnapshot = sortExpensesLatestFirst([localEntry, ...prev], timeZone);
     return nextSnapshot;
   });
 
@@ -142,8 +162,9 @@ export async function syncAddExpense(params: {
       payment_method: entry.paymentMethod ?? 'upi',
       transaction_type: entry.transactionType ?? 'expense',
       deal_saved_amount: entry.dealSavedAmount ?? 0,
-      bill_hash: entry.billHash ?? null,
+      bill_hash: localEntry.billHash ?? null,
       client_mutation_id: clientMutationId,
+      entry_time: localEntry.time ?? null,
     });
 
     if (res.error || !res.id) {
@@ -175,6 +196,7 @@ export async function syncUpdateExpense(params: {
   previousExpenses: ExpenseEntry[];
   userId: string | null;
   familyGroupId: string | null;
+  timeZone?: string;
   cloud: ExpenseCloudAdapter | null;
   applyState: (updater: (prev: ExpenseEntry[]) => ExpenseEntry[]) => void;
   persistGuest: (expenses: ExpenseEntry[]) => void;
@@ -186,6 +208,7 @@ export async function syncUpdateExpense(params: {
     previousExpenses,
     userId,
     familyGroupId,
+    timeZone = DEFAULT_TIMEZONE,
     cloud,
     applyState,
     persistGuest,
@@ -197,14 +220,22 @@ export async function syncUpdateExpense(params: {
     return { ok: false, error: 'Expense not found.' };
   }
 
+  const normalizedPatch: Partial<ExpenseEntry> =
+    'time' in patch
+      ? { ...patch, time: normalizeTimeString(patch.time)?.canonical }
+      : patch;
+
   const merged: ExpenseEntry = {
     ...previousItem,
-    ...patch,
+    ...normalizedPatch,
     syncStatus: !userId || !cloud ? 'synced' : 'pending',
   };
   let nextSnapshot: ExpenseEntry[] = [];
   applyState((prev) => {
-    nextSnapshot = prev.map((e) => (e.id === id ? merged : e));
+    nextSnapshot = sortExpensesLatestFirst(
+      prev.map((e) => (e.id === id ? merged : e)),
+      timeZone,
+    );
     return nextSnapshot;
   });
 
@@ -214,12 +245,16 @@ export async function syncUpdateExpense(params: {
   }
 
   const queueOffline = (reason?: string | null) => {
+    const queuedPatch: Partial<ExpenseEntry> =
+      'time' in patch && !normalizedPatch.time
+        ? { ...normalizedPatch, time: '' }
+        : normalizedPatch;
     const q = enqueueOutboxMutation(userId, {
       id: `mut-${Date.now()}`,
       clientMutationId: `upd-${id}-${Date.now()}`,
       kind: 'update_expense',
       targetId: id,
-      patch,
+      patch: queuedPatch,
       familyGroupId,
       createdAt: new Date().toISOString(),
       attempts: 1,
@@ -249,6 +284,7 @@ export async function syncUpdateExpense(params: {
       transaction_type: merged.transactionType ?? 'expense',
       deal_saved_amount: merged.dealSavedAmount ?? 0,
       notes: merged.notes ?? null,
+      entry_time: merged.time ?? null,
       updated_at: new Date().toISOString(),
     });
 
@@ -265,7 +301,10 @@ export async function syncUpdateExpense(params: {
     }
 
     applyState((prev) =>
-      prev.map((e) => (e.id === id ? { ...merged, syncStatus: 'synced' } : e)),
+      sortExpensesLatestFirst(
+        prev.map((e) => (e.id === id ? { ...merged, syncStatus: 'synced' } : e)),
+        timeZone,
+      ),
     );
     return { ok: true };
   } catch (err) {

@@ -37,6 +37,7 @@ import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
 import { computeMonthlyFinancialSummary, fromPaise, toPaise } from '@/lib/finance';
 import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 import {
+  compareExpensesLatestFirst,
   currentMonthPrefix,
   formatIndianDate,
   formatMoneyClean,
@@ -166,9 +167,9 @@ export const DashboardPage: React.FC = () => {
     () =>
       scopedExpenses
         .filter((e) => e.date.startsWith(selectedMonth))
-        .sort((a, b) => b.date.localeCompare(a.date))
+        .sort((a, b) => compareExpensesLatestFirst(a, b, tz))
         .slice(0, 5),
-    [scopedExpenses, selectedMonth],
+    [scopedExpenses, selectedMonth, tz],
   );
 
   const upcomingBills = useMemo(() => {
