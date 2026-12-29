@@ -4,11 +4,28 @@ import { formatMoneyClean } from './format';
 
 export type VoiceSaveCommandIntent = 'none' | 'save' | 'negative' | 'question' | 'cancel';
 
+export interface VoiceCommandAutoCorrection {
+  heard: string;
+  correctedTo: string;
+  source: 'phonetic_dictionary' | 'speech_alternative';
+  confidence: 'high' | 'medium';
+}
+
+export interface VoiceCommandSuggestion {
+  heard: string;
+  correctedTo: string;
+  cleanedText: string;
+  isStandaloneCommand: boolean;
+  source: 'phonetic_dictionary';
+}
+
 export interface VoiceSaveCommandAnalysis {
   intent: VoiceSaveCommandIntent;
   cleanedText: string;
   isStandaloneCommand: boolean;
   matchedPhrase?: string;
+  autoCorrection?: VoiceCommandAutoCorrection;
+  suggestedCorrection?: VoiceCommandSuggestion;
 }
 
 export type DirectSaveDecision =
@@ -190,6 +207,466 @@ const UNCERTAIN_AMOUNT_OR_DETAIL_RE =
 const FUTURE_DATE_CUE_RE =
   /\b(?:tomorrow|next\s+week|next\s+month|dena\s+hai|dunga|bharna\s+hai|bharega|aayega|jayega|lena\s+hai|due|will\s+pay|going\s+to\s+pay)\b|आने\s*वाला\s*कल|देना\s+है|भरना\s+है|आएगा|આવતી\s*કાલે|આવતીકાલે/i;
 
+// Curated phonetic ASR misrecognitions for English/Hinglish/Hindi/Gujarati command words.
+// Intentionally excludes common colliding words (e.g. "sab", "seva", "sale", "same", "have", "shave").
+const FUZZY_SAVE_TOKENS = new Set([
+  'sev',
+  'seve',
+  'sav',
+  'saev',
+  'sayv',
+  'sayve',
+  'savee',
+  'saave',
+  'sabe',
+  'sebe',
+  'safe',
+  'sef',
+  'seff',
+  'seav',
+  'saiv',
+  'saive',
+  'saeve',
+  'seev',
+  'savve',
+  'sahve',
+  'saved',
+  'saves',
+  'seb',
+  'सेब',
+  'सेफ',
+  'सेफ़',
+  'सव',
+  'सेभ',
+  'सेवे',
+  'सेव्स',
+  'सेव्ड',
+  'शैव',
+  'सेवु',
+  'શેવ',
+  'સાવ',
+  'સેફ',
+  'સેવે',
+  'સેબ',
+  'સેવ્ઝ',
+]);
+
+const FUZZY_ADD_TOKENS = new Set(['ad', 'edd', 'aed', 'addd', 'aadd', 'एड़']);
+
+const FUZZY_ENTRY_TOKENS = new Set([
+  'entri',
+  'antri',
+  'antree',
+  'intry',
+  'intri',
+  'entree',
+  'entrey',
+  'entryy',
+  'antry',
+  'entrie',
+  'enrty',
+  'etnry',
+  'ntry',
+  'auntri',
+  'एन्ट्री',
+  'इंट्री',
+  'इन्ट्री',
+  'अंट्री',
+  'एनट्री',
+  'एंटरी',
+  'एंट्रे',
+  'एंटरि',
+  'એંટ્રી',
+  'ઈન્ટ્રી',
+  'એન્ટરી',
+  'એનટ્રી',
+]);
+
+// Tokens that overlap with real food/produce names — require stronger command context when alone.
+const AMBIGUOUS_FOOD_COMMAND_TOKENS = new Set([
+  'sev',
+  'seve',
+  'seb',
+  'सेब',
+  'શેવ',
+  'સાવ',
+  'સેબ',
+]);
+
+const UNIT_ONLY_CONTEXT_TOKENS = new Set([
+  'kg',
+  'kilo',
+  'gram',
+  'gm',
+  'g',
+  'packet',
+  'pack',
+  'pouch',
+  'kashmiri',
+  'himachali',
+  'shimla',
+  'किलो',
+  'ग्राम',
+  'पैकेट',
+  'કિલો',
+  'ગ્રામ',
+]);
+
+const SNACK_PAIR_CONTEXT_TOKENS = new Set([
+  'tamatar',
+  'murmura',
+  'mamra',
+  'bhujia',
+  'bhujiya',
+  'gathiya',
+  'namkeen',
+  'mixture',
+  'bhel',
+  'puri',
+  'dahi',
+  'papdi',
+  'chana',
+  'farsan',
+  'ratlami',
+  'aloo',
+  'bikaneri',
+  'टमाटर',
+  'भुजिया',
+  'मुरमुरा',
+  'ટમાટર',
+  'મમરા',
+  'ગાંઠિયા',
+]);
+
+const SNACK_OR_UNIT_CONTEXT_TOKENS = new Set([
+  ...UNIT_ONLY_CONTEXT_TOKENS,
+  ...SNACK_PAIR_CONTEXT_TOKENS,
+]);
+
+const CONJUNCTION_TOKENS = new Set(['aur', 'and', 'plus', 'or', 'और', 'अथवा', 'અને', 'કે']);
+
+const CURRENCY_ONLY_TOKENS = new Set([
+  'rs',
+  'inr',
+  'rupee',
+  'rupees',
+  'rupaye',
+  'rupaya',
+  'rupaiye',
+  'rupiya',
+  'rupiye',
+  'rp',
+  'रुपये',
+  'रुपए',
+  'रुपया',
+  'रु',
+  'રૂપિયા',
+  'રૂ',
+]);
+
+const POLITE_EDGE_TOKENS = new Set([
+  'please',
+  'pls',
+  'now',
+  'bhai',
+  'yaar',
+  'na',
+  'ji',
+  'haan',
+  'ha',
+  'ok',
+  'okay',
+  'प्लीज',
+  'कृपया',
+  'हाँ',
+  'हा',
+  'भाई',
+  'जी',
+  'પ્લીઝ',
+  'હા',
+  'ભાઈ',
+  'જી',
+  'ઓકે',
+]);
+
+const FUZZY_NEGATIVE_RE =
+  /\b(?:sev|seve|sav|saev|sabe|safe|sef|seb|entri|antri|intry|entrie)\s+(?:mat|nahi|nahin|na)\s*(?:karo|karna|kardo|kar\s+do|kar\s+dena)?\b|\b(?:mat|na)\s+(?:sev|seve|sav|saev|sabe|safe|sef|seb|entri|antri|intry)\s*(?:karo|karna)?\b|(?:सेब|सेफ|सव)\s*(?:मत|नहीं|न)\s*(?:करो|करना|करें|कर\s*दो)?|(?:શેવ|સેફ|સાવ)\s*(?:ન|ના|નહીં|નથી)\s*(?:કરો|કરવું|કરશો|કરતા)?/i;
+
+const FUZZY_VERB_SUFFIX_RE =
+  /^(?:(?:karo|karoo|karro|kuro|kro|kardo|krdo|karde|krde|karna|kerna|kero|kar\s+do|kar\s+doo|kr\s+do|ker\s+do|kar\s+de|kar\s+dena|krdena|करो|कर\s*दो|करदो|कर\s*दे|कर\s*देना|करना|करें|કરો|કરી\s*દો|કરીદો|કર|કરજો))$/i;
+
+const FUZZY_TOKEN_SPLIT_RE = /^([\s,.;:!।—–-]*)(.*?)([\s,.;:!।—–-]*)$/;
+
+function canonicalTokenForFuzzy(rawToken: string): string {
+  const m = rawToken.match(FUZZY_TOKEN_SPLIT_RE);
+  return (m ? m[2] : rawToken).toLowerCase();
+}
+
+function getFuzzyCommandTarget(rawToken: string): { target: string; isAmbiguousFood: boolean } | null {
+  const token = canonicalTokenForFuzzy(rawToken);
+  if (!token) return null;
+  if (FUZZY_SAVE_TOKENS.has(token)) {
+    const isIndicHi = /[\u0900-\u097F]/.test(token);
+    const isIndicGu = /[\u0A80-\u0AFF]/.test(token);
+    return {
+      target: isIndicHi ? 'सेव' : isIndicGu ? 'સેવ' : 'save',
+      isAmbiguousFood: AMBIGUOUS_FOOD_COMMAND_TOKENS.has(token),
+    };
+  }
+  if (FUZZY_ADD_TOKENS.has(token)) {
+    const isIndicHi = /[\u0900-\u097F]/.test(token);
+    return { target: isIndicHi ? 'ऐड' : 'add', isAmbiguousFood: false };
+  }
+  if (FUZZY_ENTRY_TOKENS.has(token)) {
+    const isIndicHi = /[\u0900-\u097F]/.test(token);
+    const isIndicGu = /[\u0A80-\u0AFF]/.test(token);
+    return {
+      target: isIndicHi ? 'एंट्री' : isIndicGu ? 'એન્ટ્રી' : 'entry',
+      isAmbiguousFood: false,
+    };
+  }
+  return null;
+}
+
+function hasAmountAndItemWord(text: string): boolean {
+  const hasDigit = /\d/.test(text);
+  const words = text
+    .split(/\s+/)
+    .map((w) => canonicalTokenForFuzzy(w))
+    .filter((w) => w.length > 0 && !/^\d+(?:[.,]\d+)?$/.test(w));
+  const hasNumberWord =
+    /\b(?:ek|do|teen|char|paanch|panch|che|saat|aath|nau|das|bees|tees|chalis|pachas|sau|hazaar|hajar|hundred|thousand|one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty)\b|सौ|हजार|हज़ार|पचास|बीस|સો|હજાર|પચાસ|વીસ/i.test(
+      text,
+    );
+  const hasItemWord = words.some(
+    (w) =>
+      !CURRENCY_ONLY_TOKENS.has(w) &&
+      !CONJUNCTION_TOKENS.has(w) &&
+      !POLITE_EDGE_TOKENS.has(w) &&
+      !UNIT_ONLY_CONTEXT_TOKENS.has(w) &&
+      w.replace(/[₹$.,;:!।—–-]/g, '').length >= 2,
+  );
+  return (hasDigit || hasNumberWord) && hasItemWord;
+}
+
+function extractNumericSignature(text: string): string {
+  return (text.match(/\d+(?:[.,]\d+)?/g) ?? []).map((n) => n.replace(/,/g, '')).join('|');
+}
+
+function extractChangedTokenPair(
+  heardRaw: string,
+  correctedRaw: string,
+): { heard: string; correctedTo: string } {
+  const a = heardRaw.split(/\s+/).filter(Boolean);
+  const b = correctedRaw.split(/\s+/).filter(Boolean);
+  if (a.length === b.length) {
+    const diffs: Array<{ from: string; to: string }> = [];
+    for (let i = 0; i < a.length; i += 1) {
+      if (canonicalTokenForFuzzy(a[i]!) !== canonicalTokenForFuzzy(b[i]!)) {
+        diffs.push({
+          from: canonicalTokenForFuzzy(a[i]!) || a[i]!,
+          to: canonicalTokenForFuzzy(b[i]!) || b[i]!,
+        });
+      }
+    }
+    if (diffs.length === 1) {
+      return { heard: diffs[0]!.from, correctedTo: diffs[0]!.to };
+    }
+  }
+  return { heard: heardRaw, correctedTo: correctedRaw };
+}
+
+function tryAutoCorrectSaveCommand(raw: string): VoiceSaveCommandAnalysis | null {
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+
+  // Strip trailing polite words before inspecting the command clause
+  let endIdx = tokens.length - 1;
+  while (endIdx > 0 && POLITE_EDGE_TOKENS.has(canonicalTokenForFuzzy(tokens[endIdx]!))) {
+    endIdx -= 1;
+  }
+
+  // Strip leading polite words before inspecting a leading command clause
+  let startIdx = 0;
+  while (startIdx < endIdx && POLITE_EDGE_TOKENS.has(canonicalTokenForFuzzy(tokens[startIdx]!))) {
+    startIdx += 1;
+  }
+
+  // 1. Standalone fuzzy command: e.g. "sev", "seve", "safe", "sev karo", "सेब", "શેવ કરો"
+  const activeSlice = tokens.slice(startIdx, endIdx + 1);
+  if (activeSlice.length === 1) {
+    const hit = getFuzzyCommandTarget(activeSlice[0]!);
+    if (hit) {
+      const heard = canonicalTokenForFuzzy(activeSlice[0]!);
+      return {
+        intent: 'save',
+        cleanedText: '',
+        isStandaloneCommand: true,
+        matchedPhrase: raw,
+        autoCorrection: {
+          heard,
+          correctedTo: hit.target,
+          source: 'phonetic_dictionary',
+          confidence: 'high',
+        },
+      };
+    }
+  } else if (activeSlice.length === 2 || activeSlice.length === 3) {
+    const hit = getFuzzyCommandTarget(activeSlice[0]!);
+    const tailVerb = activeSlice.slice(1).join(' ').replace(/[\s,.;:!।—–-]+$/g, '');
+    if (hit && FUZZY_VERB_SUFFIX_RE.test(tailVerb)) {
+      const heard = activeSlice.map((t) => canonicalTokenForFuzzy(t)).join(' ');
+      const verbNorm = /[\u0900-\u097F]/.test(tailVerb)
+        ? 'करो'
+        : /[\u0A80-\u0AFF]/.test(tailVerb)
+          ? 'કરો'
+          : 'karo';
+      return {
+        intent: 'save',
+        cleanedText: '',
+        isStandaloneCommand: true,
+        matchedPhrase: raw,
+        autoCorrection: {
+          heard,
+          correctedTo: `${hit.target} ${verbNorm}`,
+          source: 'phonetic_dictionary',
+          confidence: 'high',
+        },
+      };
+    }
+  }
+
+  // 2. Trailing fuzzy command with explicit verb helper: e.g. "500 petrol sev karo", "500 sev kar do"
+  if (endIdx >= startIdx + 1) {
+    for (const verbLen of [2, 1]) {
+      const verbStart = endIdx - verbLen + 1;
+      if (verbStart <= startIdx) continue;
+      const verbPhrase = tokens
+        .slice(verbStart, endIdx + 1)
+        .join(' ')
+        .replace(/[\s,.;:!।—–-]+$/g, '');
+      if (!FUZZY_VERB_SUFFIX_RE.test(verbPhrase)) continue;
+      const cmdTok = tokens[verbStart - 1]!;
+      const hit = getFuzzyCommandTarget(cmdTok);
+      if (!hit) continue;
+      const residual = tidyResidualText(tokens.slice(0, verbStart - 1).join(' '));
+      const heard = `${canonicalTokenForFuzzy(cmdTok)} ${verbPhrase}`.trim();
+      const correctedVerb = /[\u0900-\u097F]/.test(verbPhrase)
+        ? verbPhrase.includes('दो')
+          ? 'कर दो'
+          : 'करो'
+        : /[\u0A80-\u0AFF]/.test(verbPhrase)
+          ? verbPhrase.includes('દો')
+            ? 'કરી દો'
+            : 'કરો'
+          : /\bdo\b/i.test(verbPhrase)
+            ? 'kar do'
+            : 'karo';
+      return {
+        intent: 'save',
+        cleanedText: residual,
+        isStandaloneCommand: !residual || STANDALONE_FILLER_RE.test(residual),
+        matchedPhrase: heard,
+        autoCorrection: {
+          heard,
+          correctedTo: `${hit.target} ${correctedVerb}`,
+          source: 'phonetic_dictionary',
+          confidence: 'high',
+        },
+      };
+    }
+  }
+
+  // 3. Leading fuzzy command WITH explicit verb helper: e.g. "sev karo 500 petrol"
+  if (endIdx >= startIdx + 2) {
+    const hit = getFuzzyCommandTarget(tokens[startIdx]!);
+    if (hit) {
+      for (const verbLen of [2, 1]) {
+        const verbEnd = startIdx + verbLen;
+        if (verbEnd >= tokens.length) continue;
+        const verbPhrase = tokens
+          .slice(startIdx + 1, verbEnd + 1)
+          .join(' ')
+          .replace(/[\s,.;:!।—–-]+$/g, '');
+        if (!FUZZY_VERB_SUFFIX_RE.test(verbPhrase)) continue;
+        const residual = tidyResidualText(tokens.slice(verbEnd + 1).join(' '));
+        const heard = `${canonicalTokenForFuzzy(tokens[startIdx]!)} ${verbPhrase}`.trim();
+        return {
+          intent: 'save',
+          cleanedText: residual,
+          isStandaloneCommand: !residual || STANDALONE_FILLER_RE.test(residual),
+          matchedPhrase: heard,
+          autoCorrection: {
+            heard,
+            correctedTo: `${hit.target} karo`,
+            source: 'phonetic_dictionary',
+            confidence: 'high',
+          },
+        };
+      }
+    }
+  }
+
+  // 4. Trailing single fuzzy word (no verb helper): e.g. "500 petrol sev", "doodh 60 safe"
+  if (endIdx > startIdx) {
+    const tailTok = tokens[endIdx]!;
+    const hit = getFuzzyCommandTarget(tailTok);
+    if (hit) {
+      const residualRaw = tokens.slice(0, endIdx).join(' ');
+      const residual = tidyResidualText(residualRaw);
+      const hasExplicitClauseBreak = /[,;.!।—–-]\s*$/.test(residualRaw);
+      const prevRaw = tokens[endIdx - 1] ?? '';
+      const prevTok = canonicalTokenForFuzzy(prevRaw);
+      const heard = canonicalTokenForFuzzy(tailTok);
+
+      // Pure amount + ambiguous food token ("500 sev", "500 rupaye sev") or conjunction ("tamatar aur sev")
+      // stays strictly as a normal food entry.
+      if (!residual || !hasAmountAndItemWord(residual)) {
+        return null;
+      }
+      if (!hasExplicitClauseBreak && CONJUNCTION_TOKENS.has(prevTok)) {
+        return null;
+      }
+
+      // If an ambiguous food word follows a snack/unit word without punctuation ("60 tamatar sev"),
+      // do NOT auto-save silently — keep original draft intact and offer a 1-tap Auto-Correct button!
+      if (
+        hit.isAmbiguousFood &&
+        !hasExplicitClauseBreak &&
+        SNACK_OR_UNIT_CONTEXT_TOKENS.has(prevTok)
+      ) {
+        return {
+          intent: 'none',
+          cleanedText: tidyResidualText(raw),
+          isStandaloneCommand: false,
+          suggestedCorrection: {
+            heard,
+            correctedTo: hit.target,
+            cleanedText: residual,
+            isStandaloneCommand: false,
+            source: 'phonetic_dictionary',
+          },
+        };
+      }
+
+      return {
+        intent: 'save',
+        cleanedText: residual,
+        isStandaloneCommand: false,
+        matchedPhrase: tailTok.trim(),
+        autoCorrection: {
+          heard,
+          correctedTo: hit.target,
+          source: 'phonetic_dictionary',
+          confidence: 'high',
+        },
+      };
+    }
+  }
+
+  return null;
+}
+
 function tidyResidualText(text: string): string {
   return text
     .replace(/^[\s,.;:!।—–-]+|[\s,.;:!।—–-]+$/g, '')
@@ -220,6 +697,18 @@ export function analyzeVoiceSaveCommand(rawTranscript: string): VoiceSaveCommand
         matchedPhrase: m[0]?.trim(),
       };
     }
+  }
+
+  // 1b. Fuzzy negative commands ("sev mat karo", "safe mat karo", "सेब मत करो") always win too
+  const fuzzyNegMatch = raw.match(FUZZY_NEGATIVE_RE);
+  if (fuzzyNegMatch) {
+    const stripped = tidyResidualText(raw.replace(FUZZY_NEGATIVE_RE, ' '));
+    return {
+      intent: 'negative',
+      cleanedText: stripped,
+      isStandaloneCommand: !stripped || STANDALONE_FILLER_RE.test(stripped),
+      matchedPhrase: fuzzyNegMatch[0]?.trim(),
+    };
   }
 
   // 2. Pure cancel / stop utterance
@@ -289,6 +778,10 @@ export function analyzeVoiceSaveCommand(rawTranscript: string): VoiceSaveCommand
   }
 
   if (matched.length === 0) {
+    const fuzzy = tryAutoCorrectSaveCommand(raw);
+    if (fuzzy) {
+      return fuzzy;
+    }
     return {
       intent: 'none',
       cleanedText: tidyResidualText(raw),
@@ -307,6 +800,59 @@ export function analyzeVoiceSaveCommand(rawTranscript: string): VoiceSaveCommand
     isStandaloneCommand: isStandalone,
     matchedPhrase: matched[0],
   };
+}
+
+/**
+ * Checks the primary speech transcript AND secondary recognition hypotheses (alternatives).
+ * If primary missed the command or only matched via fuzzy correction, a matching exact "save"
+ * alternative (with identical numeric amounts) is promoted safely.
+ */
+export function analyzeVoiceSaveCommandWithAlternatives(
+  primaryTranscript: string,
+  alternatives?: string[],
+): VoiceSaveCommandAnalysis {
+  const primaryRaw = (primaryTranscript || '').trim();
+  const primary = analyzeVoiceSaveCommand(primaryRaw);
+
+  // Never override explicit negative, cancel, question, or exact save commands
+  if (
+    primary.intent === 'negative' ||
+    primary.intent === 'cancel' ||
+    primary.intent === 'question' ||
+    (primary.intent === 'save' && !primary.autoCorrection)
+  ) {
+    return primary;
+  }
+
+  const primaryDigits = extractNumericSignature(primaryRaw);
+  const altList = (alternatives ?? [])
+    .map((s) => (typeof s === 'string' ? s.trim() : ''))
+    .filter((s) => s.length > 0 && s !== primaryRaw);
+
+  for (const alt of altList) {
+    const altAnalysis = analyzeVoiceSaveCommand(alt);
+    if (altAnalysis.intent === 'save' && !altAnalysis.autoCorrection) {
+      const altDigits = extractNumericSignature(altAnalysis.cleanedText || alt);
+      const amountsMatch = primaryDigits === altDigits;
+      const standaloneMatch =
+        primary.isStandaloneCommand && altAnalysis.isStandaloneCommand;
+      const primarySingleWord = primaryRaw.split(/\s+/).filter(Boolean).length === 1;
+      if (amountsMatch || standaloneMatch || (primarySingleWord && altAnalysis.isStandaloneCommand)) {
+        const pair = extractChangedTokenPair(primaryRaw, alt);
+        return {
+          ...altAnalysis,
+          autoCorrection: {
+            heard: pair.heard,
+            correctedTo: pair.correctedTo,
+            source: 'speech_alternative',
+            confidence: 'high',
+          },
+        };
+      }
+    }
+  }
+
+  return primary;
 }
 
 function isSensitiveKind(kind: VoiceTransactionDraft['kind']): boolean {

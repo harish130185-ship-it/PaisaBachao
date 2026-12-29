@@ -32,10 +32,13 @@ import {
   stopVoiceConfirmation,
 } from '@/lib/voiceSpeech';
 import {
-  analyzeVoiceSaveCommand,
+  analyzeVoiceSaveCommandWithAlternatives,
   buildSpokenConfirmationText,
   evaluateActiveDraftVoiceSave,
   evaluateDirectSaveEligibility,
+  type VoiceCommandAutoCorrection,
+  type VoiceCommandSuggestion,
+  type VoiceSaveCommandAnalysis,
 } from '@/lib/voiceSaveCommand';
 import {
   executeVoiceBatchSave,
@@ -62,7 +65,8 @@ interface SpeechRecognitionAlternativeLike {
 }
 
 interface SpeechRecognitionResultLike {
-  0: SpeechRecognitionAlternativeLike;
+  readonly length: number;
+  [index: number]: SpeechRecognitionAlternativeLike | undefined;
   isFinal: boolean;
 }
 
@@ -296,6 +300,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [commandResult, setCommandResult] = useState<Extract<VoiceCommandResult, { matched: true }> | null>(null);
   const [savedSummary, setSavedSummary] = useState('');
+  const [autoCorrectedNote, setAutoCorrectedNote] = useState('');
+  const [suggestedCmd, setSuggestedCmd] = useState<VoiceCommandSuggestion | null>(null);
   const [lastSavedRecords, setLastSavedRecords] = useState<SavedVoiceRecord[]>([]);
   const [undoing, setUndoing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -452,6 +458,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
         if (res.failedRecords.length === 0) {
           setLastSavedRecords([]);
           setSavedSummary('');
+          setAutoCorrectedNote('');
+          setSuggestedCmd(null);
           setUiState('ready');
           pushToast(`Undo complete — reversed ${res.undoneCount} entry(s).`, 'info');
         } else {
@@ -470,13 +478,30 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     [deleteExpense, deleteIncome, deleteRecurringRule, deleteUdharEntry, pushToast],
   );
 
+  const formatAutoCorrectionNote = useCallback(
+    (corr?: VoiceCommandAutoCorrection): string => {
+      if (!corr) return '';
+      if (lang === 'hi') return `ऑटो-करेक्ट: "${corr.heard}" → "${corr.correctedTo}"`;
+      if (lang === 'gu') return `ઓટો-કરેક્ટ: "${corr.heard}" → "${corr.correctedTo}"`;
+      if (lang === 'hg') return `Auto-correct: "${corr.heard}" → "${corr.correctedTo}"`;
+      return `Auto-corrected: "${corr.heard}" → "${corr.correctedTo}"`;
+    },
+    [lang],
+  );
+
   const saveDraftList = useCallback(
-    async (items: VoiceTransactionDraft[], prevStatesOverride?: Record<string, BatchItemState>) => {
+    async (
+      items: VoiceTransactionDraft[],
+      prevStatesOverride?: Record<string, BatchItemState>,
+      opts?: { autoCorrectionNote?: string },
+    ) => {
       if (items.length === 0 || savingRef.current) return;
       savingRef.current = true;
       setSaving(true);
       setErrorMsg('');
       setNoticeMsg('');
+      setSuggestedCmd(null);
+      setAutoCorrectedNote(opts?.autoCorrectionNote ?? '');
 
       const result = await executeVoiceBatchSave({
         drafts: items,
@@ -747,8 +772,9 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       setSelectedIds(new Set());
       setBatchStates({});
 
+      const autoSuffix = opts?.autoCorrectionNote ? ` • ${opts.autoCorrectionNote}` : '';
       pushToast(
-        `${copy.savedTitle} ${summary}`,
+        `${copy.savedTitle} ${summary}${autoSuffix}`,
         'success',
         result.savedRecords.length > 0
           ? {
@@ -788,9 +814,16 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   );
 
   const processTranscript = useCallback(
-    async (rawText: string, opts?: { sessionToken?: number }) => {
+    async (
+      rawText: string,
+      opts?: {
+        sessionToken?: number;
+        alternatives?: string[];
+        forcedCommand?: VoiceSaveCommandAnalysis;
+      },
+    ) => {
       const cleaned = rawText.trim();
-      if (!cleaned) {
+      if (!cleaned && !opts?.forcedCommand) {
         setErrorMsg('Please speak or type an entry first.');
         setUiState('error');
         return;
@@ -799,10 +832,14 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       setUiState('processing');
       setErrorMsg('');
       setNoticeMsg('');
+      setAutoCorrectedNote('');
+      setSuggestedCmd(null);
       setCommandResult(null);
 
-      // 0. Analyze explicit save / negative / cancel / question commands FIRST
-      const cmdAnalysis = analyzeVoiceSaveCommand(cleaned);
+      // 0. Analyze explicit or smart auto-corrected save / negative / cancel / question commands FIRST
+      const cmdAnalysis =
+        opts?.forcedCommand ?? analyzeVoiceSaveCommandWithAlternatives(cleaned, opts?.alternatives);
+      const correctionNote = formatAutoCorrectionNote(cmdAnalysis.autoCorrection);
 
       if (cmdAnalysis.intent === 'cancel') {
         stopAnyRecognition();
@@ -811,7 +848,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
         return;
       }
 
-      // 0b. Standalone "Save" / "Save karo" / "सेव करो" commits the active draft if safe
+      // 0b. Standalone "Save" / "Save karo" / auto-corrected "sev" commits the active draft if safe
       if (cmdAnalysis.isStandaloneCommand && cmdAnalysis.intent === 'save') {
         const currentDrafts = draftsRef.current;
         const currentSelected = selectedIdsRef.current;
@@ -824,14 +861,22 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
           voiceSaveOnCommand,
         });
         if (!check.allowed) {
-          setNoticeMsg(check.reason || 'Please tap Save to confirm.');
+          setNoticeMsg(
+            correctionNote
+              ? `${correctionNote} — ${check.reason || 'Please tap Save to confirm.'}`
+              : check.reason || 'Please tap Save to confirm.',
+          );
           setUiState(currentDrafts.length > 0 ? 'review' : 'error');
           if (currentDrafts.length === 0) {
             setErrorMsg(check.reason || 'No active voice draft to save.');
           }
           return;
         }
-        await saveDraftList(activeUnsaved, currentBatch);
+        await saveDraftList(
+          activeUnsaved,
+          currentBatch,
+          correctionNote ? { autoCorrectionNote: correctionNote } : undefined,
+        );
         return;
       }
 
@@ -944,7 +989,11 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
         setSelectedIds(new Set(parsed.drafts.map((d) => d.id)));
         setBatchStates({});
         setEditingId(null);
-        await saveDraftList(parsed.drafts, {});
+        await saveDraftList(
+          parsed.drafts,
+          {},
+          correctionNote ? { autoCorrectionNote: correctionNote } : undefined,
+        );
         return;
       }
 
@@ -953,12 +1002,26 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       setBatchStates({});
       setLastSavedRecords([]);
       setEditingId(null);
+      if (cmdAnalysis.suggestedCorrection) {
+        setSuggestedCmd(cmdAnalysis.suggestedCorrection);
+      }
       if (cmdAnalysis.intent === 'save' && decision.action === 'review') {
-        setNoticeMsg(decision.reason);
+        setNoticeMsg(
+          correctionNote ? `${correctionNote} — ${decision.reason}` : decision.reason,
+        );
       }
       setUiState('review');
     },
-    [currency, data, pushToast, saveDraftList, stopAnyRecognition, tz, voiceSaveOnCommand],
+    [
+      currency,
+      data,
+      formatAutoCorrectionNote,
+      pushToast,
+      saveDraftList,
+      stopAnyRecognition,
+      tz,
+      voiceSaveOnCommand,
+    ],
   );
 
   // Listen for native Android SpeechRecognizer result event (strictly session-guarded & deduped!)
@@ -968,14 +1031,24 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       const tok = activeNativeTokenRef.current;
       if (tok === null || !sessionGuardRef.current.isActive(tok)) return;
       if (handledSessionTokenRef.current === tok) return;
-      const detail = (ev as CustomEvent<{ ok?: boolean; transcript?: string; error?: string }>).detail;
+      const detail = (
+        ev as CustomEvent<{
+          ok?: boolean;
+          transcript?: string;
+          alternatives?: string[];
+          error?: string;
+        }>
+      ).detail;
       if (!detail) return;
       activeNativeTokenRef.current = null;
       handledSessionTokenRef.current = tok;
       if (detail.ok && detail.transcript) {
         setTranscript(detail.transcript);
         setInterimText('');
-        void processTranscript(detail.transcript, { sessionToken: tok });
+        const alts = Array.isArray(detail.alternatives)
+          ? detail.alternatives.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : undefined;
+        void processTranscript(detail.transcript, { sessionToken: tok, alternatives: alts });
       } else {
         setInterimText('');
         setErrorMsg(
@@ -999,6 +1072,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     stopAnyRecognition();
     setErrorMsg('');
     setNoticeMsg('');
+    setAutoCorrectedNote('');
+    setSuggestedCmd(null);
     setInterimText('');
     setCommandResult(null);
     const activeToken = sessionGuardRef.current.openSession();
@@ -1048,23 +1123,39 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
         const rec = new Ctor();
         rec.lang = locale;
         rec.interimResults = true;
-        rec.maxAlternatives = 1;
+        rec.maxAlternatives = 5;
         rec.continuous = false;
         let latestFinal = '';
+        let latestFinalAlternatives: string[] = [];
 
         rec.onresult = (ev) => {
           if (!sessionGuardRef.current.isActive(activeToken)) return;
           let interim = '';
           let finalTxt = '';
+          const finalSegments: SpeechRecognitionResultLike[] = [];
           for (let i = 0; i < ev.results.length; i += 1) {
             const item = ev.results[i];
             if (!item) continue;
             const piece = item[0]?.transcript || '';
-            if (item.isFinal) finalTxt += `${piece} `;
-            else interim += piece;
+            if (item.isFinal) {
+              finalTxt += `${piece} `;
+              finalSegments.push(item);
+            } else {
+              interim += piece;
+            }
           }
           if (finalTxt.trim()) {
             latestFinal = finalTxt.trim();
+            const altSet = new Set<string>();
+            for (let rank = 0; rank < 5; rank += 1) {
+              const joined = finalSegments
+                .map((seg) => seg[rank]?.transcript || seg[0]?.transcript || '')
+                .join(' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+              if (joined) altSet.add(joined);
+            }
+            latestFinalAlternatives = Array.from(altSet).slice(0, 5);
             setTranscript(latestFinal);
           }
           setInterimText(interim.trim());
@@ -1101,7 +1192,10 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
           setInterimText('');
           if (latestFinal.trim()) {
             handledSessionTokenRef.current = activeToken;
-            void processTranscript(latestFinal.trim(), { sessionToken: activeToken });
+            void processTranscript(latestFinal.trim(), {
+              sessionToken: activeToken,
+              alternatives: latestFinalAlternatives,
+            });
           } else {
             setUiState((prev) =>
               prev === 'listening'
@@ -1327,6 +1421,15 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                         ? copy.manualOnlyHint
                         : copy.tapSpeak}
             </p>
+            {uiState === 'saved' && autoCorrectedNote ? (
+              <p
+                role="status"
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-[#065F46] dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{autoCorrectedNote}</span>
+              </p>
+            ) : null}
 
             <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
               {uiState === 'listening' ? (
@@ -1403,6 +1506,57 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
               </p>
             )}
           </div>
+
+          {uiState === 'review' && suggestedCmd && drafts.length > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100">
+              <div className="flex items-center gap-1.5 font-medium">
+                <Sparkles className="h-4 w-4 shrink-0 text-[#087F5B] dark:text-emerald-300" aria-hidden="true" />
+                <span>
+                  {lang === 'hi'
+                    ? `क्या आपका मतलब "${suggestedCmd.correctedTo}" था ("${suggestedCmd.heard}")?`
+                    : lang === 'gu'
+                      ? `શું તમારો મતલબ "${suggestedCmd.correctedTo}" હતો ("${suggestedCmd.heard}")?`
+                      : lang === 'hg'
+                        ? `Kya aapne "${suggestedCmd.correctedTo}" bola tha ("${suggestedCmd.heard}")?`
+                        : `Did you mean "${suggestedCmd.correctedTo}" instead of "${suggestedCmd.heard}"?`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const s = suggestedCmd;
+                  setSuggestedCmd(null);
+                  setTranscript(s.cleanedText);
+                  void processTranscript(s.cleanedText, {
+                    forcedCommand: {
+                      intent: 'save',
+                      cleanedText: s.cleanedText,
+                      isStandaloneCommand: s.isStandaloneCommand,
+                      matchedPhrase: s.heard,
+                      autoCorrection: {
+                        heard: s.heard,
+                        correctedTo: s.correctedTo,
+                        source: s.source,
+                        confidence: 'medium',
+                      },
+                    },
+                  });
+                }}
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-[#087F5B] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#065F46]"
+              >
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {lang === 'hi'
+                    ? 'हाँ, ऑटो-करेक्ट और सेव करें'
+                    : lang === 'gu'
+                      ? 'હા, ઓટો-કરેક્ટ અને સેવ કરો'
+                      : lang === 'hg'
+                        ? 'Haan, Auto-Correct & Save'
+                        : 'Yes, Auto-Correct & Save'}
+                </span>
+              </button>
+            </div>
+          ) : null}
 
           {noticeMsg ? (
             <div

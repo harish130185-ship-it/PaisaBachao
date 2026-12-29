@@ -21,6 +21,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.Locale
@@ -317,9 +318,15 @@ class MainActivity : AppCompatActivity() {
                 override fun onResults(results: Bundle?) {
                     if (sessionToken != voiceSessionId) return
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val top = matches?.firstOrNull()?.trim().orEmpty()
+                    val cleanMatches = matches
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        ?.distinct()
+                        ?.take(5)
+                        .orEmpty()
+                    val top = cleanMatches.firstOrNull().orEmpty()
                     if (top.isNotEmpty()) {
-                        dispatchVoiceResult(ok = true, transcript = top, error = null)
+                        dispatchVoiceResult(ok = true, transcript = top, error = null, alternatives = cleanMatches)
                     } else {
                         dispatchVoiceResult(ok = false, transcript = null, error = "No speech detected.")
                     }
@@ -334,7 +341,7 @@ class MainActivity : AppCompatActivity() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             }
             recognizer.startListening(intent)
         } catch (_: Exception) {
@@ -371,11 +378,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun dispatchVoiceResult(ok: Boolean, transcript: String?, error: String?) {
+    private fun dispatchVoiceResult(
+        ok: Boolean,
+        transcript: String?,
+        error: String?,
+        alternatives: List<String> = emptyList(),
+    ) {
         if (!::webView.isInitialized) return
         val payload = JSONObject().apply {
             put("ok", ok)
             if (transcript != null) put("transcript", transcript)
+            if (alternatives.isNotEmpty()) put("alternatives", JSONArray(alternatives))
             if (error != null) put("error", error)
         }.toString()
         webView.post {
