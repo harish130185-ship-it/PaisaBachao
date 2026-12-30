@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Download,
   Heart,
+  PlayCircle,
   ReceiptIndianRupee,
   Scale,
   ShieldCheck,
@@ -15,6 +16,7 @@ import {
   Users,
 } from 'lucide-react';
 import { PublicLayout } from '@/components/layout/PublicLayout';
+import { ProcessDemoModal } from '@/components/common/ProcessDemoModal';
 import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { formatMoney } from '@/lib/format';
@@ -81,6 +83,7 @@ export const LandingPage: React.FC = () => {
   const [monthlySpend, setMonthlySpend] = useState(12000);
   const [savingsPct, setSavingsPct] = useState(8);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [demoOpen, setDemoOpen] = useState(false);
 
   const monthlyEst = (Math.max(0, monthlySpend) * Math.min(100, Math.max(0, savingsPct))) / 100;
   const yearlyEst = monthlyEst * 12;
@@ -126,6 +129,14 @@ export const LandingPage: React.FC = () => {
                   </button>
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => setDemoOpen(true)}
+                className="pb-btn-secondary px-5 py-3 text-base"
+              >
+                <PlayCircle className="h-4 w-4 text-brand-600 dark:text-brand-400" />
+                Demo of Process
+              </button>
               {canInstall ? (
                 <button
                   type="button"
@@ -336,6 +347,7 @@ export const LandingPage: React.FC = () => {
           })}
         </div>
       </section>
+      <ProcessDemoModal open={demoOpen} onClose={() => setDemoOpen(false)} />
     </PublicLayout>
   );
 };
