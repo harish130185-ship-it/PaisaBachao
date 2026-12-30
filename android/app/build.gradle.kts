@@ -1,6 +1,46 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.isFile) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+
+fun signingValue(propKey: String, envKey: String): String? =
+    (System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProperties.getProperty(propKey)?.takeIf { it.isNotBlank() })?.trim()
+
+val releaseStoreFilePath = signingValue("storeFile", "PAISABACHAO_STORE_FILE")
+val releaseStorePassword = signingValue("storePassword", "PAISABACHAO_STORE_PASSWORD")
+val releaseKeyAlias = signingValue("keyAlias", "PAISABACHAO_KEY_ALIAS")
+val releaseKeyPassword = signingValue("keyPassword", "PAISABACHAO_KEY_PASSWORD")
+val releaseStoreFile = releaseStoreFilePath?.let { path ->
+    val candidate = file(path)
+    if (candidate.isAbsolute) candidate else rootProject.file(path)
+}
+val hasReleaseSigning =
+    releaseStoreFile != null &&
+        releaseStoreFile.isFile &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+val anySigningInputPresent = listOf(
+    releaseStoreFilePath,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).any { !it.isNullOrBlank() }
+
+if (anySigningInputPresent && !hasReleaseSigning) {
+    logger.warn(
+        "PaisaBachao: release signing inputs are incomplete or the keystore file was not found; release artifacts will remain unsigned.",
+    )
 }
 
 android {
@@ -18,7 +58,7 @@ android {
     defaultConfig {
         applicationId = "in.paisabachao.app"
         minSdk = 24
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 1
         versionName = "3.0.0"
 
@@ -32,8 +72,22 @@ android {
         buildConfig = true
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

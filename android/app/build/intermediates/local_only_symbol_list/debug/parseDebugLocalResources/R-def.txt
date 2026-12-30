@@ -1,5 +1,7 @@
 R_DEF: Internal format may change without notice
 local
+color pb_nav_bar_bg
+color pb_status_bar_bg
 drawable ic_launcher_background
 drawable ic_launcher_foreground
 mipmap ic_launcher

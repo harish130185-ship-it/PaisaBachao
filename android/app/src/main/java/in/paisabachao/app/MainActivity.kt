@@ -5,21 +5,32 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONArray
 import org.json.JSONObject
@@ -66,14 +77,102 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        val isDarkMode =
+            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = if (isDarkMode) {
+                SystemBarStyle.dark(Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+            },
+        )
         super.onCreate(savedInstanceState)
         store = SuggestionStore(this)
 
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         WebView.setWebContentsDebuggingEnabled(isDebuggable)
 
+        val statusBarBg = ContextCompat.getColor(this, R.color.pb_status_bar_bg)
+        val navBarBg = ContextCompat.getColor(this, R.color.pb_nav_bar_bg)
+
+        val rootLayout = FrameLayout(this).apply {
+            setBackgroundColor(navBarBg)
+        }
+        val contentContainer = FrameLayout(this).apply {
+            setBackgroundColor(navBarBg)
+        }
         webView = WebView(this)
-        setContentView(webView)
+        contentContainer.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        val statusBarScrim = View(this).apply {
+            setBackgroundColor(statusBarBg)
+        }
+        val navBarScrim = View(this).apply {
+            setBackgroundColor(navBarBg)
+        }
+        rootLayout.addView(
+            contentContainer,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        rootLayout.addView(
+            statusBarScrim,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                Gravity.TOP,
+            ),
+        )
+        rootLayout.addView(
+            navBarScrim,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                Gravity.BOTTOM,
+            ),
+        )
+        setContentView(rootLayout)
+
+        WindowCompat.getInsetsController(window, rootLayout).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = !isDarkMode
+        }
+
+        // Android 15/16 edge-to-edge: pad WebView strictly for system bars, display cutouts,
+        // and IME keyboard height, and consume insets so CSS env(safe-area-inset-*) never double-pads.
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            val imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime())
+            val bottomInset = maxOf(bars.bottom, ime.bottom)
+
+            contentContainer.setPadding(bars.left, bars.top, bars.right, bottomInset)
+
+            val statusLp = statusBarScrim.layoutParams as FrameLayout.LayoutParams
+            if (statusLp.height != bars.top) {
+                statusLp.height = bars.top
+                statusBarScrim.layoutParams = statusLp
+            }
+            val navScrimHeight = if (imeVisible) 0 else bars.bottom
+            val navLp = navBarScrim.layoutParams as FrameLayout.LayoutParams
+            if (navLp.height != navScrimHeight) {
+                navLp.height = navScrimHeight
+                navBarScrim.layoutParams = navLp
+            }
+
+            WindowInsetsCompat.CONSUMED
+        }
 
         val assetLoader = WebViewAssetLoader.Builder()
             .setDomain(APP_HOST)

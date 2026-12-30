@@ -11,4 +11,10 @@ android/.gradle
 android/build
 android/app/build
 android/local.properties
+android/keystore.properties
+android/signing.properties
+*.jks
+*.keystore
+*.aab
+*.apk
 android/app/src/main/assets/www

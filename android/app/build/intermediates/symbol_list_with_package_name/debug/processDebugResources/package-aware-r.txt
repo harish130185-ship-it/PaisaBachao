@@ -389,6 +389,8 @@ color material_grey_850
 color material_grey_900
 color notification_action_color_filter
 color notification_icon_bg_color
+color pb_nav_bar_bg
+color pb_status_bar_bg
 color primary_dark_material_dark
 color primary_dark_material_light
 color primary_material_dark

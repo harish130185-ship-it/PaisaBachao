@@ -6,7 +6,7 @@
 
     <uses-sdk
         android:minSdkVersion="24"
-        android:targetSdkVersion="35" />
+        android:targetSdkVersion="36" />
 
     <!-- Least privilege: NO SMS, NO contacts, NO location permissions requested -->
     <uses-permission android:name="android.permission.INTERNET" />
