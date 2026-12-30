@@ -23,6 +23,7 @@ export type VoiceDateSource =
 
 export interface VoiceTransactionDraft {
   id: string;
+  batchId?: string;
   clientMutationId?: string;
   kind: VoiceDraftKind;
   description: string;
@@ -73,7 +74,35 @@ export type VoiceParseResult =
 const DEVANAGARI_DIGITS = '०१२३४५६७८९';
 const GUJARATI_DIGITS = '૦૧૨૩૪૫૬૭૮૯';
 
-function normalizeIndicDigits(input: string): string {
+let voiceBatchCounter = 0;
+
+/**
+ * Generates a collision-resistant, reload-safe ID for a voice utterance batch.
+ * Never resets to a colliding value (like `u-1` / `u-2`) after reload or remount.
+ */
+export function createVoiceBatchId(prefix = 'vb'): string {
+  voiceBatchCounter += 1;
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}-${Date.now().toString(36)}-${voiceBatchCounter.toString(36)}-${rand}`;
+}
+
+function makeDraftIds(idPrefix: string, suffix: string | number): {
+  id: string;
+  batchId: string;
+  clientMutationId: string;
+} {
+  const id = `${idPrefix}-${suffix}`;
+  return {
+    id,
+    batchId: idPrefix,
+    clientMutationId: `voice-mut-${id}`,
+  };
+}
+
+export function normalizeIndicDigits(input: string): string {
   let out = input;
   for (let i = 0; i < 10; i += 1) {
     out = out.replaceAll(DEVANAGARI_DIGITS[i]!, String(i));
@@ -518,7 +547,7 @@ export function parseVoiceUtterance(params: {
   const raw = (params.transcript || '').trim();
   if (!raw) return { status: 'empty' };
 
-  const idPrefix = params.idPrefix || `v-${Date.now()}`;
+  const idPrefix = params.idPrefix || createVoiceBatchId();
   const detectedLanguage = detectLanguageHint(raw);
   const referenceToday = params.referenceToday || todayIso(DEFAULT_TIMEZONE);
   const normalized = normalizeSpokenIndianNumbers(raw);
@@ -565,7 +594,7 @@ export function parseVoiceUtterance(params: {
         totalAmount: amt.amount,
         drafts: [
           {
-            id: `v-rec-${Date.now()}`,
+            ...makeDraftIds(idPrefix, 'rec-0'),
             kind: 'recurring',
             description: desc,
             amount: amt.amount,
@@ -606,7 +635,7 @@ export function parseVoiceUtterance(params: {
         totalAmount: amt.amount,
         drafts: [
           {
-            id: `v-atm-${Date.now()}`,
+            ...makeDraftIds(idPrefix, 'atm-0'),
             kind: 'transfer',
             description: 'ATM Cash Withdrawal',
             amount: amt.amount,
@@ -642,7 +671,7 @@ export function parseVoiceUtterance(params: {
         totalAmount: amt.amount,
         drafts: [
           {
-            id: `v-trf-${Date.now()}`,
+            ...makeDraftIds(idPrefix, 'trf-0'),
             kind: 'transfer',
             description: `Transfer: ${fromHint} → ${toHint}`,
             amount: amt.amount,
@@ -678,7 +707,7 @@ export function parseVoiceUtterance(params: {
         totalAmount: amt.amount,
         drafts: [
           {
-            id: `v-loan-g-${Date.now()}`,
+            ...makeDraftIds(idPrefix, 'loan-g-0'),
             kind: 'loan_given',
             description: `Udhar given to ${person}`,
             amount: amt.amount,
@@ -711,7 +740,7 @@ export function parseVoiceUtterance(params: {
         totalAmount: amt.amount,
         drafts: [
           {
-            id: `v-loan-r-${Date.now()}`,
+            ...makeDraftIds(idPrefix, 'loan-r-0'),
             kind: 'loan_received',
             description: `Udhar received from ${person}`,
             amount: amt.amount,
@@ -745,7 +774,7 @@ export function parseVoiceUtterance(params: {
         totalAmount: amt.amount,
         drafts: [
           {
-            id: `v-repay-${Date.now()}`,
+            ...makeDraftIds(idPrefix, 'repay-0'),
             kind: 'loan_repayment',
             description: matched
               ? `Repayment from ${person} (Udhar balance ₹${(matched.principalAmount - matched.repaidAmount).toLocaleString('en-IN')})`
@@ -852,10 +881,8 @@ export function parseVoiceUtterance(params: {
           : hasRealDesc && globalDateSource === 'kal_default_yesterday'
             ? 0.88
             : 0.65;
-    const draftId = `${idPrefix}-${i}`;
     drafts.push({
-      id: draftId,
-      clientMutationId: `voice-mut-${draftId}`,
+      ...makeDraftIds(idPrefix, i),
       kind: isIncome ? 'income' : 'expense',
       description,
       amount: amt.amount,

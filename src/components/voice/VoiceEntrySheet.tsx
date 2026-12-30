@@ -41,6 +41,7 @@ import {
   type VoiceSaveCommandAnalysis,
 } from '@/lib/voiceSaveCommand';
 import {
+  createVoiceBatchId,
   executeVoiceBatchSave,
   executeVoiceBatchUndo,
   VoiceSessionGuard,
@@ -288,6 +289,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   const activeNativeTokenRef = useRef<number | null>(null);
   const ttsResumeTimerRef = useRef<number | null>(null);
   const savingRef = useRef<boolean>(false);
+  const undoingRef = useRef<boolean>(false);
+  const lastSavedBatchIdRef = useRef<string | null>(null);
 
   const [uiState, setUiState] = useState<VoiceUiState>('ready');
   const [transcript, setTranscript] = useState('');
@@ -436,11 +439,19 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
 
   const triggerUndoWithRetry = useCallback(
     (recordsToUndo: SavedVoiceRecord[]) => {
-      if (recordsToUndo.length === 0) return;
+      const undoable = recordsToUndo.filter((r) => !r.wasDeduplicated);
+      if (undoable.length === 0 || undoingRef.current) {
+        if (recordsToUndo.length > 0 && undoable.length === 0) {
+          pushToast('Nothing new from this voice batch to undo.', 'info');
+        }
+        return;
+      }
+      const targetBatchId = undoable[0]?.batchId ?? null;
+      undoingRef.current = true;
       setUndoing(true);
       void (async () => {
         const res = await executeVoiceBatchUndo({
-          records: recordsToUndo,
+          records: undoable,
           deleteRecord: async (rec) => {
             if (rec.kind === 'income') return deleteIncome(rec.createdId);
             if (rec.kind === 'udhar') return deleteUdharEntry(rec.createdId);
@@ -454,16 +465,26 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
             return deleteExpense(rec.createdId);
           },
         });
+        undoingRef.current = false;
         setUndoing(false);
+        const isCurrentBatch =
+          !targetBatchId ||
+          lastSavedBatchIdRef.current === null ||
+          lastSavedBatchIdRef.current === targetBatchId;
         if (res.failedRecords.length === 0) {
-          setLastSavedRecords([]);
-          setSavedSummary('');
-          setAutoCorrectedNote('');
-          setSuggestedCmd(null);
-          setUiState('ready');
+          if (isCurrentBatch) {
+            lastSavedBatchIdRef.current = null;
+            setLastSavedRecords([]);
+            setSavedSummary('');
+            setAutoCorrectedNote('');
+            setSuggestedCmd(null);
+            setUiState('ready');
+          }
           pushToast(`Undo complete — reversed ${res.undoneCount} entry(s).`, 'info');
         } else {
-          setLastSavedRecords(res.failedRecords);
+          if (isCurrentBatch) {
+            setLastSavedRecords(res.failedRecords);
+          }
           pushToast(
             `Undid ${res.undoneCount}, failed ${res.failedRecords.length}: ${res.errors.join('; ')}`,
             'error',
@@ -503,11 +524,19 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       setSuggestedCmd(null);
       setAutoCorrectedNote(opts?.autoCorrectionNote ?? '');
 
+      const prevStates = prevStatesOverride ?? batchStatesRef.current;
+      const batchId =
+        items.find((d) => d.batchId)?.batchId ||
+        Object.values(prevStates).find((s) => s.batchId)?.batchId ||
+        createVoiceBatchId();
+
       const result = await executeVoiceBatchSave({
         drafts: items,
-        previousStates: prevStatesOverride ?? batchStatesRef.current,
+        batchId,
+        previousStates: prevStates,
         handlers: {
           saveDraft: async (draft, clientMutationId) => {
+            const itemBatchId = draft.batchId || batchId;
             if (
               draft.kind === 'loan_given' ||
               draft.kind === 'loan_received' ||
@@ -521,6 +550,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                   ok: true,
                   record: {
                     draftId: draft.id,
+                    batchId: itemBatchId,
                     clientMutationId,
                     kind: draft.kind === 'recurring' ? 'recurring' : 'udhar',
                     createdId: draft.id,
@@ -548,6 +578,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                   ok: true,
                   record: {
                     draftId: draft.id,
+                    batchId: itemBatchId,
                     clientMutationId,
                     kind: 'udhar',
                     createdId: res.createdId,
@@ -555,6 +586,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                     label: draft.description,
                     category: draft.category,
                     savedOffline: Boolean(res.savedOffline),
+                    wasDeduplicated: Boolean(res.deduplicated),
                   },
                 };
               }
@@ -571,6 +603,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                     ok: true,
                     record: {
                       draftId: draft.id,
+                      batchId: itemBatchId,
                       clientMutationId,
                       kind: 'udhar_repayment',
                       createdId: res.createdId || draft.matchedUdharId,
@@ -579,6 +612,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                       label: draft.description,
                       category: draft.category,
                       savedOffline: Boolean(res.savedOffline),
+                      wasDeduplicated: Boolean(res.deduplicated),
                     },
                   };
                 }
@@ -604,6 +638,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                   ok: true,
                   record: {
                     draftId: draft.id,
+                    batchId: itemBatchId,
                     clientMutationId,
                     kind: 'expense',
                     createdId: res.createdId,
@@ -611,6 +646,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                     label: draft.description,
                     category: 'Udhar',
                     savedOffline: Boolean(res.savedOffline),
+                    wasDeduplicated: Boolean(res.deduplicated),
                   },
                 };
               }
@@ -636,6 +672,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                   ok: true,
                   record: {
                     draftId: draft.id,
+                    batchId: itemBatchId,
                     clientMutationId,
                     kind: 'recurring',
                     createdId: res.createdId,
@@ -643,6 +680,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                     label: draft.description,
                     category: draft.category,
                     savedOffline: Boolean(res.savedOffline),
+                    wasDeduplicated: Boolean(res.deduplicated),
                   },
                 };
               }
@@ -665,6 +703,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                 ok: true,
                 record: {
                   draftId: draft.id,
+                  batchId: itemBatchId,
                   clientMutationId,
                   kind: 'income',
                   createdId: res.createdId,
@@ -672,6 +711,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                   label: draft.description || 'Salary',
                   category: 'Income',
                   savedOffline: Boolean(res.savedOffline),
+                  wasDeduplicated: Boolean(res.deduplicated),
                 },
               };
             }
@@ -714,6 +754,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
               ok: true,
               record: {
                 draftId: draft.id,
+                batchId: itemBatchId,
                 clientMutationId,
                 kind: 'expense',
                 createdId: res.createdId,
@@ -721,6 +762,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                 label: draft.description || draft.category,
                 category: draft.category || 'Other',
                 savedOffline: Boolean(res.savedOffline),
+                wasDeduplicated: Boolean(res.deduplicated),
               },
             };
           },
@@ -730,6 +772,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       setBatchStates(result.itemStates);
       savingRef.current = false;
       setSaving(false);
+
+      const undoableRecords = result.savedRecords.filter((r) => !r.wasDeduplicated);
 
       if (result.failedCount > 0) {
         // Keep failed draft(s) in Review with actual error status so Retry uses the same clientMutationId
@@ -742,14 +786,15 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
         setUiState('review');
         // Keep ONLY failed items selected so Retry never touches already-saved items
         setSelectedIds(new Set(result.failedDrafts.map((d) => d.id)));
-        if (result.savedRecords.length > 0) {
-          setLastSavedRecords(result.savedRecords);
+        if (undoableRecords.length > 0) {
+          lastSavedBatchIdRef.current = result.batchId;
+          setLastSavedRecords(undoableRecords);
           pushToast(
-            `Partially saved ${result.savedRecords.length} entry(s). Retry remaining ${result.failedCount}.`,
+            `Partially saved ${undoableRecords.length} entry(s). Retry remaining ${result.failedCount}.`,
             'error',
             {
               label: 'Undo saved',
-              onClick: () => triggerUndoWithRetry(result.savedRecords),
+              onClick: () => triggerUndoWithRetry(undoableRecords),
             },
           );
         }
@@ -766,7 +811,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
           : `${result.savedRecords.length} entries • ${formatMoneyClean(totalSaved, currency)} (${result.savedRecords.map((r) => r.label).join(', ')})${offlineNote}`;
 
       setSavedSummary(summary);
-      setLastSavedRecords(result.savedRecords);
+      lastSavedBatchIdRef.current = result.batchId;
+      setLastSavedRecords(undoableRecords);
       setUiState('saved');
       setDrafts([]);
       setSelectedIds(new Set());
@@ -776,10 +822,10 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       pushToast(
         `${copy.savedTitle} ${summary}${autoSuffix}`,
         'success',
-        result.savedRecords.length > 0
+        undoableRecords.length > 0
           ? {
               label: 'Undo',
-              onClick: () => triggerUndoWithRetry(result.savedRecords),
+              onClick: () => triggerUndoWithRetry(undoableRecords),
             }
           : undefined,
       );
@@ -898,12 +944,13 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
           accounts: data.accounts,
           udharEntries: data.udharEntries,
           merchantCategoryRules: data.merchantCategoryRules,
-          idPrefix: opts?.sessionToken ? `u-${opts.sessionToken}` : undefined,
+          idPrefix: createVoiceBatchId(),
         });
         if (negParse.status === 'ok' && negParse.drafts.length > 0) {
           setDrafts(negParse.drafts);
           setSelectedIds(new Set(negParse.drafts.map((d) => d.id)));
           setBatchStates({});
+          lastSavedBatchIdRef.current = null;
           setLastSavedRecords([]);
           setEditingId(null);
           setUiState('review');
@@ -938,7 +985,7 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
         accounts: data.accounts,
         udharEntries: data.udharEntries,
         merchantCategoryRules: data.merchantCategoryRules,
-        idPrefix: opts?.sessionToken ? `u-${opts.sessionToken}` : undefined,
+        idPrefix: createVoiceBatchId(),
       });
 
       if (parsed.status === 'empty') {
@@ -1000,12 +1047,13 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       setDrafts(parsed.drafts);
       setSelectedIds(new Set(parsed.drafts.map((d) => d.id)));
       setBatchStates({});
+      lastSavedBatchIdRef.current = null;
       setLastSavedRecords([]);
       setEditingId(null);
       if (cmdAnalysis.suggestedCorrection) {
         setSuggestedCmd(cmdAnalysis.suggestedCorrection);
       }
-      if (cmdAnalysis.intent === 'save' && decision.action === 'review') {
+      if ((cmdAnalysis.intent === 'save' || cmdAnalysis.reviewReason) && decision.action === 'review') {
         setNoticeMsg(
           correctionNote ? `${correctionNote} — ${decision.reason}` : decision.reason,
         );
@@ -1246,10 +1294,14 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     activeNativeTokenRef.current = null;
     handledSessionTokenRef.current = null;
     savingRef.current = false;
+    undoingRef.current = false;
+    lastSavedBatchIdRef.current = null;
     setTranscript('');
     setInterimText('');
     setErrorMsg('');
     setNoticeMsg('');
+    setAutoCorrectedNote('');
+    setSuggestedCmd(null);
     setDrafts([]);
     setBatchStates({});
     setSelectedIds(new Set());
@@ -1932,10 +1984,13 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                 setDrafts([]);
                 setSelectedIds(new Set());
                 setBatchStates({});
+                lastSavedBatchIdRef.current = null;
                 setLastSavedRecords([]);
                 setCommandResult(null);
                 setErrorMsg('');
                 setNoticeMsg('');
+                setAutoCorrectedNote('');
+                setSuggestedCmd(null);
                 setSavedSummary('');
                 if (engineKind !== 'manual_only') startListening();
                 else setUiState('ready');

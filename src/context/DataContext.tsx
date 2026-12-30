@@ -1437,7 +1437,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const mutId = income.clientMutationId || `inc-${uid()}`;
     const existingLocal = dataRef.current.incomes.find((i) => i.clientMutationId === mutId);
     if (existingLocal) {
-      return { ok: true, createdId: existingLocal.id };
+      return { ok: true, createdId: existingLocal.id, deduplicated: true };
     }
     const entry: IncomeEntry = { ...income, amount: cleanAmount, id: uid(), clientMutationId: mutId };
     return runCloudOp({
@@ -3630,6 +3630,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       const id = uid();
       const mutationId = entry.clientMutationId || `udhar-${id}`;
+      const existingUdhar = (dataRef.current.udharEntries ?? []).find(
+        (u) => u.clientMutationId && u.clientMutationId === mutationId,
+      );
+      if (existingUdhar) {
+        return { ok: true, createdId: existingUdhar.id, deduplicated: true };
+      }
       const nowIso = new Date().toISOString();
       const prevUdhar = dataRef.current.udharEntries ?? [];
       const created: UdharEntry = {
@@ -3800,6 +3806,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (rule: Omit<RecurringRule, 'id'>): Promise<MutationResult> => {
       const id = uid();
       const mutationId = rule.clientMutationId || `rec-${id}`;
+      const existingRule = (dataRef.current.recurringRules ?? []).find(
+        (r) => r.clientMutationId && r.clientMutationId === mutationId,
+      );
+      if (existingRule) {
+        return { ok: true, createdId: existingRule.id, deduplicated: true };
+      }
       const nowIso = new Date().toISOString();
       const prevRules = dataRef.current.recurringRules ?? [];
       const created: RecurringRule = {

@@ -10,7 +10,12 @@ import {
 
 const REF_TODAY = '2026-12-29';
 
-function evalUtterance(rawText: string, alternatives?: string[], voiceSaveOnCommand = true) {
+function evalUtterance(
+  rawText: string,
+  alternatives?: string[],
+  voiceSaveOnCommand = true,
+  quickVoiceSave = false,
+) {
   const command = analyzeVoiceSaveCommandWithAlternatives(rawText, alternatives);
   const parseResult = parseVoiceUtterance({
     transcript: command.cleanedText || rawText,
@@ -22,7 +27,7 @@ function evalUtterance(rawText: string, alternatives?: string[], voiceSaveOnComm
     parseResult,
     rawText,
     voiceSaveOnCommand,
-    quickVoiceSave: false,
+    quickVoiceSave,
     isInterim: false,
   });
   return { command, parseResult, decision };
@@ -187,5 +192,92 @@ describe('Voice smart on-device auto-correct', () => {
     );
     expect(mainKt).toContain('EXTRA_MAX_RESULTS, 5');
     expect(mainKt).toContain('put("alternatives", JSONArray(alternatives))');
+  });
+
+  it('REGRESSION: never auto-saves when an alternative changes amount, type, date, category, or description', () => {
+    const cases: Array<[string, string[], string]> = [
+      // Amount changes (digits, spoken words, extra item)
+      ['500 petrol sev', ['500 petrol sev', '5000 petrol save'], 'digit amount change (fuzzy primary)'],
+      ['500 petrol', ['500 petrol', '5000 petrol save'], 'digit amount change (no cmd primary)'],
+      ['paanch sau petrol sev', ['paanch sau petrol sev', 'chhe sau petrol save'], 'spoken amount change'],
+      ['500 petrol sev', ['500 petrol sev', '500 petrol aur 200 chai save'], 'extra item & amount change'],
+      ['500 petrol sev', ['500 petrol sev', '5000 petrol'], 'non-save alt changes amount'],
+      // Income / expense type changes
+      ['500 salary sev', ['500 salary sev', '500 salary aayi save'], 'expense vs income cue added'],
+      ['500 bonus diya sev', ['500 bonus diya sev', '500 bonus aayi save'], 'expense flipped to income'],
+      ['500 petrol', ['500 petrol', '500 petrol salary aayi save'], 'income cue injected'],
+      ['500 salary sev', ['500 salary sev', '500 salary aayi'], 'non-save alt adds income cue'],
+      ['500 salary sev', ['500 salary sev', '500 salary diya'], 'non-save alt flips income to expense'],
+      // Date changes
+      ['500 petrol sev', ['500 petrol sev', 'kal 500 petrol save'], 'date added'],
+      ['kal 500 petrol sev', ['kal 500 petrol sev', 'aaj 500 petrol save'], 'yesterday flipped to today'],
+      ['500 petrol sev', ['500 petrol sev', 'tomorrow 500 petrol save'], 'future date injected'],
+      ['500 petrol sev', ['500 petrol sev', 'kal 500 petrol'], 'non-save alt changes date'],
+      // Category changes
+      ['500 petrol sev', ['500 petrol sev', '500 grocery save'], 'Fuel changed to Grocery'],
+      ['500 petrol', ['500 petrol', '500 medicine save'], 'Fuel changed to Medicine'],
+      // Description changes (EN / Hinglish / HI / GU)
+      ['500 petrol sev', ['500 petrol sev', '500 diesel save'], 'petrol changed to diesel'],
+      ['500 petrol', ['500 petrol', '500 diesel save'], 'petrol changed to diesel (no cmd primary)'],
+      ['62 nashta sev', ['62 nashta sev', '62 nasta save'], 'description spelling changed'],
+      ['500 petrol sev', ['500 petrol sev', '500 indian oil petrol save'], 'description expanded'],
+      ['500 पेट्रोल सेब', ['500 पेट्रोल सेब', '500 डीजल सेव'], 'Hindi description changed'],
+      ['ચા 20 શેવ કરો', ['ચા 20 શેવ કરો', 'કોફી 20 સેવ કરો'], 'Gujarati description changed'],
+      // Payment method change
+      ['500 petrol cash sev', ['500 petrol cash sev', '500 petrol upi save'], 'payment method changed'],
+      // Primary has NO Save/Add/Entry command word (must NOT invent save command)
+      ['500 petrol', ['500 petrol', '500 petrol save'], 'no command word in primary'],
+      ['petrol', ['petrol', 'save'], 'single non-command word vs save'],
+      ['500', ['500', 'save'], 'single amount vs save'],
+      // Mixed matching alt + conflicting alt MUST still block auto-save
+      ['500 petrol sev', ['500 petrol sev', '500 petrol save', '500 diesel save'], 'mixed matching + conflicting alt'],
+      ['500 petrol sev', ['500 petrol sev', '500 petrol save', '500 petrol save mat karo'], 'matching + negative alt'],
+      // Standalone fuzzy command vs non-command content alt
+      ['sev', ['sev', '500 petrol'], 'standalone fuzzy vs content alt'],
+    ];
+
+    for (const [primary, alts, label] of cases) {
+      const res = evalUtterance(primary, alts, true, false);
+      expect(res.command.intent, `${label}: ${primary}`).not.toBe('save');
+      expect(res.decision.action, `${label}: ${primary}`).toBe('review');
+    }
+
+    // Even when quickVoiceSave opt-in is ON, a conflicting alternative must force review
+    const quickBlocked = evalUtterance(
+      '500 petrol',
+      ['500 petrol', '500 diesel save'],
+      true,
+      true,
+    );
+    expect(quickBlocked.decision.action).toBe('review');
+
+    const quickAmountBlocked = evalUtterance(
+      '500 petrol sev',
+      ['500 petrol sev', '5000 petrol save'],
+      true,
+      true,
+    );
+    expect(quickAmountBlocked.decision.action).toBe('review');
+
+    // Valid command-spelling-only corrections (Save / Add / Entry) STILL auto-save
+    for (const [primary, alts, expectedHeard, expectedCorrected] of [
+      ['500 petrol ad', ['500 petrol ad', '500 petrol add'], 'ad', 'add'],
+      ['500 petrol entri', ['500 petrol entri', '500 petrol entry'], 'entri', 'entry'],
+      ['500 पेट्रोल सेब', ['500 पेट्रोल सेब', '500 पेट्रोल सेव'], 'सेब', 'सेव'],
+      ['ચા 20 શેવ કરો', ['ચા 20 શેવ કરો', 'ચા 20 સેવ કરો'], 'શેવ', 'સેવ'],
+      ['sev', ['sev', 'save'], 'sev', 'save'],
+    ] as const) {
+      const ok = evalUtterance(primary, [...alts], true, false);
+      expect(ok.command.intent, primary).toBe('save');
+      expect(ok.command.autoCorrection, primary).toEqual({
+        heard: expectedHeard,
+        correctedTo: expectedCorrected,
+        source: 'speech_alternative',
+        confidence: 'high',
+      });
+      if (primary !== 'sev') {
+        expect(ok.decision, primary).toEqual({ action: 'direct_save', reason: 'voice_command' });
+      }
+    }
   });
 });

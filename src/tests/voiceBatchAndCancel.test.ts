@@ -1,11 +1,16 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { syncAddExpense } from '@/lib/expenseSync';
 import {
+  createVoiceBatchId,
   executeVoiceBatchSave,
   executeVoiceBatchUndo,
   VoiceSessionGuard,
   type SavedVoiceRecord,
 } from '@/lib/voiceBatchManager';
-import type { VoiceTransactionDraft } from '@/lib/voiceParser';
+import { parseVoiceUtterance, type VoiceTransactionDraft } from '@/lib/voiceParser';
+import type { ExpenseEntry } from '@/types/domain';
 
 function makeDraft(id: string, kind: VoiceTransactionDraft['kind'], amount: number, description: string): VoiceTransactionDraft {
   return {
@@ -152,5 +157,188 @@ describe('Voice batch save, retry, mixed/income Undo, and late callback guard', 
     expect(s2).not.toBe(s1);
     expect(guard.isActive(token1)).toBe(false);
     expect(guard.isActive(s2)).toBe(true);
+  });
+
+  it('REGRESSION: generates unique batch/item IDs across reload and Undo deletes only the new entry', async () => {
+    let expenses: ExpenseEntry[] = [];
+    let cloudSeq = 0;
+    const cloud = {
+      insertExpense: async () => {
+        cloudSeq += 1;
+        return { id: `cloud-exp-${cloudSeq}`, error: null };
+      },
+      updateExpense: async () => ({ updated: true, error: null }),
+      deleteExpense: async () => ({ deleted: true, error: null }),
+    };
+
+    const saveDraftToLedger = async (draft: VoiceTransactionDraft, mutId: string) => {
+      const res = await syncAddExpense({
+        entry: {
+          id: `offline-${draft.id}`,
+          clientMutationId: mutId,
+          description: draft.description,
+          amount: draft.amount,
+          category: draft.category,
+          memberLabel: 'Me',
+          date: draft.date,
+          visibility: 'private',
+          isRecurring: false,
+          paymentMethod: draft.paymentMethod,
+          transactionType: 'expense',
+        },
+        userId: 'user-1',
+        familyGroupId: null,
+        cloud,
+        applyState: (updater) => {
+          expenses = updater(expenses);
+        },
+        persistGuest: () => {},
+      });
+      if (!res.ok || !res.createdId) return { ok: false, error: res.error };
+      return {
+        ok: true,
+        record: {
+          draftId: draft.id,
+          batchId: draft.batchId,
+          clientMutationId: mutId,
+          kind: 'expense' as const,
+          createdId: res.createdId,
+          amount: draft.amount,
+          label: draft.description,
+          category: draft.category,
+          wasDeduplicated: Boolean(res.deduplicated),
+        },
+      };
+    };
+
+    // Session before reload (sessionToken resets to 1 -> 2 on reload!)
+    const guardBeforeReload = new VoiceSessionGuard();
+    guardBeforeReload.openSession(); // 1
+    const preToken = guardBeforeReload.openSession(); // 2
+    expect(preToken).toBe(2);
+
+    const parsedBefore = parseVoiceUtterance({
+      transcript: '62 nashta',
+      referenceToday: '2026-12-30',
+      idPrefix: createVoiceBatchId(),
+    });
+    expect(parsedBefore.status).toBe('ok');
+    if (parsedBefore.status !== 'ok') return;
+
+    const batchBefore = await executeVoiceBatchSave({
+      drafts: parsedBefore.drafts,
+      handlers: { saveDraft: saveDraftToLedger },
+    });
+    expect(batchBefore.savedCount).toBe(1);
+    expect(expenses).toHaveLength(1);
+    const oldEntryId = expenses[0]!.id;
+
+    // Simulate FULL PAGE RELOAD: brand-new VoiceSessionGuard resets sessionToken to 0 -> 1 -> 2
+    const guardAfterReload = new VoiceSessionGuard();
+    guardAfterReload.openSession(); // 1
+    const postToken = guardAfterReload.openSession(); // 2 (SAME numeric token as pre-reload!)
+    expect(postToken).toBe(preToken);
+
+    const parsedAfter = parseVoiceUtterance({
+      transcript: '500 petrol',
+      referenceToday: '2026-12-30',
+      idPrefix: createVoiceBatchId(),
+    });
+    expect(parsedAfter.status).toBe('ok');
+    if (parsedAfter.status !== 'ok') return;
+
+    // Unique batchId, draft.id, and clientMutationId even though sessionToken repeated!
+    expect(parsedAfter.drafts[0]!.batchId).toBeTruthy();
+    expect(parsedAfter.drafts[0]!.batchId).not.toBe(parsedBefore.drafts[0]!.batchId);
+    expect(parsedAfter.drafts[0]!.id).not.toBe(parsedBefore.drafts[0]!.id);
+    expect(parsedAfter.drafts[0]!.clientMutationId).not.toBe(
+      parsedBefore.drafts[0]!.clientMutationId,
+    );
+
+    const batchAfter = await executeVoiceBatchSave({
+      drafts: parsedAfter.drafts,
+      handlers: { saveDraft: saveDraftToLedger },
+    });
+    expect(batchAfter.batchId).not.toBe(batchBefore.batchId);
+    expect(batchAfter.savedCount).toBe(1);
+    expect(batchAfter.savedRecords[0]!.wasDeduplicated).toBe(false);
+    expect(batchAfter.savedRecords[0]!.createdId).not.toBe(oldEntryId);
+    expect(expenses).toHaveLength(2);
+    expect(cloudSeq).toBe(2);
+
+    // Undo post-reload batch deletes ONLY the new ₹500 Petrol entry — pre-reload ₹62 Nashta stays intact!
+    const undoRes = await executeVoiceBatchUndo({
+      records: batchAfter.savedRecords,
+      deleteRecord: async (rec) => {
+        expenses = expenses.filter((e) => e.id !== rec.createdId);
+        return { ok: true };
+      },
+    });
+    expect(undoRes.undoneCount).toBe(1);
+    expect(undoRes.skippedDeduplicatedCount).toBe(0);
+    expect(expenses).toHaveLength(1);
+    expect(expenses[0]!.id).toBe(oldEntryId);
+    expect(expenses[0]!.description).toBe('Nashta');
+    expect(expenses[0]!.amount).toBe(62);
+
+    // Repeating an identical mutationId marks deduplicated and Undo MUST NOT delete the existing record
+    const dupRetry = await saveDraftToLedger(
+      parsedBefore.drafts[0]!,
+      parsedBefore.drafts[0]!.clientMutationId!,
+    );
+    expect(dupRetry.ok).toBe(true);
+    expect(dupRetry.record?.wasDeduplicated).toBe(true);
+    const deletedOnDup: string[] = [];
+    const dupUndo = await executeVoiceBatchUndo({
+      records: [dupRetry.record!],
+      deleteRecord: async (rec) => {
+        deletedOnDup.push(rec.createdId);
+        return { ok: true };
+      },
+    });
+    expect(dupUndo.undoneCount).toBe(0);
+    expect(dupUndo.skippedDeduplicatedCount).toBe(1);
+    expect(deletedOnDup).toEqual([]);
+    expect(expenses).toHaveLength(1);
+
+    // Special draft kinds also get unique batchId, id, and clientMutationId on every parse
+    const specialTranscripts = [
+      'Har mahine 5 tarikh ko 12000 rent',
+      'ATM se 3000 nikale',
+      'SBI se HDFC mein 5000 transfer kiye',
+      'Ramesh ko 2000 udhar diye',
+      'Rajesh se 5000 udhar liye',
+      'Ramesh ne 500 wapas diye',
+    ];
+    const seenIds = new Set<string>();
+    const seenMutIds = new Set<string>();
+    const seenBatchIds = new Set<string>();
+    for (const phrase of specialTranscripts) {
+      const r1 = parseVoiceUtterance({ transcript: phrase, referenceToday: '2026-12-30' });
+      const r2 = parseVoiceUtterance({ transcript: phrase, referenceToday: '2026-12-30' });
+      expect(r1.status).toBe('ok');
+      expect(r2.status).toBe('ok');
+      if (r1.status !== 'ok' || r2.status !== 'ok') continue;
+      for (const d of [...r1.drafts, ...r2.drafts]) {
+        expect(d.batchId).toBeTruthy();
+        expect(d.clientMutationId).toBeTruthy();
+        expect(seenBatchIds.has(d.batchId!)).toBe(false);
+        expect(seenIds.has(d.id)).toBe(false);
+        expect(seenMutIds.has(d.clientMutationId!)).toBe(false);
+        seenBatchIds.add(d.batchId!);
+        seenIds.add(d.id);
+        seenMutIds.add(d.clientMutationId!);
+      }
+    }
+
+    // Verify VoiceEntrySheet no longer derives idPrefix from resettable sessionToken
+    const sheetSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/voice/VoiceEntrySheet.tsx'),
+      'utf8',
+    );
+    expect(sheetSrc).not.toContain('u-${opts.sessionToken}');
+    expect(sheetSrc).toContain('idPrefix: createVoiceBatchId()');
+    expect(sheetSrc).toContain('wasDeduplicated');
+    expect(sheetSrc).toContain('lastSavedBatchIdRef');
   });
 });

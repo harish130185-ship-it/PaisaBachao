@@ -15,6 +15,7 @@ export interface MutationResult {
   createdId?: string;
   savedOffline?: boolean;
   savedLocalOnly?: boolean;
+  deduplicated?: boolean;
   conflict?: boolean;
   error?: string;
 }
@@ -111,7 +112,7 @@ export async function syncAddExpense(params: {
   });
 
   if (duplicateExistingId) {
-    return { ok: true, createdId: duplicateExistingId };
+    return { ok: true, createdId: duplicateExistingId, deduplicated: true };
   }
 
   if (!userId || !cloud) {

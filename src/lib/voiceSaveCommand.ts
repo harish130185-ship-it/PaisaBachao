@@ -1,5 +1,10 @@
 import type { LanguageCode } from '@/types/domain';
-import type { VoiceParseResult, VoiceTransactionDraft } from './voiceParser';
+import {
+  normalizeIndicDigits,
+  parseVoiceUtterance,
+  type VoiceParseResult,
+  type VoiceTransactionDraft,
+} from './voiceParser';
 import { formatMoneyClean } from './format';
 
 export type VoiceSaveCommandIntent = 'none' | 'save' | 'negative' | 'question' | 'cancel';
@@ -26,6 +31,7 @@ export interface VoiceSaveCommandAnalysis {
   matchedPhrase?: string;
   autoCorrection?: VoiceCommandAutoCorrection;
   suggestedCorrection?: VoiceCommandSuggestion;
+  reviewReason?: string;
 }
 
 export type DirectSaveDecision =
@@ -449,13 +455,104 @@ function hasAmountAndItemWord(text: string): boolean {
   return (hasDigit || hasNumberWord) && hasItemWord;
 }
 
-function extractNumericSignature(text: string): string {
-  return (text.match(/\d+(?:[.,]\d+)?/g) ?? []).map((n) => n.replace(/,/g, '')).join('|');
+const ALTERNATIVE_CONFLICT_REASON =
+  'Alternative transcript differed in amount, type, date, category, or description — please review before saving.';
+
+const ALT_COMPARE_REF_DATE = '2026-01-15';
+
+function normalizeContentForComparison(text: string): string {
+  return normalizeIndicDigits(text || '')
+    .replace(/^[\s,.;:!।—–-]+|[\s,.;:!।—–-]+$/g, '')
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function getCommandFamilyFromTarget(word?: string): 'save' | 'add' | 'entry' | null {
+  if (!word) return null;
+  const firstToken = canonicalTokenForFuzzy(word.split(/\s+/)[0] ?? '');
+  if (!firstToken) return null;
+  if (
+    firstToken === 'save' ||
+    firstToken === 'सेव' ||
+    firstToken === 'સેવ' ||
+    FUZZY_SAVE_TOKENS.has(firstToken)
+  ) {
+    return 'save';
+  }
+  if (
+    firstToken === 'add' ||
+    firstToken === 'ऐड' ||
+    firstToken === 'एड' ||
+    firstToken === 'એડ' ||
+    FUZZY_ADD_TOKENS.has(firstToken)
+  ) {
+    return 'add';
+  }
+  if (
+    firstToken === 'entry' ||
+    firstToken === 'एंट्री' ||
+    firstToken === 'એન્ટ્રી' ||
+    FUZZY_ENTRY_TOKENS.has(firstToken)
+  ) {
+    return 'entry';
+  }
+  return null;
+}
+
+function getCommandFamilyFromMatchedPhrase(phrase?: string): 'save' | 'add' | 'entry' | null {
+  if (!phrase) return null;
+  const tokens = phrase
+    .split(/[\s,.;:!।—–-]+/)
+    .map((t) => canonicalTokenForFuzzy(t))
+    .filter(Boolean);
+  for (const tok of tokens) {
+    const fam = getCommandFamilyFromTarget(tok);
+    if (fam) return fam;
+  }
+  return null;
+}
+
+const ALT_COMPARE_DIRECTION_CUE_RE =
+  /\b(?:salary|income|bonus|received|credited|aaya|aayi|mila|mili|earned|pagar|spent|paid|kharch|kharcha|gaya|gaye|gayi|diya|diye|bhara|bought|liya|liye|refund|cashback|reimburs\w*)\b|वेतन|सैलरी|आय|मिला|मिली|પગાર|મળ્યા|खर्च|दिया|दिए|गए|भरा|ખર્ચ|આપ્યા|रिफंड|કેશબેક/gi;
+
+function buildDraftSemanticSignature(text: string): string {
+  const clean = normalizeContentForComparison(text);
+  if (!clean) return 'empty';
+  const parsed = parseVoiceUtterance({
+    transcript: clean,
+    referenceToday: ALT_COMPARE_REF_DATE,
+    idPrefix: 'alt-cmp',
+  });
+  if (parsed.status !== 'ok') {
+    return `status:${parsed.status}`;
+  }
+  const cueTokens = Array.from(clean.matchAll(ALT_COMPARE_DIRECTION_CUE_RE))
+    .map((m) => m[0]!.toLowerCase())
+    .sort()
+    .join(',');
+  const items = parsed.drafts.map((d) =>
+    [
+      d.kind,
+      d.amount.toFixed(2),
+      d.date,
+      d.dateSource ?? '',
+      d.category.toLowerCase(),
+      d.description.trim().toLowerCase(),
+      d.paymentMethod,
+      (d.personName ?? '').trim().toLowerCase(),
+      (d.accountHint ?? '').trim().toLowerCase(),
+      (d.toAccountHint ?? '').trim().toLowerCase(),
+    ].join('|'),
+  );
+  return `ok:${cueTokens}:${items.join('||')}`;
 }
 
 function extractChangedTokenPair(
   heardRaw: string,
   correctedRaw: string,
+  fallback?: { heard: string; correctedTo: string },
 ): { heard: string; correctedTo: string } {
   const a = heardRaw.split(/\s+/).filter(Boolean);
   const b = correctedRaw.split(/\s+/).filter(Boolean);
@@ -473,7 +570,7 @@ function extractChangedTokenPair(
       return { heard: diffs[0]!.from, correctedTo: diffs[0]!.to };
     }
   }
-  return { heard: heardRaw, correctedTo: correctedRaw };
+  return fallback ?? { heard: heardRaw, correctedTo: correctedRaw };
 }
 
 function tryAutoCorrectSaveCommand(raw: string): VoiceSaveCommandAnalysis | null {
@@ -804,8 +901,9 @@ export function analyzeVoiceSaveCommand(rawTranscript: string): VoiceSaveCommand
 
 /**
  * Checks the primary speech transcript AND secondary recognition hypotheses (alternatives).
- * If primary missed the command or only matched via fuzzy correction, a matching exact "save"
- * alternative (with identical numeric amounts) is promoted safely.
+ * Auto-correction ONLY fixes the spelling of a Save/Add/Entry command word.
+ * Any alternative transcript that changes amount, income/expense type, date, category,
+ * description, or payment method is NEVER adopted and forces review instead of auto-saving.
  */
 export function analyzeVoiceSaveCommandWithAlternatives(
   primaryTranscript: string,
@@ -824,32 +922,101 @@ export function analyzeVoiceSaveCommandWithAlternatives(
     return primary;
   }
 
-  const primaryDigits = extractNumericSignature(primaryRaw);
+  const primaryCommandCorr = primary.autoCorrection ?? primary.suggestedCorrection;
+  const primaryHasCommandSpelling = Boolean(primaryCommandCorr);
+  const primaryFamily = getCommandFamilyFromTarget(primaryCommandCorr?.correctedTo);
+  const primaryContent = primary.autoCorrection
+    ? primary.cleanedText
+    : primary.suggestedCorrection
+      ? primary.suggestedCorrection.cleanedText
+      : primaryRaw;
+  const primaryContentNorm = normalizeContentForComparison(primaryContent);
+  const primarySemanticSig = buildDraftSemanticSignature(primaryContent);
+  const primaryStandalone = primary.autoCorrection
+    ? primary.isStandaloneCommand
+    : primary.suggestedCorrection
+      ? primary.suggestedCorrection.isStandaloneCommand
+      : false;
+
   const altList = (alternatives ?? [])
     .map((s) => (typeof s === 'string' ? s.trim() : ''))
     .filter((s) => s.length > 0 && s !== primaryRaw);
 
+  let promotedMatch: VoiceSaveCommandAnalysis | null = null;
+  let hasConflictingAlternative = false;
+
   for (const alt of altList) {
     const altAnalysis = analyzeVoiceSaveCommand(alt);
-    if (altAnalysis.intent === 'save' && !altAnalysis.autoCorrection) {
-      const altDigits = extractNumericSignature(altAnalysis.cleanedText || alt);
-      const amountsMatch = primaryDigits === altDigits;
-      const standaloneMatch =
-        primary.isStandaloneCommand && altAnalysis.isStandaloneCommand;
-      const primarySingleWord = primaryRaw.split(/\s+/).filter(Boolean).length === 1;
-      if (amountsMatch || standaloneMatch || (primarySingleWord && altAnalysis.isStandaloneCommand)) {
-        const pair = extractChangedTokenPair(primaryRaw, alt);
-        return {
-          ...altAnalysis,
-          autoCorrection: {
-            heard: pair.heard,
-            correctedTo: pair.correctedTo,
-            source: 'speech_alternative',
-            confidence: 'high',
-          },
-        };
+
+    if (
+      altAnalysis.intent === 'negative' ||
+      altAnalysis.intent === 'cancel' ||
+      altAnalysis.intent === 'question'
+    ) {
+      hasConflictingAlternative = true;
+      continue;
+    }
+
+    if (altAnalysis.intent === 'save') {
+      const altContentNorm = normalizeContentForComparison(altAnalysis.cleanedText);
+      const contentMatchesExactly = altContentNorm === primaryContentNorm;
+      const standaloneMatches = primaryStandalone && altAnalysis.isStandaloneCommand;
+
+      if (!contentMatchesExactly && !standaloneMatches) {
+        hasConflictingAlternative = true;
+        continue;
+      }
+
+      if (
+        !promotedMatch &&
+        !altAnalysis.autoCorrection &&
+        primaryHasCommandSpelling &&
+        primaryFamily
+      ) {
+        const altFamily = getCommandFamilyFromMatchedPhrase(altAnalysis.matchedPhrase);
+        if (altFamily === primaryFamily && (contentMatchesExactly || standaloneMatches)) {
+          const fallbackPair = primaryCommandCorr
+            ? {
+                heard: primaryCommandCorr.heard,
+                correctedTo: altAnalysis.matchedPhrase || primaryCommandCorr.correctedTo,
+              }
+            : undefined;
+          const pair = extractChangedTokenPair(primaryRaw, alt, fallbackPair);
+          promotedMatch = {
+            ...altAnalysis,
+            autoCorrection: {
+              heard: pair.heard,
+              correctedTo: pair.correctedTo,
+              source: 'speech_alternative',
+              confidence: 'high',
+            },
+          };
+        }
+      }
+      continue;
+    }
+
+    // Non-command alternative transcript: block auto-save if its parsed entry details differ
+    const altContentNorm = normalizeContentForComparison(altAnalysis.cleanedText || alt);
+    if (altContentNorm !== primaryContentNorm) {
+      const altSemanticSig = buildDraftSemanticSignature(altAnalysis.cleanedText || alt);
+      if (altSemanticSig !== primarySemanticSig) {
+        hasConflictingAlternative = true;
       }
     }
+  }
+
+  if (hasConflictingAlternative) {
+    return {
+      intent: 'none',
+      cleanedText: primary.autoCorrection ? primaryContent : primary.cleanedText,
+      isStandaloneCommand: false,
+      reviewReason: ALTERNATIVE_CONFLICT_REASON,
+    };
+  }
+
+  if (promotedMatch) {
+    return promotedMatch;
   }
 
   return primary;
@@ -931,6 +1098,13 @@ export function evaluateDirectSaveEligibility(params: {
     return {
       action: 'review',
       reason: 'Questions never save automatically.',
+    };
+  }
+
+  if (params.command.reviewReason) {
+    return {
+      action: 'review',
+      reason: params.command.reviewReason,
     };
   }
 

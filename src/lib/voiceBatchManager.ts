@@ -1,9 +1,12 @@
-import type { VoiceTransactionDraft } from './voiceParser';
+import { createVoiceBatchId, type VoiceTransactionDraft } from './voiceParser';
+
+export { createVoiceBatchId };
 
 export type SavedRecordKind = 'expense' | 'income' | 'udhar' | 'udhar_repayment' | 'recurring';
 
 export interface SavedVoiceRecord {
   draftId: string;
+  batchId?: string;
   clientMutationId: string;
   kind: SavedRecordKind;
   createdId: string;
@@ -11,6 +14,7 @@ export interface SavedVoiceRecord {
   label: string;
   category?: string;
   savedOffline?: boolean;
+  wasDeduplicated?: boolean;
   // Used to revert partial Udhar repayments accurately if Undo runs
   previousUdharId?: string;
   previousRepaidAmount?: number;
@@ -18,6 +22,7 @@ export interface SavedVoiceRecord {
 
 export interface BatchItemState {
   draftId: string;
+  batchId?: string;
   clientMutationId: string;
   status: 'pending' | 'saved' | 'failed';
   error?: string;
@@ -25,6 +30,7 @@ export interface BatchItemState {
 }
 
 export interface VoiceBatchResult {
+  batchId: string;
   savedRecords: SavedVoiceRecord[];
   failedDrafts: VoiceTransactionDraft[];
   itemStates: Record<string, BatchItemState>;
@@ -42,15 +48,21 @@ export interface VoiceSaveHandlers {
 
 /**
  * Executes a voice draft batch safely:
- * - Assigns stable per-item clientMutationId.
+ * - Assigns a unique batchId and stable per-item clientMutationId.
  * - Never re-saves drafts that already succeeded in an earlier attempt.
  * - Continues/reports exact per-item saved/failed status so Retry runs ONLY unsaved items.
  */
 export async function executeVoiceBatchSave(params: {
   drafts: VoiceTransactionDraft[];
+  batchId?: string;
   previousStates?: Record<string, BatchItemState>;
   handlers: VoiceSaveHandlers;
 }): Promise<VoiceBatchResult> {
+  const batchId =
+    params.batchId ||
+    params.drafts.find((d) => d.batchId)?.batchId ||
+    Object.values(params.previousStates ?? {}).find((s) => s.batchId)?.batchId ||
+    createVoiceBatchId();
   const itemStates: Record<string, BatchItemState> = { ...(params.previousStates ?? {}) };
   const savedRecords: SavedVoiceRecord[] = [];
   const failedDrafts: VoiceTransactionDraft[] = [];
@@ -60,6 +72,7 @@ export async function executeVoiceBatchSave(params: {
 
   for (const draft of params.drafts) {
     const prev = itemStates[draft.id];
+    const itemBatchId = prev?.batchId || draft.batchId || batchId;
     const clientMutationId = prev?.clientMutationId || draft.clientMutationId || `voice-mut-${draft.id}`;
 
     if (prev?.status === 'saved' && prev.savedRecord) {
@@ -70,19 +83,25 @@ export async function executeVoiceBatchSave(params: {
 
     const res = await params.handlers.saveDraft(draft, clientMutationId);
     if (res.ok && res.record) {
+      const normalizedRecord: SavedVoiceRecord = {
+        ...res.record,
+        batchId: res.record.batchId || itemBatchId,
+      };
       savedCount += 1;
-      savedRecords.push(res.record);
+      savedRecords.push(normalizedRecord);
       itemStates[draft.id] = {
         draftId: draft.id,
+        batchId: itemBatchId,
         clientMutationId,
         status: 'saved',
-        savedRecord: res.record,
+        savedRecord: normalizedRecord,
       };
     } else {
       failedCount += 1;
       failedDrafts.push(draft);
       itemStates[draft.id] = {
         draftId: draft.id,
+        batchId: itemBatchId,
         clientMutationId,
         status: 'failed',
         error: res.error || 'Could not save entry.',
@@ -91,6 +110,7 @@ export async function executeVoiceBatchSave(params: {
   }
 
   return {
+    batchId,
     savedRecords,
     failedDrafts,
     itemStates,
@@ -102,24 +122,31 @@ export async function executeVoiceBatchSave(params: {
 
 export interface VoiceUndoResult {
   undoneCount: number;
+  skippedDeduplicatedCount: number;
   failedRecords: SavedVoiceRecord[];
   errors: string[];
 }
 
 /**
- * Reverses ALL saved voice records (expenses, incomes, transfers, Udhar entries,
- * recurring rules) honestly. Any record whose reversal fails is returned for retry;
- * never reports false success.
+ * Reverses ALL saved voice records created by this batch (expenses, incomes, transfers,
+ * Udhar entries, recurring rules) honestly.
+ * - Never deletes pre-existing records flagged with `wasDeduplicated: true`.
+ * - Any record whose reversal fails is returned for retry; never reports false success.
  */
 export async function executeVoiceBatchUndo(params: {
   records: SavedVoiceRecord[];
   deleteRecord: (record: SavedVoiceRecord) => Promise<{ ok: boolean; error?: string }>;
 }): Promise<VoiceUndoResult> {
   let undoneCount = 0;
+  let skippedDeduplicatedCount = 0;
   const failedRecords: SavedVoiceRecord[] = [];
   const errors: string[] = [];
 
   for (const rec of params.records) {
+    if (rec.wasDeduplicated) {
+      skippedDeduplicatedCount += 1;
+      continue;
+    }
     try {
       const res = await params.deleteRecord(rec);
       if (res.ok) {
@@ -134,7 +161,7 @@ export async function executeVoiceBatchUndo(params: {
     }
   }
 
-  return { undoneCount, failedRecords, errors };
+  return { undoneCount, skippedDeduplicatedCount, failedRecords, errors };
 }
 
 /**
