@@ -3,6 +3,7 @@ package `in`.paisabachao.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -33,8 +34,8 @@ object AppNotificationManager {
     const val EXTRA_TARGET_ROUTE = "in.paisabachao.app.EXTRA_TARGET_ROUTE"
 
     private const val PREFS_NAME = "paisabachao_device_notifications"
-    private const val KEY_ALERTS_ENABLED = "alerts_enabled"
-    private const val KEY_HIDE_AMOUNTS = "hide_amounts"
+    private const val KEY_ALERTS_ENABLED_PREFIX = "alerts_enabled:"
+    private const val KEY_HIDE_AMOUNTS_PREFIX = "hide_amounts:"
     private const val KEY_ACTIVE_SCOPE_ID = "active_scope_id"
     private const val KEY_BILLS_PREFIX = "scheduled_bills:"
     private const val KEY_DELIVERED_PREFIX = "delivered_keys:"
@@ -60,6 +61,7 @@ object AppNotificationManager {
         ).apply {
             description = app.getString(R.string.notif_channel_bills_desc)
             enableVibration(true)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 
         val alertsChannel = NotificationChannel(
@@ -68,6 +70,7 @@ object AppNotificationManager {
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
             description = app.getString(R.string.notif_channel_alerts_desc)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 
         val draftsChannel = NotificationChannel(
@@ -76,6 +79,7 @@ object AppNotificationManager {
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
             description = app.getString(R.string.notif_channel_drafts_desc)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 
         nm.createNotificationChannel(billsChannel)
@@ -105,11 +109,19 @@ object AppNotificationManager {
     fun canPostNotifications(context: Context): Boolean =
         isRuntimePermissionGranted(context) && areSystemNotificationsEnabled(context)
 
-    fun isAlertsEnabled(context: Context): Boolean =
-        synchronized(lock) { prefs(context).getBoolean(KEY_ALERTS_ENABLED, true) }
+    fun isAlertsEnabled(context: Context): Boolean = synchronized(lock) {
+        val sp = prefs(context)
+        val activeScope = sp.getString(KEY_ACTIVE_SCOPE_ID, "") ?: ""
+        if (activeScope.isEmpty()) return@synchronized false
+        sp.getBoolean("$KEY_ALERTS_ENABLED_PREFIX$activeScope", true)
+    }
 
-    fun isHideAmounts(context: Context): Boolean =
-        synchronized(lock) { prefs(context).getBoolean(KEY_HIDE_AMOUNTS, false) }
+    fun isHideAmounts(context: Context): Boolean = synchronized(lock) {
+        val sp = prefs(context)
+        val activeScope = sp.getString(KEY_ACTIVE_SCOPE_ID, "") ?: ""
+        if (activeScope.isEmpty()) return@synchronized true
+        sp.getBoolean("$KEY_HIDE_AMOUNTS_PREFIX$activeScope", false)
+    }
 
     fun getActiveScopeId(context: Context): String =
         synchronized(lock) { prefs(context).getString(KEY_ACTIVE_SCOPE_ID, "") ?: "" }
@@ -125,18 +137,43 @@ object AppNotificationManager {
     }
 
     fun updateConfig(context: Context, scopeId: String, alertsEnabled: Boolean, hideAmounts: Boolean) {
+        val app = context.applicationContext
         val cleanScope = scopeId.trim().take(128)
+        val previousScope: String
+        val stalePostedIds: List<Int>
         synchronized(lock) {
-            prefs(context).edit()
+            val sp = prefs(app)
+            previousScope = sp.getString(KEY_ACTIVE_SCOPE_ID, "") ?: ""
+            stalePostedIds = if (previousScope.isNotEmpty() && previousScope != cleanScope) {
+                loadPostedIdsLocked(app, previousScope)
+            } else {
+                emptyList()
+            }
+            val editor = sp.edit()
                 .putString(KEY_ACTIVE_SCOPE_ID, cleanScope)
-                .putBoolean(KEY_ALERTS_ENABLED, alertsEnabled)
-                .putBoolean(KEY_HIDE_AMOUNTS, hideAmounts)
-                .commit()
+            if (cleanScope.isNotEmpty()) {
+                editor.putBoolean("$KEY_ALERTS_ENABLED_PREFIX$cleanScope", alertsEnabled)
+                editor.putBoolean("$KEY_HIDE_AMOUNTS_PREFIX$cleanScope", hideAmounts)
+            }
+            if (previousScope.isNotEmpty() && previousScope != cleanScope) {
+                editor.remove("$KEY_POSTED_IDS_PREFIX$previousScope")
+            }
+            editor.commit()
         }
-        if (cleanScope.isEmpty() || !alertsEnabled || !canPostNotifications(context)) {
-            cancelBillAlarm(context)
+        if (stalePostedIds.isNotEmpty()) {
+            val nm = NotificationManagerCompat.from(app)
+            for (id in stalePostedIds) {
+                try {
+                    nm.cancel(id)
+                } catch (_: Exception) {
+                    // ignore cancel failure
+                }
+            }
+        }
+        if (cleanScope.isEmpty() || !alertsEnabled || !canPostNotifications(app)) {
+            cancelBillAlarm(app)
         } else {
-            scheduleNextBillAlarm(context)
+            scheduleNextBillAlarm(app)
         }
     }
 
@@ -171,12 +208,22 @@ object AppNotificationManager {
         if (!isTest && !isAlertsEnabled(app)) return false
 
         val cleanDedupe = dedupeKey.trim().take(160)
+        val canPost = canPostNotifications(app)
+        val alertsEnabled = isAlertsEnabled(app)
         synchronized(lock) {
             val activeScope = prefs(app).getString(KEY_ACTIVE_SCOPE_ID, "") ?: ""
-            if (activeScope.isEmpty() || activeScope != cleanScope) return false
-            if (!isTest && cleanDedupe.isNotEmpty()) {
-                val delivered = loadDeliveredKeysLocked(app, cleanScope)
-                if (cleanDedupe in delivered) return false
+            val delivered = if (cleanScope.isNotEmpty()) loadDeliveredKeysLocked(app, cleanScope) else emptySet()
+            if (!BillReminderScheduler.shouldDeliverNotification(
+                    activeScopeId = activeScope,
+                    requestedScopeId = cleanScope,
+                    alertsEnabled = alertsEnabled,
+                    canPost = canPost,
+                    isTest = isTest,
+                    dedupeKey = cleanDedupe,
+                    deliveredKeys = delivered,
+                )
+            ) {
+                return false
             }
         }
 
@@ -205,30 +252,40 @@ object AppNotificationManager {
         } else {
             NotificationCompat.PRIORITY_DEFAULT
         }
+        val category = if (channelId == CHANNEL_BILLS) {
+            NotificationCompat.CATEGORY_REMINDER
+        } else {
+            NotificationCompat.CATEGORY_STATUS
+        }
         val hideAmounts = isHideAmounts(app)
+        val effectiveBody = if (hideAmounts && !isTest) {
+            BillReminderScheduler.redactFinancialDetail(cleanBody)
+        } else {
+            cleanBody
+        }
+        val publicText = BillReminderScheduler.publicLockscreenText(channelId)
+        val publicNotification = NotificationCompat.Builder(app, channelId)
+            .setSmallIcon(R.drawable.ic_stat_notification)
+            .setColor(BRAND_COLOR)
+            .setContentTitle(publicText.title)
+            .setContentText(publicText.body)
+            .setPriority(priority)
+            .setCategory(category)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
 
+        // Always protect financial notification content on the lock screen by default.
         val notification = NotificationCompat.Builder(app, channelId)
             .setSmallIcon(R.drawable.ic_stat_notification)
             .setColor(BRAND_COLOR)
             .setContentTitle(cleanTitle)
-            .setContentText(cleanBody)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanBody))
+            .setContentText(effectiveBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(effectiveBody))
             .setAutoCancel(true)
             .setPriority(priority)
-            .setCategory(
-                if (channelId == CHANNEL_BILLS) {
-                    NotificationCompat.CATEGORY_REMINDER
-                } else {
-                    NotificationCompat.CATEGORY_STATUS
-                },
-            )
-            .setVisibility(
-                if (hideAmounts) {
-                    NotificationCompat.VISIBILITY_PRIVATE
-                } else {
-                    NotificationCompat.VISIBILITY_PUBLIC
-                },
-            )
+            .setCategory(category)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
             .setContentIntent(contentIntent)
             .build()
 
@@ -305,7 +362,12 @@ object AppNotificationManager {
             delivered = loadDeliveredKeysLocked(app, scopeId)
         }
 
-        val dueAlerts = BillReminderScheduler.findDueAlerts(bills, nowMs, delivered)
+        val dueAlerts = BillReminderScheduler.findDueAlerts(
+            bills = bills,
+            nowMs = nowMs,
+            deliveredKeys = delivered,
+            hideAmounts = isHideAmounts(app),
+        )
         for (alert in dueAlerts) {
             showNotificationIfAllowed(
                 context = app,
@@ -394,7 +456,7 @@ object AppNotificationManager {
             }
         } else {
             val formatted = try {
-                val nf = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
+                val nf = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN"))
                 nf.format(draft.amount)
             } catch (_: Exception) {
                 String.format(Locale.US, "Rs %.2f", draft.amount)
@@ -430,6 +492,8 @@ object AppNotificationManager {
                 editor.remove("$KEY_BILLS_PREFIX$cleanScope")
                 editor.remove("$KEY_DELIVERED_PREFIX$cleanScope")
                 editor.remove("$KEY_POSTED_IDS_PREFIX$cleanScope")
+                editor.remove("$KEY_ALERTS_ENABLED_PREFIX$cleanScope")
+                editor.remove("$KEY_HIDE_AMOUNTS_PREFIX$cleanScope")
             }
             val active = prefs(app).getString(KEY_ACTIVE_SCOPE_ID, "") ?: ""
             if (cleanScope.isEmpty() || active == cleanScope) {

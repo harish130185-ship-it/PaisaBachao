@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { createClient } from '@supabase/supabase-js';
 import { env, isSupabaseAdminConfigured } from '../env.js';
+import { deleteUserStorageAndAccount } from '../lib/deleteAccount.js';
 import { requireSupabaseAuth, type AuthenticatedRequest } from '../middleware/auth.js';
 
 export const accountRouter = Router();
@@ -96,18 +97,10 @@ accountRouter.delete('/', requireSupabaseAuth, async (req: AuthenticatedRequest,
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  const { data: files } = await adminClient.storage.from('bill-uploads').list(user.id);
-  if (files && files.length > 0) {
-    await adminClient.storage
-      .from('bill-uploads')
-      .remove(files.map((file) => `${user.id}/${file.name}`));
+  try {
+    const result = await deleteUserStorageAndAccount(adminClient, user.id);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Account deletion failed' });
   }
-
-  const { error } = await adminClient.auth.admin.deleteUser(user.id);
-  if (error) {
-    res.status(500).json({ error: error.message });
-    return;
-  }
-
-  res.json({ deleted: true, userId: user.id });
 });

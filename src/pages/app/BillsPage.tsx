@@ -65,14 +65,14 @@ export const BillsPage: React.FC = () => {
     const next = await requestDeviceNotificationPermission();
     setNotifStatus(next);
     const allowed = next.permission === 'granted' && next.systemEnabled;
-    await updateProfile({
-      notifications: {
-        ...data.profile.notifications,
-        pushPermissionAsked: true,
-        pushEnabled: allowed,
-      },
-    });
     if (allowed && scopeId) {
+      await updateProfile({
+        notifications: {
+          ...data.profile.notifications,
+          pushPermissionAsked: true,
+          pushEnabled: true,
+        },
+      });
       await syncDeviceNotifications({
         scopeId,
         data: {
@@ -97,7 +97,7 @@ export const BillsPage: React.FC = () => {
     } else if (next.platform === 'android' && !next.systemEnabled) {
       pushToast('Please turn on notifications for PaisaBachao in Android Settings.', 'info');
     } else {
-      pushToast('In-app reminders remain active without notification permission.', 'info');
+      pushToast('In-app reminders remain active without notification permission on this device.', 'info');
     }
   };
 

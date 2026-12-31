@@ -207,6 +207,7 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
             <div className="font-semibold text-slate-900 dark:text-white">Legal & Trust</div>
             <ul className="space-y-1.5 text-slate-600 dark:text-slate-400">
               <li><Link to="/privacy" className="hover:text-brand-700">Privacy Policy</Link></li>
+              <li><Link to="/delete-account" className="hover:text-brand-700">Delete Account</Link></li>
               <li><Link to="/terms" className="hover:text-brand-700">Terms & Conditions</Link></li>
               <li><a href="/#faq" className="hover:text-brand-700">FAQ</a></li>
             </ul>

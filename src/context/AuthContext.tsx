@@ -11,6 +11,7 @@ import {
   resolveNativeCaptureScope,
   setAndroidActiveProfileScope,
 } from '@/lib/androidBridge';
+import { clearGuestLocalData } from '@/lib/accountDeletion';
 import { clearDeviceNotificationState } from '@/lib/deviceNotifications';
 import { resolveAuthRedirectUrls } from '@/lib/authRedirect';
 
@@ -87,8 +88,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (prevUserIdRef.current && !nextUserId) {
           clearAuthenticatedCachesOnSignOut();
           clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
+          clearDeviceNotificationState(prevUserIdRef.current);
         } else if (prevUserIdRef.current && nextUserId && prevUserIdRef.current !== nextUserId) {
           clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
+          clearDeviceNotificationState(prevUserIdRef.current);
         }
         prevUserIdRef.current = nextUserId;
         setSession(data.session ?? null);
@@ -120,8 +123,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (prevUserIdRef.current && !nextUserId) {
         clearAuthenticatedCachesOnSignOut();
         clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
+        clearDeviceNotificationState(prevUserIdRef.current);
       } else if (prevUserIdRef.current && nextUserId && prevUserIdRef.current !== nextUserId) {
         clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
+        clearDeviceNotificationState(prevUserIdRef.current);
       }
       prevUserIdRef.current = nextUserId;
       setSession(nextSession ?? null);
@@ -332,7 +337,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const deleteAccount = async () => {
     if (!supabase || !session?.access_token) {
-      localStorage.removeItem('paisabachao-v2-guest');
+      clearGuestLocalData();
       exitGuestMode();
       return;
     }

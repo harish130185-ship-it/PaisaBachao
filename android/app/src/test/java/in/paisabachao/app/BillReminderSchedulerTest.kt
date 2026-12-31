@@ -132,4 +132,145 @@ class BillReminderSchedulerTest {
         val expectedTomorrow = BillReminderScheduler.localMorningEpochMs("2026-12-31", ist, 9, 0)!!
         assertEquals(expectedTomorrow, next)
     }
+
+    @Test
+    fun publicLockscreenText_isGenericWithoutFinancialDetails() {
+        val billPublic = BillReminderScheduler.publicLockscreenText("pb_bill_reminders")
+        val draftPublic = BillReminderScheduler.publicLockscreenText("pb_payment_drafts")
+        val alertPublic = BillReminderScheduler.publicLockscreenText("pb_app_alerts")
+
+        listOf(billPublic, draftPublic, alertPublic).forEach { pub ->
+            assertEquals("PaisaBachao", pub.title)
+            assertFalse(pub.body.contains("₹"))
+            assertFalse(pub.body.contains("Rs", ignoreCase = true))
+            assertFalse(pub.body.contains(Regex("""\d""")))
+        }
+        assertTrue(billPublic.body.contains("Unlock", ignoreCase = true))
+        assertTrue(draftPublic.body.contains("Unlock", ignoreCase = true))
+        assertTrue(alertPublic.body.contains("Unlock", ignoreCase = true))
+    }
+
+    @Test
+    fun findDueAlerts_and_redactFinancialDetail_respectHideAmounts() {
+        val bills = listOf(
+            ScheduledBillItem(
+                id = "b1",
+                title = "BESCOM Bill",
+                detail = "Due 2026-12-30 • ₹1,250.00",
+                dueDate = "2026-12-30",
+                reminderDaysBefore = 3,
+                timezone = "Asia/Kolkata",
+            ),
+        )
+        val morningMs = BillReminderScheduler.localMorningEpochMs("2026-12-30", ist, 9, 5)!!
+        val hidden = BillReminderScheduler.findDueAlerts(bills, morningMs, emptySet(), hideAmounts = true)
+        assertEquals(1, hidden.size)
+        assertFalse(hidden[0].body.contains("1,250"))
+        assertFalse(hidden[0].body.contains("₹"))
+        assertTrue(hidden[0].body.contains("Due today (2026-12-30)"))
+
+        assertEquals(
+            "Due 2026-12-30 — tap to review.",
+            BillReminderScheduler.redactFinancialDetail("Due 2026-12-30 • ₹1,250.00"),
+        )
+        assertEquals(
+            "Tap to review in PaisaBachao.",
+            BillReminderScheduler.redactFinancialDetail("₹450.00 at Swiggy (PhonePe) — tap to review."),
+        )
+        assertEquals(
+            "Tap to review in PaisaBachao.",
+            BillReminderScheduler.redactFinancialDetail("90% of budget used."),
+        )
+        assertEquals(
+            "Due 2026-12-30 — tap to review.",
+            BillReminderScheduler.redactFinancialDetail("Due 2026-12-30 — tap to review."),
+        )
+    }
+
+    @Test
+    fun shouldDeliverNotification_enforcesScopePausePermissionAndDedupe() {
+        // Active, permitted, matching scope -> allowed
+        assertTrue(
+            BillReminderScheduler.shouldDeliverNotification(
+                activeScopeId = "user-a",
+                requestedScopeId = "user-a",
+                alertsEnabled = true,
+                canPost = true,
+                isTest = false,
+                dedupeKey = "bill:b1:2026-12-30",
+                deliveredKeys = emptySet(),
+            ),
+        )
+        // Signed out (empty active scope) -> blocked
+        assertFalse(
+            BillReminderScheduler.shouldDeliverNotification(
+                activeScopeId = "",
+                requestedScopeId = "user-a",
+                alertsEnabled = true,
+                canPost = true,
+                isTest = false,
+                dedupeKey = "bill:b1:2026-12-30",
+                deliveredKeys = emptySet(),
+            ),
+        )
+        // Account switch mismatch -> blocked
+        assertFalse(
+            BillReminderScheduler.shouldDeliverNotification(
+                activeScopeId = "user-b",
+                requestedScopeId = "user-a",
+                alertsEnabled = true,
+                canPost = true,
+                isTest = false,
+                dedupeKey = "bill:b1:2026-12-30",
+                deliveredKeys = emptySet(),
+            ),
+        )
+        // Paused -> regular alert blocked, manual test still allowed for matching scope with OS permission
+        assertFalse(
+            BillReminderScheduler.shouldDeliverNotification(
+                activeScopeId = "user-a",
+                requestedScopeId = "user-a",
+                alertsEnabled = false,
+                canPost = true,
+                isTest = false,
+                dedupeKey = "bill:b1:2026-12-30",
+                deliveredKeys = emptySet(),
+            ),
+        )
+        assertTrue(
+            BillReminderScheduler.shouldDeliverNotification(
+                activeScopeId = "user-a",
+                requestedScopeId = "user-a",
+                alertsEnabled = false,
+                canPost = true,
+                isTest = true,
+                dedupeKey = "test:1",
+                deliveredKeys = emptySet(),
+            ),
+        )
+        // OS permission revoked -> blocked even for test
+        assertFalse(
+            BillReminderScheduler.shouldDeliverNotification(
+                activeScopeId = "user-a",
+                requestedScopeId = "user-a",
+                alertsEnabled = true,
+                canPost = false,
+                isTest = true,
+                dedupeKey = "test:1",
+                deliveredKeys = emptySet(),
+            ),
+        )
+        // Already delivered today -> blocked
+        assertFalse(
+            BillReminderScheduler.shouldDeliverNotification(
+                activeScopeId = "user-a",
+                requestedScopeId = "user-a",
+                alertsEnabled = true,
+                canPost = true,
+                isTest = false,
+                dedupeKey = "bill:b1:2026-12-30",
+                deliveredKeys = setOf("bill:b1:2026-12-30"),
+            ),
+        )
+    }
 }

@@ -21,6 +21,11 @@ data class DueBillAlert(
     val diffDays: Int,
 )
 
+data class PublicNotificationText(
+    val title: String,
+    val body: String,
+)
+
 /**
  * Pure Kotlin bill reminder scheduling and validation helpers (API 24+ safe, zero java.time dependency).
  */
@@ -30,6 +35,67 @@ object BillReminderScheduler {
     private const val MIN_OVERDUE_DIFF_DAYS = -2
     private const val MILLIS_PER_DAY = 86_400_000L
     private val ISO_DATE_REGEX = Regex("""^(\d{4})-(\d{2})-(\d{2})$""")
+    private val CURRENCY_PATTERN = Regex("""(?:₹|\$|€|£|Rs\.?|INR)\s*[\d,]+(?:\.\d+)?|\d[\d,]*\.\d{2}""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Generic non-financial text shown on the lock screen (VISIBILITY_PRIVATE public version).
+     * Never includes amounts, merchant names, account details, or bill titles.
+     */
+    fun publicLockscreenText(channelId: String): PublicNotificationText = when (channelId) {
+        "pb_bill_reminders" -> PublicNotificationText(
+            title = "PaisaBachao",
+            body = "You have a bill reminder. Unlock to view details.",
+        )
+        "pb_payment_drafts" -> PublicNotificationText(
+            title = "PaisaBachao",
+            body = "New payment draft ready to review. Unlock to open.",
+        )
+        else -> PublicNotificationText(
+            title = "PaisaBachao",
+            body = "You have a new alert. Unlock to view details.",
+        )
+    }
+
+    /**
+     * Defense-in-depth redaction used when Hide Amounts is enabled so even stale queued text
+     * cannot display currency amounts in a notification shade.
+     */
+    fun redactFinancialDetail(detail: String): String {
+        val clean = detail.trim()
+        if (clean.isEmpty()) return "Tap to review in PaisaBachao."
+        if (!CURRENCY_PATTERN.containsMatchIn(clean) && !clean.contains('%')) {
+            return clean
+        }
+        val dateMatch = Regex("""\b\d{4}-\d{2}-\d{2}\b""").find(clean)?.value
+        return if (dateMatch != null) {
+            "Due $dateMatch — tap to review."
+        } else {
+            "Tap to review in PaisaBachao."
+        }
+    }
+
+    /**
+     * Centralized gating check for local notifications across pause, sign-out, account switch,
+     * device-local OS permission state, and per-day deduplication.
+     */
+    fun shouldDeliverNotification(
+        activeScopeId: String,
+        requestedScopeId: String,
+        alertsEnabled: Boolean,
+        canPost: Boolean,
+        isTest: Boolean,
+        dedupeKey: String,
+        deliveredKeys: Set<String>,
+    ): Boolean {
+        val active = activeScopeId.trim()
+        val requested = requestedScopeId.trim()
+        if (requested.isEmpty() || active.isEmpty() || active != requested) return false
+        if (!canPost) return false
+        if (!isTest && !alertsEnabled) return false
+        val cleanDedupe = dedupeKey.trim()
+        if (!isTest && cleanDedupe.isNotEmpty() && cleanDedupe in deliveredKeys) return false
+        return true
+    }
 
     fun sanitizeAppRoute(raw: String?): String {
         val clean = raw?.trim().orEmpty()
@@ -122,6 +188,7 @@ object BillReminderScheduler {
         bills: List<ScheduledBillItem>,
         nowMs: Long,
         deliveredKeys: Set<String>,
+        hideAmounts: Boolean = false,
     ): List<DueBillAlert> {
         val out = mutableListOf<DueBillAlert>()
         for (bill in bills) {
@@ -142,7 +209,9 @@ object BillReminderScheduler {
                 diffDays == 1 -> "Due tomorrow (${bill.dueDate})"
                 else -> "Due ${bill.dueDate}"
             }
-            val body = if (bill.detail.isNotBlank()) {
+            val body = if (hideAmounts) {
+                "$whenLabel — tap to review."
+            } else if (bill.detail.isNotBlank()) {
                 val tail = bill.detail.substringAfter("•", "").trim()
                 when {
                     tail.isNotEmpty() -> "$whenLabel • $tail"

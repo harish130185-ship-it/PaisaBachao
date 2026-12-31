@@ -11,6 +11,7 @@ import { hasOAuthCallbackParams } from '@/lib/authCallback';
 
 import { LandingPage } from '@/pages/public/LandingPage';
 import { AboutPage, ContactPage, PrivacyPage, TermsPage } from '@/pages/public/StaticPages';
+import { DeleteAccountPage } from '@/pages/public/DeleteAccountPage';
 import {
   AuthCallbackPage,
   ForgotPasswordPage,
@@ -123,6 +124,7 @@ export const App: React.FC = () => (
               <Route path="/about" element={<AboutPage />} />
               <Route path="/contact" element={<ContactPage />} />
               <Route path="/privacy" element={<PrivacyPage />} />
+              <Route path="/delete-account" element={<DeleteAccountPage />} />
               <Route path="/terms" element={<TermsPage />} />
 
               {/* Auth Routes */}

@@ -326,4 +326,81 @@ describe('Unified in-app alerts & mobile/browser notifications', () => {
     clearDeviceNotificationState('user-android');
     expect(clearCalls).toEqual(['user-android']);
   });
+
+  it('stops dispatch and clears scheduled bills when paused or OS permission is denied', async () => {
+    const configCalls: Array<[string, boolean, boolean]> = [];
+    const syncCalls: Array<[string, string]> = [];
+    const showCalls: string[] = [];
+
+    let permissionGranted = true;
+    vi.stubGlobal('window', {
+      PaisaBachaoAndroid: {
+        getBridgeInfo: () => JSON.stringify({ platform: 'android', version: 3 }),
+        getNotificationStatus: () =>
+          JSON.stringify({
+            supported: true,
+            permissionGranted,
+            systemNotificationsEnabled: permissionGranted,
+            alertsEnabled: true,
+            sdkInt: 36,
+          }),
+        setDeviceNotificationsConfig: (scopeId: string, enabled: boolean, hideAmounts: boolean) => {
+          configCalls.push([scopeId, enabled, hideAmounts]);
+          return true;
+        },
+        syncScheduledBillReminders: (scopeId: string, billsJson: string) => {
+          syncCalls.push([scopeId, billsJson]);
+          return true;
+        },
+        showLocalNotification: (_s: string, dedupeKey: string) => {
+          showCalls.push(dedupeKey);
+          return true;
+        },
+      },
+    });
+
+    const state = createDefaultAppState();
+    const today = todayIso(state.profile.timezone);
+    state.profile.hideAmounts = true;
+    state.profile.notifications.pushPermissionAsked = true;
+    state.profile.notifications.pushEnabled = false;
+    state.billReminders = [
+      {
+        id: 'gas-1',
+        title: 'Gas Cylinder',
+        category: 'Gas',
+        amount: 950,
+        dueDate: today,
+        frequency: 'monthly',
+        reminderDaysBefore: 3,
+        isPaid: false,
+        paymentHistory: [],
+      },
+    ];
+
+    // Paused -> config disabled, empty scheduled list, zero notifications posted
+    const pausedRes = await syncDeviceNotifications({
+      scopeId: 'user-paused',
+      data: state,
+      currency: 'INR',
+    });
+    expect(pausedRes).toEqual({ platform: 'android', dispatchedCount: 0, scheduledBillsCount: 0 });
+    expect(configCalls[0]).toEqual(['user-paused', false, true]);
+    expect(syncCalls[0]).toEqual(['user-paused', '[]']);
+    expect(showCalls).toEqual([]);
+
+    // Resume alerts with hideAmounts=true but revoke OS permission -> schedules redacted payload, posts 0
+    state.profile.notifications.pushEnabled = true;
+    permissionGranted = false;
+    const deniedRes = await syncDeviceNotifications({
+      scopeId: 'user-denied',
+      data: state,
+      currency: 'INR',
+    });
+    expect(deniedRes).toEqual({ platform: 'android', dispatchedCount: 0, scheduledBillsCount: 1 });
+    const redactedPayload = JSON.parse(syncCalls[1]![1]) as Array<{ detail: string }>;
+    expect(redactedPayload[0]!.detail).not.toContain('950');
+    expect(redactedPayload[0]!.detail).not.toContain('₹');
+    expect(showCalls).toEqual([]);
+  });
 });

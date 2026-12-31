@@ -309,7 +309,7 @@ export const NotificationAccessSettingsCard: React.FC = () => {
                 <strong>How data is used:</strong> Notifications are parsed strictly <strong>on your device</strong> to detect clear, successful outgoing payments and create local pending expense suggestions inside <strong>Expenses → Review Transactions</strong>. Nothing is added to your budget, reports, or Supabase cloud account until you explicitly tap <strong>Approve</strong>.
               </p>
               <p>
-                <strong>What is ignored and never stored:</strong> OTPs, verification codes, SMS/chat apps (such as WhatsApp or Messages), incoming credits, refunds, failed/pending alerts, and payment requests are ignored. Raw notification text, OTPs, account/card numbers, and full UPI IDs are <strong>never stored, logged, or uploaded</strong>. Only a one-way SHA-256 hash of a verified payment reference (such as a UTR) may be kept locally to merge duplicate UPI + bank alerts.
+                <strong>What is ignored and never stored:</strong> OTPs, verification codes, SMS/chat apps (such as WhatsApp or Messages), incoming credits, refunds, failed/pending alerts, and payment requests are ignored. Raw notification text, OTPs, account/card numbers, and full UPI IDs are <strong>never stored, logged, or uploaded</strong>. Only a 24-character one-way SHA-256 digest prefix of a verified payment reference (such as a UTR) may be kept locally to merge duplicate UPI + bank alerts.
               </p>
               <p>
                 <strong>Your control:</strong> This feature is <strong>OFF by default</strong>. You can turn it off, change selected apps, clear pending suggestions, or revoke Android Notification Access in system settings at any time. Read our{' '}

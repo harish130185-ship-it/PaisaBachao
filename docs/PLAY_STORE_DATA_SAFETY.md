@@ -77,11 +77,12 @@ Implemented in `src/components/voice/VoiceEntrySheet.tsx` (native Android `Speec
 
 ## 4. Account Deletion Audit (In-App & Public Web)
 
-- **In-app deletion**: **IMPLEMENTED** — `Settings → Delete My Account` (`src/pages/app/SettingsPage.tsx` → `AuthContext.deleteAccount()`) calls `DELETE /api/account` with fallback to Supabase Edge Function `delete-account` (`supabase/functions/delete-account/index.ts`), which deletes files in `bill-uploads/<user_id>/` and deletes the `auth.users` row (cascading to `profiles` and user-owned tables).
+- **In-app deletion**: **IMPLEMENTED** — `Settings → Delete My Account` (`src/pages/app/SettingsPage.tsx` → `AuthContext.deleteAccount()`) calls `DELETE /api/account` (`server/src/lib/deleteAccount.ts`) with fallback to Supabase Edge Function `delete-account` (`supabase/functions/delete-account/index.ts`). Both now recursively purge `bill-uploads/<user_id>/` using 100-object pagination (including subfolders), delete `public.contact_messages` rows tied to `user_id`, and delete `auth.users` (cascading to `profiles` and user-owned tables).
+  - **Guest reset**: `clearGuestLocalData()` now removes `paisabachao-v2-guest`, `paisabachao-v3-ui-prefs:guest`, `paisabachao-v3-review-drafts:guest`, `paisabachao-v3-review-approved-refs:guest`, notification dedupe keys, and Android native pending drafts.
+  - **Synthetic test verified**: `src/tests/accountDeletion.test.ts` tests >100 paginated files (237 files across root + subfolder), cross-user isolation, `contact_messages` cleanup, and honest error handling with synthetic data only.
   - **Audit gap A (Backend deployment)**: Live deployment/verification of `delete-account` Edge Function or `DELETE /api/account` (`SUPABASE_SECRET_KEY`) on production is **PENDING** (production Supabase was not modified).
-  - **Audit gap B (Storage pagination & contact messages)**: `delete-account` calls `.list(user.id)` without pagination (default 100 files). `contact_messages.user_id` is `ON DELETE SET NULL`, so submitted contact inquiries are retained unless purged separately.
-  - **Audit gap C (Guest reset)**: In `AuthContext.deleteAccount()`, Guest Mode reset removes `paisabachao-v2-guest` only and does not clear `paisabachao-v3-review-drafts:guest` or `paisabachao-v3-ui-prefs:guest` (though Notification Settings has a separate "Clear Pending Suggestions" button).
-- **Public web account deletion URL**: **PENDING / MISSING** — Google Play requires a publicly accessible web URL (reachable without signing into the app) explaining how to request account/data deletion. Currently no `/delete-account` route exists in `src/App.tsx`; only `/app/settings` (behind auth) and `/contact` exist.
+- **Public web account deletion URL**: **IMPLEMENTED IN CODE** — `/delete-account` (`src/pages/public/DeleteAccountPage.tsx`, linked from `/privacy`, footer, and Settings) is publicly reachable without signing in, explains instant in-app deletion, and submits unauthenticated requests to `public.contact_messages` (via `POST /api/contact`, falling back to Supabase publishable-key insert if `/api/contact` is unavailable on static SPA hosting).
+  - **PENDING (live ops)**: Hosting/deploying `/delete-account`, confirming live human monitoring/SLA for `contact_messages` (or setting `VITE_SUPPORT_EMAIL` to a monitored inbox), and entering `https://paisabachao.railplus.in/delete-account` in Play Console.
 
 ---
 
@@ -89,14 +90,16 @@ Implemented in `src/components/voice/VoiceEntrySheet.tsx` (native Android `Speec
 
 File: `src/pages/public/StaticPages.tsx`
 
-Currently accurate on: data minimization, Guest vs. Supabase RLS storage, optional NotificationListenerService disclosure (including SHA-256 digest prefix), and opt-in bill image upload.
+Updated December 31, 2026 to cover:
+1. Expanded **Data Collected** list across all actual tables and features.
+2. **Microphone / Voice Entry** disclosure (`RECORD_AUDIO`, offline preferred not guaranteed, device speech provider, optional `TextToSpeech`).
+3. **Optional Mobile & Browser Notifications** disclosure (`POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, lock-screen `VISIBILITY_PRIVATE` + generic public text by default, `Hide financial amounts`, pause/sign-out/account-switch clearing, per-device OS permissions).
+4. **Optional Encrypted Backups & Google Drive (`drive.file`)** disclosure.
+5. **Third-party service providers** (Supabase, Google OAuth/Fonts/optional Drive, device speech provider, Tesseract.js CDN assets) and zero ads/analytics/crash SDKs.
+6. **Data retention, export, and public deletion instructions** linking directly to `/delete-account` and `/contact`.
+7. `NotificationAccessSettingsCard.tsx` updated to accurately state `"24-character one-way SHA-256 digest prefix"`.
 
-**Gaps to resolve before Play submission (PENDING owner approval to edit public legal text)**:
-1. Add **Microphone / Voice Entry** disclosure (`RECORD_AUDIO`, offline preferred not guaranteed, device speech provider, optional `TextToSpeech`).
-2. Add **Google Drive Backup (`drive.file`)** and encrypted `.pbbackup` disclosure.
-3. Expand **Data Collected** list to cover actual stored tables (incomes, expenses, accounts, Udhar informal loan ledger, recurring rules, goals, bills, shopping/quotes, family sharing, contact form).
-4. Mention third-party service providers: Supabase, Google OAuth/Fonts, device speech recognition provider, and Tesseract.js CDN asset loading (if not self-hosted).
-5. Add **data retention & public deletion request instructions**, legal entity / data controller name, support contact email, and effective/last-updated date.
+- **PENDING (owner confirmation)**: Confirm final legal entity / data controller name and monitored support email (`VITE_SUPPORT_EMAIL`) before publishing.
 
 ---
 
@@ -118,4 +121,4 @@ Currently accurate on: data minimization, Guest vs. Supabase RLS storage, option
 - [ ] **PENDING**: Public `https://paisabachao.railplus.in/.well-known/assetlinks.json` with real Play App Signing SHA-256 certificate fingerprint
 - [ ] **PENDING**: Supabase Auth redirect allowlist (`https://paisabachao.railplus.in/auth/callback` & `/reset-password`) — requires owner approval
 - [ ] **PENDING**: Physical Android device E2E test (login, Google OAuth, password reset, App Links, voice Save/Undo, expense calculator, notification consent/review + demo video for Play Console, Web–Mobile sync, offline retry, keyboard/edge-to-edge)
-- [ ] **PENDING**: Public `/delete-account` URL, updated `/privacy` policy, Play Data Safety form, Financial Features declaration, and Notification Access sensitive-permission justification video
+- [ ] **PENDING**: Deploy updated `/delete-account` & `/privacy` pages, deploy `delete-account` Edge Function / backend, confirm live monitoring of `contact_messages` (or set `VITE_SUPPORT_EMAIL`), Play Data Safety form, Financial Features declaration, and Notification Access sensitive-permission justification video

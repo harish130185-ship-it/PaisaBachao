@@ -51,14 +51,16 @@ export const DeviceNotificationsSettingsCard: React.FC = () => {
       const next = await requestDeviceNotificationPermission();
       setStatus(next);
       const allowed = next.permission === 'granted' && next.systemEnabled;
-      await updateProfile({
-        notifications: {
-          ...data.profile.notifications,
-          pushPermissionAsked: true,
-          pushEnabled: allowed,
-        },
-      });
+      // Only update synced profile flag when this device actually grants OS permission,
+      // so denying/blocking OS permission on one phone does not pause alerts on another device.
       if (allowed) {
+        await updateProfile({
+          notifications: {
+            ...data.profile.notifications,
+            pushPermissionAsked: true,
+            pushEnabled: true,
+          },
+        });
         const nextData = {
           ...data,
           profile: {
@@ -80,7 +82,7 @@ export const DeviceNotificationsSettingsCard: React.FC = () => {
       } else if (next.platform === 'android' && !next.systemEnabled) {
         pushToast('Please allow notifications for PaisaBachao in Android Settings.', 'info');
       } else {
-        pushToast('Permission not granted. In-app bell reminders remain active.', 'info');
+        pushToast('Permission not granted on this device. In-app bell reminders remain active.', 'info');
       }
     } finally {
       setBusy(false);
@@ -199,7 +201,7 @@ export const DeviceNotificationsSettingsCard: React.FC = () => {
         </p>
       ) : (
         <p className="rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] p-3 text-xs text-[var(--pb-text-secondary)]">
-          All alerts stay on your device (no Firebase or extra SMS/location permissions). Amounts are automatically hidden when &ldquo;Hide financial amounts&rdquo; is enabled above.
+          All alerts stay on your device (no Firebase or extra SMS/location permissions). Lock-screen previews are hidden by default (private visibility with generic text), and amounts are omitted inside the notification shade when &ldquo;Hide financial amounts&rdquo; is enabled above. OS notification permission is checked per device.
         </p>
       )}
 

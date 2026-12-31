@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Download, Mic, RotateCcw, Smartphone, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
@@ -703,7 +703,10 @@ export const SettingsPage: React.FC = () => {
           <p className="text-xs text-[var(--pb-text-secondary)]">
             {user
               ? 'Permanently deletes your Supabase account, profile, expenses, shopping lists, and privately saved bill images.'
-              : `Clears your ${brand.appName} Guest session data from this browser.`}
+              : `Clears your ${brand.appName} Guest session data from this browser.`}{' '}
+            <Link to="/delete-account" className="font-semibold text-[#087F5B] hover:underline">
+              Deletion details &amp; web request
+            </Link>
           </p>
           <button
             type="button"
