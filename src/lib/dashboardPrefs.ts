@@ -6,6 +6,41 @@ import type {
 } from '@/types/domain';
 import { fromPaise, toPaise } from './finance';
 
+export const QUICK_ADD_MAX_CATEGORIES = 14; // 14 categories + 1 "Add More" tile = 5 x 3 (15 slots)
+
+/**
+ * Builds the ordered Quick Add Category list (favorites first, then remaining
+ * available categories, deduplicated case-insensitively) capped so the grid
+ * fits neatly into 5 x 3 with the "Add More" tile right after the last item.
+ */
+export function buildQuickAddCategories(params: {
+  favoriteCategories?: string[] | null;
+  availableCategories?: string[] | null;
+  maxCategories?: number;
+}): string[] {
+  const limit = params.maxCategories ?? QUICK_ADD_MAX_CATEGORIES;
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const pushUnique = (raw?: string | null) => {
+    if (out.length >= limit) return;
+    const clean = typeof raw === 'string' ? raw.trim() : '';
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+
+  for (const fav of params.favoriteCategories ?? []) {
+    pushUnique(fav);
+  }
+  for (const cat of params.availableCategories ?? []) {
+    pushUnique(cat);
+  }
+  return out;
+}
+
 export const DEFAULT_DASHBOARD_SECTIONS: Required<DashboardSectionPrefs> = {
   showSuggestedDailySpend: false,
   showQuickShortcuts: false,

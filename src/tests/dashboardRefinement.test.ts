@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildQuickAddCategories,
   computeTotalAvailableBalance,
+  QUICK_ADD_MAX_CATEGORIES,
   resolveDashboardSections,
 } from '@/lib/dashboardPrefs';
 import { formatShortMonthHeading } from '@/lib/format';
@@ -150,5 +152,40 @@ describe('dashboard refinement helpers', () => {
     expect(isSafeAvatarUrl('data:image/svg+xml,<svg/>')).toBe(false);
     expect(isSafeAvatarUrl('')).toBe(false);
     expect(isSafeAvatarUrl(null)).toBe(false);
+  });
+
+  it('builds deduplicated 5x3 quick add categories leaving slot 15 for Add More', () => {
+    const defaults = [
+      'Grocery',
+      'Food',
+      'Petrol',
+      'Travel',
+      'Shopping',
+      'Electricity',
+      'Mobile',
+      'Medicine',
+      'Education',
+      'Rent',
+      'Entertainment',
+      'Other',
+    ];
+    const twelve = buildQuickAddCategories({
+      favoriteCategories: ['Milk', 'Grocery', 'food'],
+      availableCategories: defaults,
+    });
+    expect(twelve[0]).toBe('Milk');
+    expect(twelve[1]).toBe('Grocery');
+    expect(twelve[2]).toBe('food');
+    expect(twelve).toHaveLength(13); // 12 defaults + Milk, room for Add More as 14th tile
+
+    const many = Array.from({ length: 20 }, (_, i) => `Cat ${i + 1}`);
+    const capped = buildQuickAddCategories({
+      favoriteCategories: ['cat 1', 'Custom'],
+      availableCategories: many,
+    });
+    expect(capped).toHaveLength(QUICK_ADD_MAX_CATEGORIES); // 14 + Add More = 15 (5 x 3)
+    expect(capped[0]).toBe('cat 1');
+    expect(capped[1]).toBe('Custom');
+    expect(capped).not.toContain('Cat 1');
   });
 });

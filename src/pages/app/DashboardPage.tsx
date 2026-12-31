@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -26,6 +26,7 @@ import {
 import { AppShell } from '@/components/layout/AppShell';
 import { DashboardSkeleton } from '@/components/common/Skeleton';
 import { EmptyState } from '@/components/common/EmptyState';
+import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { QuickExpenseSheet } from '@/components/expenses/QuickExpenseSheet';
 import { VoiceEntrySheet } from '@/components/voice/VoiceEntrySheet';
 import { EasyModeHome } from '@/components/dashboard/EasyModeHome';
@@ -35,6 +36,7 @@ import { useData } from '@/context/DataContext';
 import { generateBachatDostInsights } from '@/lib/bachatDost';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
 import {
+  buildQuickAddCategories,
   computeTotalAvailableBalance,
   DASHBOARD_SECTION_TOGGLES,
   resolveDashboardSections,
@@ -55,7 +57,10 @@ import {
   getTimeGreeting,
   t,
 } from '@/lib/i18n';
-import type { DashboardSectionPrefs } from '@/types/domain';
+import {
+  DEFAULT_CATEGORIES,
+  type DashboardSectionPrefs,
+} from '@/types/domain';
 
 function shiftMonthPrefix(monthPrefix: string, delta: number): string {
   const [yStr, mStr] = monthPrefix.split('-');
@@ -68,7 +73,8 @@ function shiftMonthPrefix(monthPrefix: string, delta: number): string {
 export const DashboardPage: React.FC = () => {
   const { user, isGuest } = useAuth();
   const { brand } = useBranding();
-  const { data, loading, cloudLoadError, retryCloudLoad, updateProfile } = useData();
+  const { data, loading, cloudLoadError, retryCloudLoad, updateProfile, addCategory, pushToast } =
+    useData();
   const lang = data.profile.preferredLanguage;
   const currency = data.profile.currency;
   const tz = data.profile.timezone;
@@ -83,7 +89,26 @@ export const DashboardPage: React.FC = () => {
   const [selectedMonth, setSelectedMonth] = useState<string>(() => currentMonthPrefix(tz));
   const [accountScope, setAccountScope] = useState<'all' | 'personal' | 'family'>('all');
   const [sheetMode, setSheetMode] = useState<'expense' | 'income' | 'nl' | null>(null);
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [addCatOpen, setAddCatOpen] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatLimit, setNewCatLimit] = useState('');
+  const [newCatError, setNewCatError] = useState('');
+  const [newCatSaving, setNewCatSaving] = useState(false);
+  const addCatDialogRef = useRef<HTMLDivElement | null>(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
+
+  const { maxHeightPx: addCatMaxHeightPx, backdropStyle: addCatBackdropStyle } =
+    useAccessibleDialog({
+      open: addCatOpen,
+      dialogRef: addCatDialogRef,
+      onClose: () => {
+        if (!newCatSaving) {
+          setAddCatOpen(false);
+          setNewCatError('');
+        }
+      },
+    });
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [tipIndex, setTipIndex] = useState(0);
   const [pendingApprovals, setPendingApprovals] = useState(0);
@@ -133,12 +158,77 @@ export const DashboardPage: React.FC = () => {
 
   const monthSavings = fromPaise(toPaise(summary.totalIncome) - toPaise(summary.netExpenses));
 
-  const quickCategories = useMemo(() => {
-    const favs = data.profile.favoriteCategories?.length
-      ? data.profile.favoriteCategories
-      : ['Grocery', 'Food', 'Petrol', 'Medicine', 'Travel', 'Electricity'];
-    return favs.slice(0, 6);
-  }, [data.profile.favoriteCategories]);
+  const quickCategories = useMemo(
+    () =>
+      buildQuickAddCategories({
+        favoriteCategories: data.profile.favoriteCategories,
+        availableCategories:
+          data.categories.length > 0
+            ? data.categories.map((c) => c.name)
+            : DEFAULT_CATEGORIES,
+      }),
+    [data.profile.favoriteCategories, data.categories],
+  );
+
+  const handleCreateQuickCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newCatSaving) return;
+    const clean = newCatName.trim();
+    if (!clean) {
+      setNewCatError(
+        lang === 'hi'
+          ? 'कृपया श्रेणी का नाम लिखें।'
+          : lang === 'gu'
+            ? 'કૃપા કરીને શ્રેણીનું નામ લખો.'
+            : 'Please enter a category name.',
+      );
+      return;
+    }
+    const exists = data.categories.some((c) => c.name.toLowerCase() === clean.toLowerCase());
+    if (exists) {
+      setNewCatError(
+        lang === 'hi'
+          ? 'यह श्रेणी पहले से मौजूद है।'
+          : lang === 'gu'
+            ? 'આ શ્રેણી પહેલેથી છે.'
+            : 'This category already exists.',
+      );
+      return;
+    }
+
+    const parsedLimit =
+      newCatLimit.trim() !== '' && Number.isFinite(Number(newCatLimit))
+        ? Math.max(0, Number(newCatLimit))
+        : null;
+
+    setNewCatError('');
+    setNewCatSaving(true);
+    try {
+      const res = await addCategory(clean, parsedLimit);
+      if (!res.ok) {
+        setNewCatError(res.error || 'Could not add category.');
+        return;
+      }
+      const prevFavs = data.profile.favoriteCategories ?? [];
+      const nextFavs = prevFavs.some((f) => f.toLowerCase() === clean.toLowerCase())
+        ? prevFavs
+        : [clean, ...prevFavs];
+      void updateProfile({ favoriteCategories: nextFavs });
+      setNewCatName('');
+      setNewCatLimit('');
+      setAddCatOpen(false);
+      pushToast(
+        lang === 'hi'
+          ? `"${clean}" श्रेणी जोड़ी गई।`
+          : lang === 'gu'
+            ? `"${clean}" શ્રેણી ઉમેરાઈ.`
+            : `Category "${clean}" added.`,
+        'success',
+      );
+    } finally {
+      setNewCatSaving(false);
+    }
+  };
 
   const recentTransactions = useMemo(
     () =>
@@ -520,42 +610,64 @@ export const DashboardPage: React.FC = () => {
             </section>
           ) : null}
 
-          {/* 8. Quick expense categories */}
+          {/* 6. Quick Add Category (5 per row, up to 5 x 3 with Add More right after last category) */}
           {sections.showQuickCategories ? (
-            <section aria-label="Quick Expense Categories" className="pb-card p-4 sm:p-5 space-y-3">
+            <section aria-label="Quick Expense Categories" className="pb-card p-3 sm:p-4 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-extrabold">
                   {lang === 'hi' ? 'झटपट खर्च जोड़ें' : lang === 'gu' ? 'ઝડપી ખર્ચ ઉમેરો' : 'Quick Add Category'}
                 </h2>
                 <button
                   type="button"
-                  onClick={() => setSheetMode('expense')}
-                  className="inline-flex min-h-[40px] items-center gap-1 text-xs font-bold text-[var(--pb-primary-text)]"
+                  onClick={() => {
+                    setSelectedCategory(null);
+                    setSheetMode('expense');
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1 text-xs font-bold text-[var(--pb-primary-text)]"
                 >
                   <Plus className="h-4 w-4" /> Manual
                 </button>
               </div>
-              <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-6">
+              <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
                 {quickCategories.map((cat) => {
                   const Icon = getCategoryIcon(cat);
                   return (
                     <button
                       key={cat}
                       type="button"
-                      onClick={() => setSheetMode('expense')}
-                      className="flex min-h-[68px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-2 text-center hover:bg-[var(--pb-surface-muted)]"
+                      onClick={() => {
+                        setSelectedCategory(cat);
+                        setSheetMode('expense');
+                      }}
+                      className="flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-1 py-1.5 text-center hover:bg-[var(--pb-surface-muted)] sm:min-h-[68px] sm:rounded-2xl sm:p-2"
                     >
                       <span
-                        className={`flex h-9 w-9 items-center justify-center rounded-xl ${getCategoryAccentClass(cat)}`}
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg sm:h-9 sm:w-9 sm:rounded-xl ${getCategoryAccentClass(cat)}`}
                       >
-                        <Icon className="h-4 w-4" />
+                        <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                       </span>
-                      <span className="truncate max-w-full text-xs font-bold">
+                      <span className="max-w-full truncate text-[10px] font-bold leading-tight sm:text-xs">
                         {getCategoryLabel(cat, lang)}
                       </span>
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewCatError('');
+                    setAddCatOpen(true);
+                  }}
+                  aria-label="Add new category"
+                  className="flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--pb-primary)]/60 bg-[var(--pb-primary-light)]/50 px-1 py-1.5 text-center text-[var(--pb-primary-text)] hover:bg-[var(--pb-primary-light)] sm:min-h-[68px] sm:rounded-2xl sm:p-2"
+                >
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--pb-primary)] text-[var(--pb-on-primary)] sm:h-9 sm:w-9 sm:rounded-xl">
+                    <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                  </span>
+                  <span className="max-w-full truncate text-[10px] font-bold leading-tight sm:text-xs">
+                    {lang === 'hi' ? 'और जोड़ें' : lang === 'gu' ? 'વધુ ઉમેરો' : 'Add More'}
+                  </span>
+                </button>
               </div>
             </section>
           ) : null}
@@ -834,13 +946,137 @@ export const DashboardPage: React.FC = () => {
       <QuickExpenseSheet
         open={sheetMode !== null}
         initialMode={sheetMode ?? 'expense'}
-        onClose={() => setSheetMode(null)}
+        initialCategory={selectedCategory}
+        onClose={() => {
+          setSheetMode(null);
+          setSelectedCategory(null);
+        }}
       />
       <VoiceEntrySheet
         open={voiceOpen}
         autoStartListening
         onClose={() => setVoiceOpen(false)}
       />
+
+      {addCatOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          style={addCatBackdropStyle}
+          onClick={() => {
+            if (!newCatSaving) {
+              setAddCatOpen(false);
+              setNewCatError('');
+            }
+          }}
+        >
+          <div
+            ref={addCatDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-quick-cat-title"
+            style={{ maxHeight: addCatMaxHeightPx ?? undefined }}
+            className="pb-card w-full max-w-sm overflow-y-auto p-4 sm:p-5 space-y-3.5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="add-quick-cat-title" className="text-base font-extrabold">
+                {lang === 'hi'
+                  ? 'नई श्रेणी जोड़ें'
+                  : lang === 'gu'
+                    ? 'નવી શ્રેણી ઉમેરો'
+                    : 'Add New Category'}
+              </h2>
+              <button
+                type="button"
+                disabled={newCatSaving}
+                onClick={() => {
+                  setAddCatOpen(false);
+                  setNewCatError('');
+                }}
+                aria-label="Close add category dialog"
+                className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-[var(--pb-surface-muted)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleCreateQuickCategory(e)} className="space-y-3">
+              <div>
+                <label htmlFor="quick-new-cat-name" className="mb-1 block text-xs font-semibold">
+                  {lang === 'hi'
+                    ? 'श्रेणी का नाम'
+                    : lang === 'gu'
+                      ? 'શ્રેણીનું નામ'
+                      : 'Category Name'}
+                </label>
+                <input
+                  id="quick-new-cat-name"
+                  type="text"
+                  required
+                  maxLength={40}
+                  value={newCatName}
+                  onChange={(e) => {
+                    setNewCatName(e.target.value);
+                    if (newCatError) setNewCatError('');
+                  }}
+                  placeholder="e.g. Milk, Tea, Gym"
+                  className="pb-input"
+                  autoFocus
+                />
+              </div>
+              <div>
+                <label htmlFor="quick-new-cat-limit" className="mb-1 block text-xs font-semibold">
+                  {lang === 'hi'
+                    ? 'मासिक सीमा (₹, वैकल्पिक)'
+                    : lang === 'gu'
+                      ? 'માસિક મર્યાદા (₹, વૈકલ્પિક)'
+                      : 'Monthly Limit (₹, optional)'}
+                </label>
+                <input
+                  id="quick-new-cat-limit"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={newCatLimit}
+                  onChange={(e) => setNewCatLimit(e.target.value)}
+                  placeholder="Optional"
+                  className="pb-input"
+                />
+              </div>
+              {newCatError ? (
+                <p role="alert" className="text-xs font-semibold text-[#C2413B]">
+                  {newCatError}
+                </p>
+              ) : null}
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={newCatSaving}
+                  onClick={() => {
+                    setAddCatOpen(false);
+                    setNewCatError('');
+                  }}
+                  className="pb-btn-secondary min-h-[44px] px-4 text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={newCatSaving}
+                  className="pb-btn-primary min-h-[44px] px-4 text-xs"
+                >
+                  {newCatSaving
+                    ? 'Saving...'
+                    : lang === 'hi'
+                      ? 'जोड़ें'
+                      : lang === 'gu'
+                        ? 'ઉમેરો'
+                        : 'Add Category'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
     </AppShell>
   );
 };

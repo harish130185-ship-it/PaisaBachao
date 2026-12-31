@@ -42,6 +42,7 @@ import {
 interface QuickExpenseSheetProps {
   open: boolean;
   initialMode?: 'expense' | 'income' | 'nl' | 'transfer';
+  initialCategory?: string | null;
   onClose: () => void;
 }
 
@@ -50,6 +51,7 @@ const QUICK_AMOUNTS = [50, 100, 200, 500, 1000];
 export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
   open,
   initialMode = 'expense',
+  initialCategory = null,
   onClose,
 }) => {
   const { data, addExpense, addIncome, deleteExpense, deleteIncome, pushToast } = useData();
@@ -214,11 +216,14 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
       setTxType('expense');
     }
     setPaymentMethod(data.profile.lastPaymentMethod || 'upi');
+    if (initialCategory?.trim()) {
+      setCategory(initialCategory.trim());
+    }
     setDate(today);
     setErrorMsg(null);
     setAmountError(null);
     setConfirmDiscardOpen(false);
-  }, [open, initialMode, data.profile.lastPaymentMethod, today]);
+  }, [open, initialMode, initialCategory, data.profile.lastPaymentMethod, today]);
 
   if (!open) return null;
 
