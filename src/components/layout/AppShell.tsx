@@ -458,7 +458,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               >
                 {headerBrandLabel}
               </div>
-              <div className="hidden sm:block truncate text-xs font-semibold text-[var(--pb-primary-text)]">
+              <div className="block truncate text-[10px] font-semibold leading-tight text-[var(--pb-primary-text)] sm:text-xs">
                 {brand.tagline || t(lang, 'tagline')}
               </div>
             </div>

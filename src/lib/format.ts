@@ -93,6 +93,24 @@ export function formatShortMonthHeading(monthPrefix: string, locale = 'en-IN'): 
   return dt.toLocaleDateString(locale, { month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
 
+/**
+ * Formats an ISO calendar date (YYYY-MM-DD) strictly as DD/MM/YYYY
+ * regardless of device OS locale (never shifts across timezones).
+ */
+export function formatDateDDMMYYYY(isoDate: string): string {
+  if (!isoDate) return '';
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) {
+    return `${match[3]}/${match[2]}/${match[1]}`;
+  }
+  const dt = new Date(isoDate);
+  if (Number.isNaN(dt.getTime())) return isoDate;
+  const d = String(dt.getDate()).padStart(2, '0');
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const y = dt.getFullYear();
+  return `${d}/${m}/${y}`;
+}
+
 export function todayIso(timeZone = DEFAULT_TIMEZONE): string {
   try {
     return new Intl.DateTimeFormat('en-CA', {

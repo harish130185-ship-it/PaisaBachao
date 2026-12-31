@@ -5,7 +5,7 @@ import {
   QUICK_ADD_MAX_CATEGORIES,
   resolveDashboardSections,
 } from '@/lib/dashboardPrefs';
-import { formatShortMonthHeading } from '@/lib/format';
+import { formatDateDDMMYYYY, formatShortMonthHeading } from '@/lib/format';
 import { isSafeAvatarUrl } from '@/components/common/UserAvatar';
 import type { ExpenseEntry, FinanceAccount, IncomeEntry } from '@/types/domain';
 
@@ -187,5 +187,12 @@ describe('dashboard refinement helpers', () => {
     expect(capped[0]).toBe('cat 1');
     expect(capped[1]).toBe('Custom');
     expect(capped).not.toContain('Cat 1');
+  });
+
+  it('formats ISO dates strictly as DD/MM/YYYY regardless of OS locale', () => {
+    expect(formatDateDDMMYYYY('2026-12-31')).toBe('31/12/2026');
+    expect(formatDateDDMMYYYY('2026-01-05')).toBe('05/01/2026');
+    expect(formatDateDDMMYYYY('2026-03-09T14:30:00Z')).toBe('09/03/2026');
+    expect(formatDateDDMMYYYY('')).toBe('');
   });
 });

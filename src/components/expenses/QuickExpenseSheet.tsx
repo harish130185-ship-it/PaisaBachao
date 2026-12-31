@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertCircle,
+  Calendar,
   Camera,
   CheckCircle2,
   ChevronDown,
@@ -17,14 +18,16 @@ import {
 import { useData } from '@/context/DataContext';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
+import { AddCategoryDialog } from '@/components/expenses/AddCategoryDialog';
 import { AmountCalculatorInput } from '@/components/expenses/AmountCalculatorInput';
 import { evaluateAmountExpression } from '@/lib/amountCalculator';
 import { revealFieldInScrollContainer } from '@/lib/viewportDialog';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
+import { buildQuickAddCategories } from '@/lib/dashboardPrefs';
 import {
   currentTimeHHmm,
+  formatDateDDMMYYYY,
   formatMoneyClean,
-  formatShortIndianDate,
   normalizeTimeString,
   todayIso,
 } from '@/lib/format';
@@ -34,6 +37,7 @@ import {
   type ParsedTransactionDraft,
 } from '@/lib/nlExpenseParser';
 import {
+  DEFAULT_CATEGORIES,
   PAYMENT_METHODS,
   type PaymentMethod,
   type TransactionType,
@@ -93,6 +97,19 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+  const [addCatOpen, setAddCatOpen] = useState(false);
+
+  const quickCategories = useMemo(
+    () =>
+      buildQuickAddCategories({
+        favoriteCategories: data.profile.favoriteCategories,
+        availableCategories:
+          data.categories.length > 0
+            ? data.categories.map((c) => c.name)
+            : DEFAULT_CATEGORIES,
+      }),
+    [data.profile.favoriteCategories, data.categories],
+  );
 
   // Natural Language Quick Entry
   const [nlText, setNlText] = useState('');
@@ -120,6 +137,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
 
   const discardAndClose = () => {
     setConfirmDiscardOpen(false);
+    setAddCatOpen(false);
     try {
       recognitionRef.current?.stop();
     } catch {
@@ -472,411 +490,463 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
   };
 
   return (
-    <div
-      style={backdropStyle}
-      className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
-      onClick={requestClose}
-    >
+    <>
       <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t(lang, 'quickAddTitle')}
-        tabIndex={-1}
-        style={maxHeightPx ? { maxHeight: `${maxHeightPx}px` } : undefined}
-        className="flex w-full max-w-lg max-h-[92vh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl bg-[var(--pb-surface)] text-[var(--pb-text-primary)] shadow-2xl border border-[var(--pb-border)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B]"
-        onClick={(e) => e.stopPropagation()}
+        style={backdropStyle}
+        className="no-print fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4"
+        onClick={requestClose}
       >
-        {/* Top Sheet Header (always pinned) */}
-        <div className="shrink-0 flex items-center justify-between border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-4 py-2.5">
-          <div className="flex items-center gap-2">
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t(lang, 'quickAddTitle')}
+          tabIndex={-1}
+          style={maxHeightPx ? { maxHeight: `${maxHeightPx}px` } : undefined}
+          className="flex w-full max-w-lg max-h-[96vh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl bg-[var(--pb-surface)] text-[var(--pb-text-primary)] shadow-2xl border border-[var(--pb-border)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B]"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Top Sheet Header (always pinned, compact for one-screen entry) */}
+          <div className="shrink-0 flex items-center justify-between border-b border-[var(--pb-border)] bg-[var(--pb-surface)] px-3 py-1.5 sm:px-4 sm:py-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTab('form')}
+                className={`h-9 min-h-[38px] rounded-xl px-3 text-xs sm:text-sm font-bold transition-colors ${
+                  tab === 'form'
+                    ? 'bg-[#087F5B] text-white'
+                    : 'bg-[var(--pb-surface-muted)] text-[var(--pb-text-secondary)]'
+                }`}
+              >
+                {entryMode === 'income'
+                  ? t(lang, 'addIncomeAction')
+                  : t(lang, 'addExpenseAction')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('nl')}
+                className={`inline-flex h-9 min-h-[38px] items-center gap-1 rounded-xl px-3 text-xs sm:text-sm font-bold transition-colors ${
+                  tab === 'nl'
+                    ? 'bg-[#087F5B] text-white'
+                    : 'bg-[var(--pb-surface-muted)] text-[var(--pb-text-secondary)]'
+                }`}
+              >
+                <MessageSquareText className="h-3.5 w-3.5" />
+                {lang === 'hi' ? 'बोलकर / लिखकर' : lang === 'hg' ? 'Type / Bolkar' : 'Smart Type'}
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => setTab('form')}
-              className={`min-h-[44px] rounded-xl px-3.5 text-sm font-bold transition-colors ${
-                tab === 'form'
-                  ? 'bg-[#087F5B] text-white'
-                  : 'bg-[var(--pb-surface-muted)] text-[var(--pb-text-secondary)]'
-              }`}
+              onClick={requestClose}
+              aria-label={t(lang, 'closeBtn')}
+              className="flex h-9 w-9 min-h-[38px] min-w-[38px] items-center justify-center rounded-xl text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
             >
-              {entryMode === 'income'
-                ? t(lang, 'addIncomeAction')
-                : t(lang, 'addExpenseAction')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('nl')}
-              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-sm font-bold transition-colors ${
-                tab === 'nl'
-                  ? 'bg-[#087F5B] text-white'
-                  : 'bg-[var(--pb-surface-muted)] text-[var(--pb-text-secondary)]'
-              }`}
-            >
-              <MessageSquareText className="h-4 w-4" />
-              {lang === 'hi' ? 'बोलकर / लिखकर' : lang === 'hg' ? 'Type / Bolkar' : 'Smart Type'}
+              <X className="h-5 w-5" />
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={requestClose}
-            aria-label={t(lang, 'closeBtn')}
-            className="flex h-11 w-11 items-center justify-center rounded-xl text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        {tab === 'form' ? (
-          <form
-            onSubmit={(e) => {
-              // Prevent implicit Enter/Done submission from the Amount field; only Save button saves.
-              e.preventDefault();
-              if (document.activeElement === amountRef.current) {
-                calculateSheetAmountOnly();
-              }
-            }}
-            noValidate
-            className="flex min-h-0 flex-1 flex-col"
-          >
-            <div
-              ref={scrollBodyRef}
-              onFocusCapture={handleBodyFocusCapture}
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4"
+          {tab === 'form' ? (
+            <form
+              onSubmit={(e) => {
+                // Prevent implicit Enter/Done submission from the Amount field; only Save button saves.
+                e.preventDefault();
+                if (document.activeElement === amountRef.current) {
+                  calculateSheetAmountOnly();
+                }
+              }}
+              noValidate
+              className="flex min-h-0 flex-1 flex-col"
             >
-            {/* Entry Type Pill Bar */}
-            <div className="grid grid-cols-3 gap-2 rounded-2xl bg-[var(--pb-surface-muted)] p-1">
-              {(
-                [
-                  ['expense', lang === 'hi' ? 'खर्च' : lang === 'hg' ? 'Kharcha' : 'Expense'],
-                  ['income', lang === 'hi' ? 'आय' : lang === 'hg' ? 'Income' : 'Income'],
-                  ['transfer', lang === 'hi' ? 'ट्रांसफर' : lang === 'hg' ? 'Transfer' : 'Transfer'],
-                ] as const
-              ).map(([m, label]) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => {
-                    setEntryMode(m);
-                    setTxType(m === 'transfer' ? 'transfer' : 'expense');
-                  }}
-                  className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold transition-colors ${
-                    entryMode === m
-                      ? 'bg-[var(--pb-surface)] text-[#087F5B] shadow-sm'
-                      : 'text-[var(--pb-text-secondary)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {errorMsg ? (
               <div
-                role="alert"
-                className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-[#C2413B] dark:border-red-900 dark:bg-red-950/50 dark:text-red-300"
+                ref={scrollBodyRef}
+                onFocusCapture={handleBodyFocusCapture}
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2 sm:p-4 space-y-2"
               >
-                <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>{errorMsg}</span>
-              </div>
-            ) : null}
-
-            {/* Giant ₹ Amount Field with Safe Calculator + Inline Today/Date */}
-            <div>
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <label
-                  htmlFor="sheet-expense-amount"
-                  className="block text-sm font-semibold text-[var(--pb-text-secondary)]"
-                >
-                  {t(lang, 'amountLabel')}
-                </label>
-                <label
-                  htmlFor="sheet-expense-date-inline"
-                  className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2.5 text-xs font-bold text-[var(--pb-text-primary)] hover:border-[#087F5B]"
-                >
-                  <span className="sr-only">{t(lang, 'dateLabel')}</span>
-                  <span>{date === today ? t(lang, 'todayLabel') : formatShortIndianDate(date)}</span>
-                  <input
-                    id="sheet-expense-date-inline"
-                    type="date"
-                    aria-label={t(lang, 'dateLabel')}
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    className="w-[106px] bg-transparent text-[11px] font-semibold text-[var(--pb-text-secondary)] focus:outline-none"
-                  />
-                </label>
-              </div>
-              <AmountCalculatorInput
-                id="sheet-expense-amount"
-                variant="sheet"
-                value={amount}
-                onChangeValue={setAmount}
-                error={amountError}
-                onChangeError={setAmountError}
-                lang={lang}
-                currency={currency}
-                inputRef={amountRef}
-                rawValueRef={rawAmountRef}
-              />
-
-              {/* Quick Amount Chips */}
-              <div className="mt-2.5 flex flex-wrap gap-2">
-                {QUICK_AMOUNTS.map((val) => (
+              {/* Entry Type Pill Bar */}
+              <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--pb-surface-muted)] p-0.5">
+                {(
+                  [
+                    ['expense', lang === 'hi' ? 'खर्च' : lang === 'hg' ? 'Kharcha' : 'Expense'],
+                    ['income', lang === 'hi' ? 'आय' : lang === 'hg' ? 'Income' : 'Income'],
+                    ['transfer', lang === 'hi' ? 'ट्रांसफर' : lang === 'hg' ? 'Transfer' : 'Transfer'],
+                  ] as const
+                ).map(([m, label]) => (
                   <button
-                    key={val}
+                    key={m}
                     type="button"
                     onClick={() => {
-                      const v = String(val);
-                      rawAmountRef.current = v;
-                      setAmount(v);
-                      setAmountError(null);
+                      setEntryMode(m);
+                      setTxType(m === 'transfer' ? 'transfer' : 'expense');
                     }}
-                    className="min-h-[44px] rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-3.5 text-sm font-bold text-[var(--pb-text-primary)] hover:border-[#087F5B]"
+                    className={`h-8 min-h-[32px] rounded-lg text-xs sm:text-sm font-bold transition-colors ${
+                      entryMode === m
+                        ? 'bg-[var(--pb-surface)] text-[#087F5B] shadow-sm'
+                        : 'text-[var(--pb-text-secondary)]'
+                    }`}
                   >
-                    ₹{val}
+                    {label}
                   </button>
                 ))}
               </div>
-            </div>
 
-            {entryMode === 'income' ? (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="sheet-income-source" className="mb-1 block text-sm font-semibold text-[var(--pb-text-secondary)]">
-                    {lang === 'hi' ? 'आय का स्रोत' : lang === 'hg' ? 'Income kahan se aayi?' : 'Income Source'}
-                  </label>
-                  <input
-                    id="sheet-income-source"
-                    type="text"
-                    required
-                    value={incomeSource}
-                    onChange={(e) => setIncomeSource(e.target.value)}
-                    placeholder="Salary, Business, Freelance"
-                    className="pb-input"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="sheet-income-frequency" className="mb-1 block text-sm font-semibold text-[var(--pb-text-secondary)]">
-                    Frequency
-                  </label>
-                  <select
-                    id="sheet-income-frequency"
-                    value={incomeFreq}
-                    onChange={(e) => setIncomeFreq(e.target.value as 'monthly' | 'weekly' | 'one-time')}
-                    className="pb-input"
-                  >
-                    <option value="monthly">Monthly</option>
-                    <option value="weekly">Weekly</option>
-                    <option value="one-time">One-time</option>
-                  </select>
-                </div>
-              </div>
-            ) : (
-              <>
-                {/* Recognizable Category Grid */}
-                <div className="scroll-mt-20">
-                  <div className="mb-2 flex items-center justify-between text-sm font-semibold text-[var(--pb-text-secondary)]">
-                    <span>{t(lang, 'categoryLabel')}</span>
-                    {entryMode === 'expense' ? (
-                      <button
-                        type="button"
-                        onClick={() => setTxType((prev) => (prev === 'refund' ? 'expense' : 'refund'))}
-                        className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
-                          txType === 'refund'
-                            ? 'bg-emerald-100 text-[#087F5B]'
-                            : 'bg-[var(--pb-surface-muted)] text-[var(--pb-text-secondary)]'
-                        }`}
-                      >
-                        {txType === 'refund' ? '✓ Refund / Return' : 'Mark as Refund?'}
-                      </button>
-                    ) : null}
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                    {data.categories.slice(0, 12).map((c) => {
-                      const active = category === c.name;
-                      const Icon = getCategoryIcon(c.name);
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => setCategory(c.name)}
-                          className={`flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-2 text-xs font-bold transition-colors ${
-                            active
-                              ? 'border-[#087F5B] bg-[#E8F8F0] text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-200'
-                              : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
-                          }`}
-                        >
-                          <span className={`flex h-7 w-7 items-center justify-center rounded-lg ${getCategoryAccentClass(c.name)}`}>
-                            <Icon className="h-4 w-4" />
-                          </span>
-                          <span className="truncate max-w-full">{getCategoryLabel(c.name, lang)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Payment Method (remembers last choice) */}
-                <div>
-                  <span className="mb-1.5 block text-sm font-semibold text-[var(--pb-text-secondary)]">
-                    {t(lang, 'paymentMethodLabel')}
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {PAYMENT_METHODS.slice(0, 5).map((pm) => {
-                      const active = paymentMethod === pm.id;
-                      return (
-                        <button
-                          key={pm.id}
-                          type="button"
-                          onClick={() => setPaymentMethod(pm.id)}
-                          className={`min-h-[44px] rounded-xl border px-3.5 text-sm font-semibold transition-colors ${
-                            active
-                              ? 'border-[#087F5B] bg-[#087F5B] text-white'
-                              : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)]'
-                          }`}
-                        >
-                          {getPaymentMethodLabel(pm.id, lang)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Short Note */}
-                <div>
-                  <label
-                    htmlFor="sheet-expense-note"
-                    className="mb-1 block text-sm font-semibold text-[var(--pb-text-secondary)]"
-                  >
-                    {t(lang, 'itemNoteLabel')}
-                  </label>
-                  <input
-                    id="sheet-expense-note"
-                    type="text"
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder={
-                      lang === 'hi'
-                        ? 'जैसे: दूध, पेट्रोल, ऑटो'
-                        : lang === 'hg'
-                          ? 'e.g. Doodh, Petrol, Auto'
-                          : 'e.g. Milk, Fuel, Auto'
-                    }
-                    className="pb-input"
-                  />
-                </div>
-              </>
-            )}
-
-            {/* Progressive Disclosure: Optional Details */}
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowOptional((v) => !v)}
-                className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-semibold text-[var(--pb-text-secondary)] hover:text-[#087F5B]"
-              >
-                {showOptional ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                {showOptional ? t(lang, 'hideDetails') : t(lang, 'moreDetails')}
-              </button>
-
-              {showOptional ? (
-                <div className="mt-2 grid gap-3 rounded-2xl bg-[var(--pb-surface-muted)] p-3.5 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="sheet-opt-date" className="mb-1 block text-xs font-semibold">{t(lang, 'dateLabel')}</label>
-                    <input
-                      id="sheet-opt-date"
-                      type="date"
-                      value={date}
-                      onChange={(e) => setDate(e.target.value)}
-                      className="pb-input"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="sheet-opt-time" className="mb-1 block text-xs font-semibold">{t(lang, 'timeLabel')}</label>
-                    <input
-                      id="sheet-opt-time"
-                      type="time"
-                      value={time}
-                      onChange={(e) => {
-                        setTime(e.target.value);
-                        setTimeTouched(true);
-                      }}
-                      className="pb-input"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="sheet-opt-member" className="mb-1 block text-xs font-semibold">Family Member</label>
-                    <select
-                      id="sheet-opt-member"
-                      value={memberLabel}
-                      onChange={(e) => setMemberLabel(e.target.value)}
-                      className="pb-input"
-                    >
-                      {data.localFamilyLabels.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {entryMode !== 'income' ? (
-                    <div>
-                      <label htmlFor="sheet-opt-visibility" className="mb-1 block text-xs font-semibold">Visibility</label>
-                      <select
-                        id="sheet-opt-visibility"
-                        value={visibility}
-                        onChange={(e) => setVisibility(e.target.value as 'private' | 'family')}
-                        className="pb-input"
-                      >
-                        <option value="private">Private (Only me)</option>
-                        <option value="family">Shared with Family</option>
-                      </select>
-                    </div>
-                  ) : null}
-                  <div>
-                    <label htmlFor="sheet-opt-notes" className="mb-1 block text-xs font-semibold">Notes</label>
-                    <input
-                      id="sheet-opt-notes"
-                      type="text"
-                      value={notes}
-                      onChange={(e) => setNotes(e.target.value)}
-                      placeholder="Optional note"
-                      className="pb-input"
-                    />
-                  </div>
+              {errorMsg ? (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#C2413B] dark:border-red-900 dark:bg-red-950/50 dark:text-red-300"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{errorMsg}</span>
                 </div>
               ) : null}
-            </div>
 
-            </div>
+              {/* Amount Field with Safe Calculator + Inline DD/MM/YYYY Date Picker */}
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="sheet-expense-amount"
+                    className="block text-xs font-semibold text-[var(--pb-text-secondary)]"
+                  >
+                    {t(lang, 'amountLabel')}
+                  </label>
+                  <div className="relative inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-2 text-[11px] font-bold text-[var(--pb-text-primary)] hover:border-[#087F5B] focus-within:ring-2 focus-within:ring-[#087F5B]">
+                    <Calendar className="h-3.5 w-3.5 shrink-0 text-[#087F5B]" />
+                    <span className="tabular-nums whitespace-nowrap">{formatDateDDMMYYYY(date)}</span>
+                    {date === today ? (
+                      <span className="text-[10px] font-semibold text-[var(--pb-text-secondary)]">
+                        ({t(lang, 'todayLabel')})
+                      </span>
+                    ) : null}
+                    <input
+                      id="sheet-expense-date-inline"
+                      type="date"
+                      aria-label={t(lang, 'dateLabel')}
+                      value={date}
+                      onChange={(e) => {
+                        if (e.target.value) setDate(e.target.value);
+                      }}
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                    />
+                  </div>
+                </div>
+                <AmountCalculatorInput
+                  id="sheet-expense-amount"
+                  variant="sheet"
+                  value={amount}
+                  onChangeValue={setAmount}
+                  error={amountError}
+                  onChangeError={setAmountError}
+                  lang={lang}
+                  currency={currency}
+                  inputRef={amountRef}
+                  rawValueRef={rawAmountRef}
+                />
 
-            {/* Pinned Save Footer (stays visible above keyboard) */}
-            <div className="shrink-0 flex items-center gap-2.5 border-t border-[var(--pb-border)] bg-[var(--pb-surface)] px-4 py-2.5 pb-safe-bottom">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSaveForm()}
-                className="pb-btn-primary flex-1"
-              >
-                <Plus className="h-5 w-5" />
-                {saving
-                  ? '...'
-                  : entryMode === 'income'
-                    ? t(lang, 'addIncomeAction')
-                    : t(lang, 'saveExpenseBtn')}
-              </button>
-              <Link
-                to="/app/scanner"
-                onClick={onClose}
-                className="pb-btn-secondary px-3.5"
-                title={t(lang, 'scanBillShortcut')}
-              >
-                <Camera className="h-5 w-5 text-[#087F5B]" />
-                <span className="hidden sm:inline">{t(lang, 'scanBillShortcut')}</span>
-              </Link>
-            </div>
-          </form>
+                {/* Single-line Quick Amount Chips (₹50 ₹100 ₹200 ₹500 ₹1000) */}
+                <div className="mt-1.5 grid grid-cols-5 gap-1">
+                  {QUICK_AMOUNTS.map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => {
+                        const v = String(val);
+                        rawAmountRef.current = v;
+                        setAmount(v);
+                        setAmountError(null);
+                      }}
+                      className="flex h-8 min-h-[34px] items-center justify-center rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] px-0.5 text-[11px] min-[360px]:text-xs font-bold tabular-nums whitespace-nowrap text-[var(--pb-text-primary)] hover:border-[#087F5B]"
+                    >
+                      ₹{val}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {entryMode === 'income' ? (
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="sheet-income-source" className="mb-1 block text-xs font-semibold text-[var(--pb-text-secondary)]">
+                      {lang === 'hi' ? 'आय का स्रोत' : lang === 'hg' ? 'Income kahan se aayi?' : 'Income Source'}
+                    </label>
+                    <input
+                      id="sheet-income-source"
+                      type="text"
+                      required
+                      value={incomeSource}
+                      onChange={(e) => setIncomeSource(e.target.value)}
+                      placeholder="Salary, Business, Freelance"
+                      className="pb-input"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="sheet-income-frequency" className="mb-1 block text-xs font-semibold text-[var(--pb-text-secondary)]">
+                      Frequency
+                    </label>
+                    <select
+                      id="sheet-income-frequency"
+                      value={incomeFreq}
+                      onChange={(e) => setIncomeFreq(e.target.value as 'monthly' | 'weekly' | 'one-time')}
+                      className="pb-input"
+                    >
+                      <option value="monthly">Monthly</option>
+                      <option value="weekly">Weekly</option>
+                      <option value="one-time">One-time</option>
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* 5 x 3 Category Grid + Add More (matches Home) */}
+                  <div className="scroll-mt-20">
+                    <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[var(--pb-text-secondary)]">
+                      <span>{t(lang, 'categoryLabel')}</span>
+                      {entryMode === 'expense' ? (
+                        <button
+                          type="button"
+                          onClick={() => setTxType((prev) => (prev === 'refund' ? 'expense' : 'refund'))}
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                            txType === 'refund'
+                              ? 'bg-emerald-100 text-[#087F5B]'
+                              : 'bg-[var(--pb-surface-muted)] text-[var(--pb-text-secondary)]'
+                          }`}
+                        >
+                          {txType === 'refund' ? '✓ Refund / Return' : 'Mark as Refund?'}
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="grid grid-cols-5 gap-1 sm:gap-1.5">
+                      {quickCategories.map((catName) => {
+                        const active = category === catName;
+                        const Icon = getCategoryIcon(catName);
+                        return (
+                          <button
+                            key={catName}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setCategory(catName)}
+                            className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl border px-0.5 py-1 text-center transition-colors ${
+                              active
+                                ? 'border-[#087F5B] bg-[#E8F8F0] text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-200'
+                                : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
+                            }`}
+                          >
+                            <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${getCategoryAccentClass(catName)}`}>
+                              <Icon className="h-3.5 w-3.5" />
+                            </span>
+                            <span className="max-w-full truncate text-[9.5px] sm:text-[11px] font-bold leading-tight">
+                              {getCategoryLabel(catName, lang)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => setAddCatOpen(true)}
+                        aria-label="Add new category"
+                        className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-[var(--pb-primary)]/60 bg-[var(--pb-primary-light)]/50 px-0.5 py-1 text-center text-[var(--pb-primary-text)] hover:bg-[var(--pb-primary-light)]"
+                      >
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--pb-primary)] text-[var(--pb-on-primary)]">
+                          <Plus className="h-3.5 w-3.5" />
+                        </span>
+                        <span className="max-w-full truncate text-[9.5px] sm:text-[11px] font-bold leading-tight">
+                          {lang === 'hi' ? 'और जोड़ें' : lang === 'gu' ? 'વધુ ઉમેરો' : 'Add More'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Payment Method (single compact row, remembers last choice) */}
+                  <div>
+                    <span className="mb-1 block text-xs font-semibold text-[var(--pb-text-secondary)]">
+                      {t(lang, 'paymentMethodLabel')}
+                    </span>
+                    <div className="grid grid-cols-5 gap-1">
+                      {PAYMENT_METHODS.slice(0, 5).map((pm) => {
+                        const active = paymentMethod === pm.id;
+                        const fullLabel = getPaymentMethodLabel(pm.id, lang);
+                        const shortLabel =
+                          pm.id === 'netbanking'
+                            ? lang === 'hi'
+                              ? 'बैंक'
+                              : lang === 'gu'
+                                ? 'બેંક'
+                                : 'Bank'
+                            : pm.id === 'upi' && lang === 'hi'
+                              ? 'UPI'
+                              : pm.id === 'cash' && lang === 'hi'
+                                ? 'नकद'
+                                : pm.id === 'card' && lang === 'hi'
+                                  ? 'कार्ड'
+                                  : pm.id === 'cash' && lang === 'gu'
+                                    ? 'રોકડ'
+                                    : pm.id === 'card' && lang === 'gu'
+                                      ? 'કાર્ડ'
+                                      : fullLabel;
+                        return (
+                          <button
+                            key={pm.id}
+                            type="button"
+                            aria-label={fullLabel}
+                            title={fullLabel}
+                            aria-pressed={active}
+                            onClick={() => setPaymentMethod(pm.id)}
+                            className={`flex h-8 min-h-[32px] items-center justify-center rounded-lg border px-1 text-[11px] font-semibold truncate whitespace-nowrap transition-colors ${
+                              active
+                                ? 'border-[#087F5B] bg-[#087F5B] text-white'
+                                : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)]'
+                            }`}
+                          >
+                            {shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Short Note */}
+                  <div>
+                    <label
+                      htmlFor="sheet-expense-note"
+                      className="mb-1 block text-xs font-semibold text-[var(--pb-text-secondary)]"
+                    >
+                      {t(lang, 'itemNoteLabel')}
+                    </label>
+                    <input
+                      id="sheet-expense-note"
+                      type="text"
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder={
+                        lang === 'hi'
+                          ? 'जैसे: दूध, पेट्रोल, ऑटो'
+                          : lang === 'hg'
+                            ? 'e.g. Doodh, Petrol, Auto'
+                            : 'e.g. Milk, Fuel, Auto'
+                      }
+                      className="pb-input h-9 min-h-[36px] py-1 text-sm"
+                    />
+                  </div>
+                </>
+              )}
+
+              {/* Progressive Disclosure: Optional Details */}
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowOptional((v) => !v)}
+                  className="inline-flex h-7 items-center gap-1 text-xs font-semibold text-[var(--pb-text-secondary)] hover:text-[#087F5B]"
+                >
+                  {showOptional ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                  {showOptional ? t(lang, 'hideDetails') : t(lang, 'moreDetails')}
+                </button>
+
+                {showOptional ? (
+                  <div className="mt-1.5 grid gap-2.5 rounded-2xl bg-[var(--pb-surface-muted)] p-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="sheet-opt-date" className="mb-1 block text-xs font-semibold">{t(lang, 'dateLabel')}</label>
+                      <div className="pb-input relative flex items-center justify-between gap-2 focus-within:ring-2 focus-within:ring-[#087F5B]">
+                        <span className="tabular-nums text-sm font-semibold">
+                          {formatDateDDMMYYYY(date)}
+                        </span>
+                        <Calendar className="h-4 w-4 shrink-0 text-[#087F5B]" />
+                        <input
+                          id="sheet-opt-date"
+                          type="date"
+                          aria-label={t(lang, 'dateLabel')}
+                          value={date}
+                          onChange={(e) => {
+                            if (e.target.value) setDate(e.target.value);
+                          }}
+                          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label htmlFor="sheet-opt-time" className="mb-1 block text-xs font-semibold">{t(lang, 'timeLabel')}</label>
+                      <input
+                        id="sheet-opt-time"
+                        type="time"
+                        value={time}
+                        onChange={(e) => {
+                          setTime(e.target.value);
+                          setTimeTouched(true);
+                        }}
+                        className="pb-input"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="sheet-opt-member" className="mb-1 block text-xs font-semibold">Family Member</label>
+                      <select
+                        id="sheet-opt-member"
+                        value={memberLabel}
+                        onChange={(e) => setMemberLabel(e.target.value)}
+                        className="pb-input"
+                      >
+                        {data.localFamilyLabels.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {entryMode !== 'income' ? (
+                      <div>
+                        <label htmlFor="sheet-opt-visibility" className="mb-1 block text-xs font-semibold">Visibility</label>
+                        <select
+                          id="sheet-opt-visibility"
+                          value={visibility}
+                          onChange={(e) => setVisibility(e.target.value as 'private' | 'family')}
+                          className="pb-input"
+                        >
+                          <option value="private">Private (Only me)</option>
+                          <option value="family">Shared with Family</option>
+                        </select>
+                      </div>
+                    ) : null}
+                    <div>
+                      <label htmlFor="sheet-opt-notes" className="mb-1 block text-xs font-semibold">Notes</label>
+                      <input
+                        id="sheet-opt-notes"
+                        type="text"
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                        placeholder="Optional note"
+                        className="pb-input"
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              </div>
+
+              {/* Pinned Save Footer (stays visible above keyboard) */}
+              <div className="shrink-0 flex items-center gap-2 border-t border-[var(--pb-border)] bg-[var(--pb-surface)] px-3 py-2 pb-safe-bottom">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveForm()}
+                  className="pb-btn-primary h-11 min-h-[44px] flex-1"
+                >
+                  <Plus className="h-5 w-5" />
+                  {saving
+                    ? '...'
+                    : entryMode === 'income'
+                      ? t(lang, 'addIncomeAction')
+                      : t(lang, 'saveExpenseBtn')}
+                </button>
+                <Link
+                  to="/app/scanner"
+                  onClick={onClose}
+                  className="pb-btn-secondary h-11 min-h-[44px] px-3"
+                  title={t(lang, 'scanBillShortcut')}
+                  aria-label={t(lang, 'scanBillShortcut')}
+                >
+                  <Camera className="h-5 w-5 text-[#087F5B]" />
+                  <span className="hidden sm:inline">{t(lang, 'scanBillShortcut')}</span>
+                </Link>
+              </div>
+            </form>
         ) : (
           /* Natural Language Conversational Quick Entry */
           <div className="flex min-h-0 flex-1 flex-col">
@@ -1030,17 +1100,25 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                           ))}
                         </select>
                       ) : null}
-                      <input
-                        type="date"
-                        aria-label="Date"
-                        value={d.date}
-                        onChange={(e) =>
-                          setNlDrafts((prev) =>
-                            prev.map((x, i) => (i === idx ? { ...x, date: e.target.value } : x)),
-                          )
-                        }
-                        className="pb-input"
-                      />
+                      <div className="pb-input relative flex items-center justify-between gap-2 focus-within:ring-2 focus-within:ring-[#087F5B]">
+                        <span className="tabular-nums text-sm font-semibold">
+                          {formatDateDDMMYYYY(d.date)}
+                        </span>
+                        <Calendar className="h-4 w-4 shrink-0 text-[#087F5B]" />
+                        <input
+                          type="date"
+                          aria-label="Date"
+                          value={d.date}
+                          onChange={(e) => {
+                            const nextDate = e.target.value;
+                            if (!nextDate) return;
+                            setNlDrafts((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, date: nextDate } : x)),
+                            );
+                          }}
+                          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                        />
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -1060,16 +1138,23 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
         )}
       </div>
 
-      <ConfirmDialog
-        open={confirmDiscardOpen}
-        title={t(lang, 'unsavedDraftTitle')}
-        description={t(lang, 'unsavedDraftDesc')}
-        confirmLabel={t(lang, 'discardDraft')}
-        cancelLabel={t(lang, 'keepEditing')}
-        destructive
-        onCancel={() => setConfirmDiscardOpen(false)}
-        onConfirm={discardAndClose}
+        <ConfirmDialog
+          open={confirmDiscardOpen}
+          title={t(lang, 'unsavedDraftTitle')}
+          description={t(lang, 'unsavedDraftDesc')}
+          confirmLabel={t(lang, 'discardDraft')}
+          cancelLabel={t(lang, 'keepEditing')}
+          destructive
+          onCancel={() => setConfirmDiscardOpen(false)}
+          onConfirm={discardAndClose}
+        />
+      </div>
+
+      <AddCategoryDialog
+        open={addCatOpen}
+        onClose={() => setAddCatOpen(false)}
+        onCreated={(createdName) => setCategory(createdName)}
       />
-    </div>
+    </>
   );
 };
