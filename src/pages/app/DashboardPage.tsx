@@ -287,11 +287,11 @@ export const DashboardPage: React.FC = () => {
           </div>
 
           {/* 2. Personal or Family account selector & 3. Notification + Hide-balance buttons */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2">
             <div
               role="group"
               aria-label="Account scope"
-              className="inline-flex rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-0.5"
+              className="inline-flex min-w-0 shrink items-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-0.5"
             >
               {([
                 { id: 'all', label: lang === 'hi' ? 'सभी' : lang === 'gu' ? 'બધા' : 'All', icon: Wallet },
@@ -305,26 +305,26 @@ export const DashboardPage: React.FC = () => {
                     type="button"
                     onClick={() => setAccountScope(opt.id)}
                     aria-pressed={accountScope === opt.id}
-                    className={`inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2.5 text-xs font-bold transition-colors ${
+                    className={`inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[11px] font-bold transition-colors sm:px-2.5 sm:text-xs ${
                       accountScope === opt.id
                         ? 'bg-[var(--pb-primary-light)] text-[var(--pb-primary-text)]'
                         : 'text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]'
                     }`}
                   >
-                    <Icon className="h-3.5 w-3.5" />
+                    <Icon className="hidden h-3.5 w-3.5 shrink-0 min-[390px]:inline" />
                     <span>{opt.label}</span>
                   </button>
                 );
               })}
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
               <Link
                 to="/app/expenses?tab=review"
                 aria-label="Pending notification approvals"
-                className="relative inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
+                className="relative inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 text-xs font-bold hover:bg-[var(--pb-surface-muted)] sm:px-2.5"
               >
-                <Bell className="h-4 w-4 text-[var(--pb-primary-text)]" />
+                <Bell className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" />
                 {pendingApprovals > 0 ? (
                   <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] px-1 text-[10px] font-extrabold text-white">
                     {pendingApprovals}
@@ -336,12 +336,12 @@ export const DashboardPage: React.FC = () => {
                 type="button"
                 onClick={() => void updateProfile({ hideAmounts: !hideAmounts })}
                 aria-label={hideAmounts ? t(lang, 'showAmounts') : t(lang, 'hideAmounts')}
-                className="inline-flex min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 text-[11px] font-bold hover:bg-[var(--pb-surface-muted)] sm:px-2.5 sm:text-xs"
               >
                 {hideAmounts ? (
-                  <Eye className="h-4 w-4 shrink-0" />
+                  <Eye className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
                 ) : (
-                  <EyeOff className="h-4 w-4 shrink-0" />
+                  <EyeOff className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
                 )}
                 <span className="whitespace-nowrap">
                   {hideAmounts ? t(lang, 'showAmounts') : 'Hide'}
