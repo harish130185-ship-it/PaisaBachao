@@ -6,6 +6,7 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { DeviceNotificationsSettingsCard } from '@/components/settings/DeviceNotificationsSettingsCard';
 import { NotificationAccessSettingsCard } from '@/components/settings/NotificationAccessSettingsCard';
 import { BackupRestoreCard } from '@/components/settings/BackupRestoreCard';
+import { AppUpdateAboutCard } from '@/components/settings/AppUpdateAboutCard';
 import {
   disableAppPinLock,
   enableAppPinLock,
@@ -694,6 +695,9 @@ export const SettingsPage: React.FC = () => {
             </div>
           ) : null}
         </div>
+
+        {/* Android Settings → About → Check for Updates (Play In-App Updates, renders null on Web/PWA) */}
+        <AppUpdateAboutCard />
 
         {/* Account Deletion */}
         <div className="pb-card border-red-200 p-6 space-y-3 dark:border-red-900">

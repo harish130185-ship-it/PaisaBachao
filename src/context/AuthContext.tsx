@@ -7,15 +7,24 @@ import {
   clearAndroidPendingSuggestionsForScope,
   getAndroidBridgeStatus,
   isAndroidNotificationBridgeAvailable,
-  openAndroidExternalAuthUrl,
   resolveNativeCaptureScope,
   setAndroidActiveProfileScope,
 } from '@/lib/androidBridge';
+import {
+  clearNativeGoogleCredentialState,
+  isNativeGoogleAuthBridgeAvailable,
+  NativeGoogleAuthBusyError,
+  NativeGoogleAuthCancelledError,
+  requestNativeGoogleIdToken,
+  toReadableNativeGoogleSupabaseError,
+} from '@/lib/nativeGoogleAuth';
 import { clearGuestLocalData } from '@/lib/accountDeletion';
 import { clearDeviceNotificationState } from '@/lib/deviceNotifications';
 import { resolveAuthRedirectUrls } from '@/lib/authRedirect';
 
 const GUEST_MODE_KEY = 'paisabachao-guest-active';
+
+export type GoogleSignInOutcome = 'signed_in' | 'redirecting' | 'cancelled';
 
 interface AuthContextValue {
   user: User | null;
@@ -26,7 +35,7 @@ interface AuthContextValue {
   enterGuestMode: () => void;
   exitGuestMode: () => void;
   syncSession: () => Promise<Session | null>;
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: () => Promise<GoogleSignInOutcome>;
   signInWithEmail: (email: string, password: string) => Promise<{ needsVerification?: boolean }>;
   signUpWithEmail: (
     name: string,
@@ -203,28 +212,72 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return nextSession;
   }, []);
 
-  const signInWithGoogle = async () => {
+  const signInWithGoogle = async (): Promise<GoogleSignInOutcome> => {
     if (!supabase) {
       throw new Error(UNAVAILABLE_ERROR);
     }
+
+    if (isAndroidNotificationBridgeAvailable()) {
+      const bridgeStatus = getAndroidBridgeStatus();
+      if (!isNativeGoogleAuthBridgeAvailable() || bridgeStatus?.nativeGoogleAuthAvailable === false) {
+        throw new Error(
+          'Native Google sign-in requires an updated Android System WebView. Please update it or continue with Email or Guest Mode.',
+        );
+      }
+      if (bridgeStatus?.nativeGoogleAuthConfigured === false) {
+        throw new Error(
+          'Native Google sign-in is not configured for this build yet. Please use Email sign-in or Guest Mode.',
+        );
+      }
+
+      // Strictly use Android Credential Manager (never launch external Chrome for normal APK sign-in).
+      const nativeResult = await requestNativeGoogleIdToken();
+      if (nativeResult.status === 'cancelled') {
+        throw new NativeGoogleAuthCancelledError(nativeResult.message);
+      }
+      if (nativeResult.status === 'busy') {
+        throw new NativeGoogleAuthBusyError(nativeResult.message);
+      }
+      if (nativeResult.status === 'error') {
+        throw new Error(nativeResult.message);
+      }
+
+      const { data, error } = await supabase.auth.signInWithIdToken({
+        provider: 'google',
+        token: nativeResult.idToken,
+        nonce: nativeResult.nonce,
+      });
+      if (error) {
+        throw new Error(toReadableNativeGoogleSupabaseError(error.message));
+      }
+
+      const nextSession = data.session ?? null;
+      const nextUser = data.user ?? nextSession?.user ?? null;
+      if (!nextSession || !nextUser) {
+        throw new Error('Could not start your session. Please tap Retry.');
+      }
+
+      if (prevUserIdRef.current && prevUserIdRef.current !== nextUser.id) {
+        clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
+        clearDeviceNotificationState(prevUserIdRef.current);
+      }
+      prevUserIdRef.current = nextUser.id;
+      isGuestRef.current = false;
+      setIsGuest(false);
+      try {
+        localStorage.removeItem(GUEST_MODE_KEY);
+      } catch {
+        // ignore
+      }
+      setSession(nextSession);
+      setUser(nextUser);
+      setAndroidActiveProfileScope(nextUser.id);
+      return 'signed_in';
+    }
+
     const redirect = getRedirectUrls();
     if (!redirect.ok) {
       throw new Error(redirect.error);
-    }
-    if (redirect.isNativeAndroid) {
-      // Launch Google OAuth in the system browser and return via verified hosted App Link
-      const { data, error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: redirect.callbackUrl,
-          skipBrowserRedirect: true,
-        },
-      });
-      if (error) throw error;
-      if (!data?.url || !openAndroidExternalAuthUrl(data.url)) {
-        throw new Error('Could not open system browser for Google sign-in.');
-      }
-      return;
     }
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
@@ -233,6 +286,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
     });
     if (error) throw error;
+    return 'redirecting';
   };
 
   const signInWithEmail = async (email: string, password: string) => {
@@ -328,6 +382,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setAndroidActiveProfileScope('');
     clearAuthenticatedCachesOnSignOut();
+    if (isAndroidNotificationBridgeAvailable()) {
+      await clearNativeGoogleCredentialState();
+    }
     if (supabase) {
       await supabase.auth.signOut();
     }

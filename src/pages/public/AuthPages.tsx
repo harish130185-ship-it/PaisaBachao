@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -16,8 +16,11 @@ import { useAuth } from '@/context/AuthContext';
 import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
 import { BrandLogo, PoweredByBadge } from '@/components/common/BrandLogo';
-import { isAndroidNotificationBridgeAvailable } from '@/lib/androidBridge';
 import { hasOAuthCallbackParams, resolveAuthCallback } from '@/lib/authCallback';
+import {
+  NativeGoogleAuthBusyError,
+  NativeGoogleAuthCancelledError,
+} from '@/lib/nativeGoogleAuth';
 import { getHtmlLangTag, t } from '@/lib/i18n';
 import { supabase } from '@/lib/supabase';
 import type { LanguageCode } from '@/types/domain';
@@ -113,6 +116,48 @@ const GoogleUnavailableMessage: React.FC<{ visible: boolean; lang: LanguageCode 
   );
 };
 
+const GoogleAuthFeedback: React.FC<{
+  error: string;
+  cancelledMessage: string;
+  disabled: boolean;
+  onRetry: () => void;
+  lang: LanguageCode;
+}> = ({ error, cancelledMessage, disabled, onRetry, lang }) => {
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="space-y-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs sm:text-sm text-[#C2413B] dark:border-red-800 dark:bg-red-950"
+      >
+        <div className="flex items-start gap-2">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={onRetry}
+          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 text-xs font-bold text-[#C2413B] hover:bg-red-100 disabled:opacity-60 dark:border-red-700 dark:bg-red-950/60"
+        >
+          <RotateCw className="h-3.5 w-3.5" />
+          <span>{t(lang, 'retry')}</span>
+        </button>
+      </div>
+    );
+  }
+  if (cancelledMessage) {
+    return (
+      <div
+        role="status"
+        className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-950 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-100"
+      >
+        {cancelledMessage}
+      </div>
+    );
+  }
+  return null;
+};
+
 export const LoginPage: React.FC = () => {
   const {
     signInWithEmail,
@@ -131,12 +176,18 @@ export const LoginPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [googleError, setGoogleError] = useState('');
+  const [googleCancelled, setGoogleCancelled] = useState('');
   const [needsVerify, setNeedsVerify] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const googleInFlightRef = useRef(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setGoogleError('');
+    setGoogleCancelled('');
     setNeedsVerify(false);
     setBusy(true);
     try {
@@ -154,16 +205,36 @@ export const LoginPage: React.FC = () => {
   };
 
   const handleGoogleClick = async () => {
+    if (googleInFlightRef.current || busy) return;
+    googleInFlightRef.current = true;
     setError('');
-    setBusy(true);
+    setGoogleError('');
+    setGoogleCancelled('');
+    setNeedsVerify(false);
+    setGoogleBusy(true);
     try {
-      await signInWithGoogle();
-      if (isAndroidNotificationBridgeAvailable()) {
-        setBusy(false);
+      const outcome = await signInWithGoogle();
+      if (outcome === 'signed_in') {
+        setGoogleBusy(false);
+        navigate('/app', { replace: true });
+      } else if (outcome === 'cancelled') {
+        setGoogleCancelled(t(lang, 'googleSignInCancelled'));
+        setGoogleBusy(false);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.');
-      setBusy(false);
+      if (err instanceof NativeGoogleAuthCancelledError) {
+        setGoogleCancelled(t(lang, 'googleSignInCancelled'));
+        setGoogleBusy(false);
+      } else if (err instanceof NativeGoogleAuthBusyError) {
+        setGoogleBusy(false);
+      } else {
+        setGoogleError(
+          err instanceof Error ? err.message : 'Google sign-in failed. Please try again.',
+        );
+        setGoogleBusy(false);
+      }
+    } finally {
+      googleInFlightRef.current = false;
     }
   };
 
@@ -172,6 +243,14 @@ export const LoginPage: React.FC = () => {
       <div className="space-y-4">
         <h1 className="text-lg font-extrabold tracking-tight">{t(lang, 'signInHeading')}</h1>
         <GoogleUnavailableMessage visible={!isSupabaseReady} lang={lang} />
+
+        <GoogleAuthFeedback
+          error={googleError}
+          cancelledMessage={googleCancelled}
+          disabled={!isSupabaseReady || googleBusy || busy}
+          onRetry={() => void handleGoogleClick()}
+          lang={lang}
+        />
 
         {error ? (
           <div
@@ -198,12 +277,13 @@ export const LoginPage: React.FC = () => {
 
         <button
           type="button"
-          disabled={!isSupabaseReady || busy}
+          disabled={!isSupabaseReady || busy || googleBusy}
+          aria-busy={googleBusy}
           onClick={() => void handleGoogleClick()}
           className="pb-btn-primary w-full text-base"
         >
-          <GoogleMark />
-          <span>{t(lang, 'continueGoogle')}</span>
+          {googleBusy ? <Loader2 className="h-5 w-5 shrink-0 animate-spin" /> : <GoogleMark />}
+          <span>{googleBusy ? t(lang, 'signingInGoogle') : t(lang, 'continueGoogle')}</span>
         </button>
 
         <div className="space-y-3">
@@ -275,7 +355,7 @@ export const LoginPage: React.FC = () => {
               </div>
               <button
                 type="submit"
-                disabled={!isSupabaseReady || busy}
+                disabled={!isSupabaseReady || busy || googleBusy}
                 className="pb-btn-primary w-full"
               >
                 {busy ? 'Signing in...' : t(lang, 'login')}
@@ -328,12 +408,18 @@ export const RegisterPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [googleError, setGoogleError] = useState('');
+  const [googleCancelled, setGoogleCancelled] = useState('');
   const [verificationSent, setVerificationSent] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const googleInFlightRef = useRef(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setGoogleError('');
+    setGoogleCancelled('');
     setBusy(true);
     try {
       const res = await signUpWithEmail(name, email, password);
@@ -346,6 +432,39 @@ export const RegisterPage: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Registration failed');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleGoogleClick = async () => {
+    if (googleInFlightRef.current || busy) return;
+    googleInFlightRef.current = true;
+    setError('');
+    setGoogleError('');
+    setGoogleCancelled('');
+    setGoogleBusy(true);
+    try {
+      const outcome = await signInWithGoogle();
+      if (outcome === 'signed_in') {
+        setGoogleBusy(false);
+        navigate('/app', { replace: true });
+      } else if (outcome === 'cancelled') {
+        setGoogleCancelled(t(lang, 'googleSignInCancelled'));
+        setGoogleBusy(false);
+      }
+    } catch (err) {
+      if (err instanceof NativeGoogleAuthCancelledError) {
+        setGoogleCancelled(t(lang, 'googleSignInCancelled'));
+        setGoogleBusy(false);
+      } else if (err instanceof NativeGoogleAuthBusyError) {
+        setGoogleBusy(false);
+      } else {
+        setGoogleError(
+          err instanceof Error ? err.message : 'Google sign-in failed. Please try again.',
+        );
+        setGoogleBusy(false);
+      }
+    } finally {
+      googleInFlightRef.current = false;
     }
   };
 
@@ -369,6 +488,14 @@ export const RegisterPage: React.FC = () => {
           </div>
         ) : (
           <>
+            <GoogleAuthFeedback
+              error={googleError}
+              cancelledMessage={googleCancelled}
+              disabled={!isSupabaseReady || googleBusy || busy}
+              onRetry={() => void handleGoogleClick()}
+              lang={lang}
+            />
+
             {error ? (
               <div
                 role="alert"
@@ -381,12 +508,13 @@ export const RegisterPage: React.FC = () => {
 
             <button
               type="button"
-              disabled={!isSupabaseReady || busy}
-              onClick={() => signInWithGoogle().catch((e) => setError(e.message))}
+              disabled={!isSupabaseReady || busy || googleBusy}
+              aria-busy={googleBusy}
+              onClick={() => void handleGoogleClick()}
               className="pb-btn-primary w-full text-base"
             >
-              <GoogleMark />
-              <span>{t(lang, 'continueGoogle')}</span>
+              {googleBusy ? <Loader2 className="h-5 w-5 shrink-0 animate-spin" /> : <GoogleMark />}
+              <span>{googleBusy ? t(lang, 'signingInGoogle') : t(lang, 'continueGoogle')}</span>
             </button>
 
             <div className="space-y-3">
@@ -464,7 +592,7 @@ export const RegisterPage: React.FC = () => {
                   </div>
                   <button
                     type="submit"
-                    disabled={!isSupabaseReady || busy}
+                    disabled={!isSupabaseReady || busy || googleBusy}
                     className="pb-btn-primary w-full"
                   >
                     {busy ? 'Creating account...' : 'Create Account'}

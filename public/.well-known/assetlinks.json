@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "in.paisabachao.app",
+      "sha256_cert_fingerprints": [
+        "D6:37:0B:30:4C:18:D5:0A:EC:A1:E8:9C:59:C1:1F:10:E0:02:DB:25:F0:06:EC:ED:95:0D:6C:A2:7B:D2:11:88"
+      ]
+    }
+  }
+]

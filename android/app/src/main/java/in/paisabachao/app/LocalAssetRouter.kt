@@ -43,6 +43,11 @@ object LocalAssetRouter {
         "/app/help",
     )
 
+    private val APP_LINK_PATHS = setOf(
+        "/auth/callback",
+        "/reset-password",
+    )
+
     sealed class RouteDecision {
         /** Request is outside the trusted HTTPS appassets origin; let WebView handle/block it. */
         data object PassThrough : RouteDecision()
@@ -122,6 +127,29 @@ object LocalAssetRouter {
      */
     fun isUsableResponse(hasResponse: Boolean, hasDataStream: Boolean): Boolean =
         hasResponse && hasDataStream
+
+    /**
+     * Strictly validates an incoming Android App Link URI and returns the normalized
+     * internal SPA route (/auth/callback or /reset-password), or null if rejected.
+     */
+    fun resolveAppLinkPath(
+        scheme: String?,
+        host: String?,
+        rawPath: String?,
+        expectedHost: String,
+    ): String? {
+        if (!scheme.equals("https", ignoreCase = true)) return null
+        val cleanHost = host?.trim()?.lowercase() ?: return null
+        val cleanExpected = expectedHost.trim().lowercase()
+        if (cleanExpected.isEmpty() || cleanHost != cleanExpected) return null
+        if (cleanHost == APP_HOST) return null
+
+        val pathOnly = rawPath?.substringBefore('?')?.substringBefore('#') ?: return null
+        if (hasUnsafePathChars(pathOnly) || pathOnly.startsWith("//")) return null
+
+        val normalized = normalizeRoutePath(pathOnly)
+        return if (normalized in APP_LINK_PATHS) normalized else null
+    }
 
     private fun hasUnsafePathChars(path: String): Boolean {
         if (path.contains('\u0000') || path.contains('\\') || path.contains('\r') || path.contains('\n')) {

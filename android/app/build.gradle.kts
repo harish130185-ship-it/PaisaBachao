@@ -55,17 +55,37 @@ android {
         ?.ifEmpty { "paisabachao.railplus.in" }
         ?: "paisabachao.railplus.in"
 
+    val localPropertiesFile = rootProject.file("local.properties")
+    val localProperties = Properties().apply {
+        if (localPropertiesFile.isFile) {
+            localPropertiesFile.inputStream().use { load(it) }
+        }
+    }
+    val rawGoogleWebClientId = (
+        System.getenv("GOOGLE_WEB_CLIENT_ID")?.takeIf { it.isNotBlank() }
+            ?: (project.findProperty("GOOGLE_WEB_CLIENT_ID") as String?)?.takeIf { it.isNotBlank() }
+            ?: localProperties.getProperty("GOOGLE_WEB_CLIENT_ID")?.takeIf { it.isNotBlank() }
+            ?: ""
+        ).trim()
+    val googleWebClientIdRegex = Regex("^[0-9]+-[A-Za-z0-9_-]+\\.apps\\.googleusercontent\\.com$")
+    if (rawGoogleWebClientId.isNotEmpty() && !googleWebClientIdRegex.matches(rawGoogleWebClientId)) {
+        throw GradleException(
+            "Invalid GOOGLE_WEB_CLIENT_ID format. Expected the public Google Web OAuth client ID ending in .apps.googleusercontent.com (never a client secret).",
+        )
+    }
+
     defaultConfig {
         applicationId = "in.paisabachao.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
+        versionCode = 4
         versionName = "3.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLinkHost"] = appLinkHost
         buildConfigField("String", "APP_LINK_HOST", "\"$appLinkHost\"")
         buildConfigField("String", "HOSTED_WEB_ORIGIN", "\"https://$appLinkHost\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$rawGoogleWebClientId\"")
     }
 
     buildFeatures {
@@ -117,6 +137,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
     implementation("androidx.webkit:webkit:1.14.0")
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    implementation("com.google.android.play:app-update:2.1.0")
 
     testImplementation("junit:junit:4.13-beta-3")
 }

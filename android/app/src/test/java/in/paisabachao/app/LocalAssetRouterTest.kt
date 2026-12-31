@@ -294,4 +294,44 @@ class LocalAssetRouterTest {
             )
         }
     }
+
+    @Test
+    fun validatesHttpsAppLinksStrictlyForAuthCallbackAndResetPassword() {
+        val expected = "paisabachao.railplus.in"
+        assertEquals(
+            "/auth/callback",
+            LocalAssetRouter.resolveAppLinkPath("https", expected, "/auth/callback", expected),
+        )
+        assertEquals(
+            "/auth/callback",
+            LocalAssetRouter.resolveAppLinkPath("https", expected, "/auth/callback/", expected),
+        )
+        assertEquals(
+            "/reset-password",
+            LocalAssetRouter.resolveAppLinkPath("HTTPS", "PAISABACHAO.RAILPLUS.IN", "/reset-password", expected),
+        )
+        assertEquals(
+            "/reset-password",
+            LocalAssetRouter.resolveAppLinkPath("https", expected, "/reset-password/", expected),
+        )
+
+        val rejected = listOf(
+            Triple("http", expected, "/auth/callback"),
+            Triple("https", "evil.example", "/auth/callback"),
+            Triple("https", host, "/auth/callback"),
+            Triple("https", expected, "/auth/callback-evil"),
+            Triple("https", expected, "/auth/callback/extra"),
+            Triple("https", expected, "/login"),
+            Triple("https", expected, "/../reset-password"),
+            Triple("https", expected, "/%2e%2e/auth/callback"),
+            Triple("https", expected, "//evil.example/auth/callback"),
+        )
+        for ((scheme, linkHost, path) in rejected) {
+            assertEquals(
+                "Expected null for App Link $scheme://$linkHost$path",
+                null,
+                LocalAssetRouter.resolveAppLinkPath(scheme, linkHost, path, expected),
+            )
+        }
+    }
 }

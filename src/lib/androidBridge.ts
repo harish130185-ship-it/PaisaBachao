@@ -11,6 +11,11 @@ export interface AndroidBridgeStatus {
   platform: 'android';
   version: number;
   hostedOrigin: string | null;
+  appVersionName?: string;
+  appVersionCode?: number;
+  nativeGoogleAuthAvailable?: boolean;
+  nativeGoogleAuthConfigured?: boolean;
+  nativeAppUpdateAvailable?: boolean;
   notificationAccessGranted: boolean;
   disclosureConsented: boolean;
   listenerEnabled: boolean;
@@ -103,6 +108,26 @@ export function getAndroidBridgeStatus(): AndroidBridgeStatus | null {
         typeof parsed.hostedOrigin === 'string' && parsed.hostedOrigin.trim()
           ? parsed.hostedOrigin.trim()
           : null,
+      appVersionName:
+        typeof parsed.appVersionName === 'string' && parsed.appVersionName.trim()
+          ? parsed.appVersionName.trim()
+          : undefined,
+      appVersionCode:
+        typeof parsed.appVersionCode === 'number' && Number.isFinite(parsed.appVersionCode)
+          ? parsed.appVersionCode
+          : undefined,
+      nativeGoogleAuthAvailable:
+        typeof parsed.nativeGoogleAuthAvailable === 'boolean'
+          ? parsed.nativeGoogleAuthAvailable
+          : undefined,
+      nativeGoogleAuthConfigured:
+        typeof parsed.nativeGoogleAuthConfigured === 'boolean'
+          ? parsed.nativeGoogleAuthConfigured
+          : undefined,
+      nativeAppUpdateAvailable:
+        typeof parsed.nativeAppUpdateAvailable === 'boolean'
+          ? parsed.nativeAppUpdateAvailable
+          : undefined,
       notificationAccessGranted: Boolean(parsed.notificationAccessGranted),
       disclosureConsented: Boolean(parsed.disclosureConsented),
       listenerEnabled: Boolean(parsed.listenerEnabled),

@@ -2,7 +2,9 @@ package `in`.paisabachao.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Intent
+import android.content.IntentSender
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -26,13 +28,44 @@ import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
+import androidx.lifecycle.lifecycleScope
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import com.google.android.play.core.appupdate.AppUpdateInfo
+import com.google.android.play.core.appupdate.AppUpdateManager
+import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+import com.google.android.play.core.appupdate.AppUpdateOptions
+import com.google.android.play.core.install.InstallException
+import com.google.android.play.core.install.InstallStateUpdatedListener
+import com.google.android.play.core.install.model.ActivityResult as PlayUpdateActivityResult
+import com.google.android.play.core.install.model.AppUpdateType
+import com.google.android.play.core.install.model.InstallStatus
+import com.google.android.play.core.install.model.UpdateAvailability
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -49,7 +82,65 @@ import java.util.Locale
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var store: SuggestionStore
+    private val credentialManager: CredentialManager by lazy { CredentialManager.create(this) }
+    private var activeGoogleSignInRequestId: String? = null
+    private val appUpdateManager: AppUpdateManager by lazy { AppUpdateManagerFactory.create(this) }
+    private var cachedAppUpdateInfo: AppUpdateInfo? = null
+    private var activeUpdateReplyProxy: JavaScriptReplyProxy? = null
+    private var updateListenerRegistered: Boolean = false
+    private var currentUpdateState: String = NativeAppUpdateHelper.STATE_IDLE
+    private var currentAvailableVersionCode: Int? = null
+    private var currentBytesDownloaded: Long = 0L
+    private var currentTotalBytes: Long = 0L
+    private var currentDownloadPercent: Int? = null
+    private var currentUpdateMessage: String = ""
     private var speechRecognizer: SpeechRecognizer? = null
+
+    private val appUpdateLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        when (result.resultCode) {
+            Activity.RESULT_OK -> {
+                updateAppUpdateSnapshot(
+                    state = NativeAppUpdateHelper.STATE_DOWNLOADING,
+                    downloadPercent = 0,
+                    message = "Downloading update in background...",
+                )
+            }
+
+            Activity.RESULT_CANCELED -> {
+                updateAppUpdateSnapshot(
+                    state = NativeAppUpdateHelper.STATE_CANCELLED,
+                    downloadPercent = null,
+                    message = "Update cancelled. You can update anytime from Settings.",
+                )
+            }
+
+            PlayUpdateActivityResult.RESULT_IN_APP_UPDATE_FAILED -> {
+                updateAppUpdateSnapshot(
+                    state = NativeAppUpdateHelper.STATE_ERROR,
+                    downloadPercent = null,
+                    message = "Could not start the update. Please tap Retry.",
+                )
+            }
+        }
+    }
+
+    private val installStateUpdatedListener = InstallStateUpdatedListener { installState ->
+        val mapped = NativeAppUpdateHelper.mapInstallState(
+            statusCode = installState.installStatus(),
+            bytesDownloaded = installState.bytesDownloaded(),
+            totalBytes = installState.totalBytesToDownload(),
+            installErrorCode = installState.installErrorCode(),
+        )
+        currentBytesDownloaded = installState.bytesDownloaded()
+        currentTotalBytes = installState.totalBytesToDownload()
+        updateAppUpdateSnapshot(
+            state = mapped.state,
+            downloadPercent = mapped.downloadPercent,
+            message = mapped.message,
+        )
+    }
     private var pendingVoiceLocale: String = "en-IN"
     @Volatile private var voiceSessionId: Int = 0
     private var tts: TextToSpeech? = null
@@ -211,9 +302,48 @@ class MainActivity : AppCompatActivity() {
                 onSpeakText = { text, localeTag -> speakConfirmationText(text, localeTag) },
                 onStopSpeaking = { stopSpeakingInternal() },
                 onRequestNotificationPermission = { requestNotificationPermissionFromBridge() },
+                isNativeGoogleAuthAvailable = {
+                    WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+                },
+                isNativeGoogleAuthConfigured = {
+                    NativeGoogleAuthHelper.isValidGoogleWebClientId(BuildConfig.GOOGLE_WEB_CLIENT_ID)
+                },
+                isNativeAppUpdateAvailable = {
+                    WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+                },
             ),
             "PaisaBachaoAndroid",
         )
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(
+                webView,
+                NativeGoogleAuthHelper.AUTH_BRIDGE_NAME,
+                setOf(NativeGoogleAuthHelper.APP_ORIGIN),
+            ) { _, message, sourceOrigin, isMainFrame, replyProxy ->
+                if (message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+                handleAuthBridgeMessage(
+                    rawMessage = message.data,
+                    sourceOrigin = sourceOrigin.toString(),
+                    isMainFrame = isMainFrame,
+                    replyProxy = replyProxy,
+                )
+            }
+
+            WebViewCompat.addWebMessageListener(
+                webView,
+                NativeAppUpdateHelper.UPDATE_BRIDGE_NAME,
+                setOf(NativeAppUpdateHelper.APP_ORIGIN),
+            ) { _, message, sourceOrigin, isMainFrame, replyProxy ->
+                if (message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+                handleUpdateBridgeMessage(
+                    rawMessage = message.data,
+                    sourceOrigin = sourceOrigin.toString(),
+                    isMainFrame = isMainFrame,
+                    replyProxy = replyProxy,
+                )
+            }
+        }
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -316,6 +446,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshDownloadedUpdateStateIfPlayInstall()
         // Notify web layer so revoked/granted permission status & background drafts refresh immediately
         if (::webView.isInitialized) {
             webView.post {
@@ -329,6 +460,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         NotificationEvents.unregister(pendingUpdateListener)
+        unregisterInstallStateListenerIfNeeded()
+        activeUpdateReplyProxy = null
+        cachedAppUpdateInfo = null
         stopSpeechRecognition()
         stopSpeakingInternal()
         try {
@@ -338,7 +472,26 @@ class MainActivity : AppCompatActivity() {
         }
         tts = null
         ttsReady = false
+        activeGoogleSignInRequestId = null
         if (::webView.isInitialized) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                try {
+                    WebViewCompat.removeWebMessageListener(
+                        webView,
+                        NativeGoogleAuthHelper.AUTH_BRIDGE_NAME,
+                    )
+                } catch (_: Exception) {
+                    // ignore cleanup errors
+                }
+                try {
+                    WebViewCompat.removeWebMessageListener(
+                        webView,
+                        NativeAppUpdateHelper.UPDATE_BRIDGE_NAME,
+                    )
+                } catch (_: Exception) {
+                    // ignore cleanup errors
+                }
+            }
             webView.removeJavascriptInterface("PaisaBachaoAndroid")
             webView.destroy()
         }
@@ -554,6 +707,762 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun handleAuthBridgeMessage(
+        rawMessage: String?,
+        sourceOrigin: String?,
+        isMainFrame: Boolean,
+        replyProxy: JavaScriptReplyProxy,
+    ) {
+        if (!NativeGoogleAuthHelper.isAllowedAuthBridgeOrigin(sourceOrigin, isMainFrame)) {
+            return
+        }
+        val payload = rawMessage ?: return
+        if (payload.length > NativeGoogleAuthHelper.MAX_BRIDGE_PAYLOAD_LENGTH) return
+
+        val parsed = try {
+            JSONObject(payload)
+        } catch (_: Exception) {
+            return
+        }
+        val type = parsed.optString("type").trim()
+        val requestId = parsed.optString("requestId").trim()
+        if (!NativeGoogleAuthHelper.validateBridgeRequest(type, requestId)) return
+
+        when (type) {
+            NativeGoogleAuthHelper.TYPE_PING -> {
+                postAuthBridgeReply(
+                    replyProxy,
+                    JSONObject().apply {
+                        put("type", "ping_result")
+                        put("requestId", requestId)
+                        put("available", true)
+                        put(
+                            "configured",
+                            NativeGoogleAuthHelper.isValidGoogleWebClientId(
+                                BuildConfig.GOOGLE_WEB_CLIENT_ID,
+                            ),
+                        )
+                        put("version", 1)
+                    },
+                )
+            }
+
+            NativeGoogleAuthHelper.TYPE_GOOGLE_SIGN_IN -> {
+                startNativeGoogleSignIn(requestId, replyProxy)
+            }
+
+            NativeGoogleAuthHelper.TYPE_GOOGLE_SIGN_OUT -> {
+                clearNativeGoogleCredentials(requestId, replyProxy)
+            }
+        }
+    }
+
+    private fun startNativeGoogleSignIn(
+        requestId: String,
+        replyProxy: JavaScriptReplyProxy,
+    ) {
+        if (activeGoogleSignInRequestId != null) {
+            postAuthBridgeReply(
+                replyProxy,
+                JSONObject().apply {
+                    put("type", "google_sign_in_result")
+                    put("requestId", requestId)
+                    put("status", "busy")
+                    put("code", "in_progress")
+                    put("message", "Google sign-in is already open. Please finish or cancel it first.")
+                },
+            )
+            return
+        }
+
+        val serverClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
+        if (!NativeGoogleAuthHelper.isValidGoogleWebClientId(serverClientId)) {
+            postAuthBridgeReply(
+                replyProxy,
+                JSONObject().apply {
+                    put("type", "google_sign_in_result")
+                    put("requestId", requestId)
+                    put("status", "error")
+                    put("code", "not_configured")
+                    put(
+                        "message",
+                        "Native Google sign-in is not configured for this build yet. Please use Email sign-in or Guest Mode.",
+                    )
+                },
+            )
+            return
+        }
+
+        activeGoogleSignInRequestId = requestId
+        val noncePair = NativeGoogleAuthHelper.generateNoncePair()
+        val googleSignInOption = GetSignInWithGoogleOption.Builder(serverClientId)
+            .setNonce(noncePair.hashedNonce)
+            .build()
+        val credentialRequest = GetCredentialRequest.Builder()
+            .addCredentialOption(googleSignInOption)
+            .build()
+
+        lifecycleScope.launch {
+            try {
+                val response = credentialManager.getCredential(
+                    context = this@MainActivity,
+                    request = credentialRequest,
+                )
+                val credential = response.credential
+                if (credential !is CustomCredential ||
+                    credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                ) {
+                    val mapped = NativeGoogleAuthHelper.mapCredentialError(
+                        isCancellation = false,
+                        isNoCredential = false,
+                        isUnsupported = false,
+                        isProviderConfigError = false,
+                        isInterrupted = false,
+                        isTokenParseError = true,
+                    )
+                    postAuthBridgeError(replyProxy, requestId, mapped)
+                    return@launch
+                }
+
+                val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                val idToken = googleIdTokenCredential.idToken.trim()
+                if (idToken.isEmpty()) {
+                    val mapped = NativeGoogleAuthHelper.mapCredentialError(
+                        isCancellation = false,
+                        isNoCredential = false,
+                        isUnsupported = false,
+                        isProviderConfigError = false,
+                        isInterrupted = false,
+                        isTokenParseError = true,
+                    )
+                    postAuthBridgeError(replyProxy, requestId, mapped)
+                    return@launch
+                }
+
+                // Never log idToken or rawNonce; deliver strictly via origin-restricted WebMessageListener.
+                postAuthBridgeReply(
+                    replyProxy,
+                    JSONObject().apply {
+                        put("type", "google_sign_in_result")
+                        put("requestId", requestId)
+                        put("status", "success")
+                        put("idToken", idToken)
+                        put("nonce", noncePair.rawNonce)
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GoogleIdTokenParsingException) {
+                val mapped = NativeGoogleAuthHelper.mapCredentialError(
+                    isCancellation = false,
+                    isNoCredential = false,
+                    isUnsupported = false,
+                    isProviderConfigError = false,
+                    isInterrupted = false,
+                    isTokenParseError = true,
+                    rawMessage = e.message,
+                )
+                postAuthBridgeError(replyProxy, requestId, mapped)
+            } catch (e: GetCredentialCancellationException) {
+                val mapped = NativeGoogleAuthHelper.mapCredentialError(
+                    isCancellation = true,
+                    isNoCredential = false,
+                    isUnsupported = false,
+                    isProviderConfigError = false,
+                    isInterrupted = false,
+                    isTokenParseError = false,
+                    errorType = e.type,
+                    rawMessage = e.errorMessage?.toString(),
+                )
+                postAuthBridgeError(replyProxy, requestId, mapped)
+            } catch (e: NoCredentialException) {
+                val mapped = NativeGoogleAuthHelper.mapCredentialError(
+                    isCancellation = false,
+                    isNoCredential = true,
+                    isUnsupported = false,
+                    isProviderConfigError = false,
+                    isInterrupted = false,
+                    isTokenParseError = false,
+                    errorType = e.type,
+                    rawMessage = e.errorMessage?.toString(),
+                )
+                postAuthBridgeError(replyProxy, requestId, mapped)
+            } catch (e: GetCredentialUnsupportedException) {
+                val mapped = NativeGoogleAuthHelper.mapCredentialError(
+                    isCancellation = false,
+                    isNoCredential = false,
+                    isUnsupported = true,
+                    isProviderConfigError = false,
+                    isInterrupted = false,
+                    isTokenParseError = false,
+                    errorType = e.type,
+                    rawMessage = e.errorMessage?.toString(),
+                )
+                postAuthBridgeError(replyProxy, requestId, mapped)
+            } catch (e: GetCredentialProviderConfigurationException) {
+                val mapped = NativeGoogleAuthHelper.mapCredentialError(
+                    isCancellation = false,
+                    isNoCredential = false,
+                    isUnsupported = false,
+                    isProviderConfigError = true,
+                    isInterrupted = false,
+                    isTokenParseError = false,
+                    errorType = e.type,
+                    rawMessage = e.errorMessage?.toString(),
+                )
+                postAuthBridgeError(replyProxy, requestId, mapped)
+            } catch (e: GetCredentialInterruptedException) {
+                val mapped = NativeGoogleAuthHelper.mapCredentialError(
+                    isCancellation = false,
+                    isNoCredential = false,
+                    isUnsupported = false,
+                    isProviderConfigError = false,
+                    isInterrupted = true,
+                    isTokenParseError = false,
+                    errorType = e.type,
+                    rawMessage = e.errorMessage?.toString(),
+                )
+                postAuthBridgeError(replyProxy, requestId, mapped)
+            } catch (e: GetCredentialException) {
+                val mapped = NativeGoogleAuthHelper.mapCredentialError(
+                    isCancellation = false,
+                    isNoCredential = false,
+                    isUnsupported = false,
+                    isProviderConfigError = false,
+                    isInterrupted = false,
+                    isTokenParseError = false,
+                    errorType = e.type,
+                    rawMessage = e.errorMessage?.toString(),
+                )
+                postAuthBridgeError(replyProxy, requestId, mapped)
+            } catch (e: Exception) {
+                val mapped = NativeGoogleAuthHelper.mapCredentialError(
+                    isCancellation = false,
+                    isNoCredential = false,
+                    isUnsupported = false,
+                    isProviderConfigError = false,
+                    isInterrupted = false,
+                    isTokenParseError = false,
+                    rawMessage = e.message,
+                )
+                postAuthBridgeError(replyProxy, requestId, mapped)
+            } finally {
+                if (activeGoogleSignInRequestId == requestId) {
+                    activeGoogleSignInRequestId = null
+                }
+            }
+        }
+    }
+
+    private fun clearNativeGoogleCredentials(
+        requestId: String,
+        replyProxy: JavaScriptReplyProxy,
+    ) {
+        lifecycleScope.launch {
+            var ok = true
+            try {
+                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ok = false
+            }
+            postAuthBridgeReply(
+                replyProxy,
+                JSONObject().apply {
+                    put("type", "google_sign_out_result")
+                    put("requestId", requestId)
+                    put("status", if (ok) "success" else "error")
+                },
+            )
+        }
+    }
+
+    private fun postAuthBridgeError(
+        replyProxy: JavaScriptReplyProxy,
+        requestId: String,
+        mapped: NativeGoogleAuthHelper.MappedAuthError,
+    ) {
+        postAuthBridgeReply(
+            replyProxy,
+            JSONObject().apply {
+                put("type", "google_sign_in_result")
+                put("requestId", requestId)
+                put("status", mapped.status)
+                put("code", mapped.code)
+                put("message", mapped.message)
+            },
+        )
+    }
+
+    private fun postAuthBridgeReply(
+        replyProxy: JavaScriptReplyProxy,
+        payload: JSONObject,
+    ) {
+        if (!::webView.isInitialized || isDestroyed || isFinishing) return
+        if (!NativeGoogleAuthHelper.isAppOriginUrl(webView.url)) return
+        try {
+            replyProxy.postMessage(payload.toString())
+        } catch (_: Exception) {
+            // ignore stale reply proxy errors if WebView navigated or closed
+        }
+    }
+
+    private fun isInstalledFromPlayStore(): Boolean {
+        return try {
+            val installer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                packageManager.getInstallSourceInfo(packageName).installingPackageName
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getInstallerPackageName(packageName)
+            }
+            NativeAppUpdateHelper.isPlayStoreInstaller(installer)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun getInstallSource(): String {
+        val installer = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                packageManager.getInstallSourceInfo(packageName).installingPackageName
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getInstallerPackageName(packageName)
+            }
+        } catch (_: Exception) {
+            null
+        }
+        return NativeAppUpdateHelper.resolveInstallSource(installer)
+    }
+
+    private fun ensureInstallStateListenerRegistered() {
+        if (updateListenerRegistered) return
+        try {
+            appUpdateManager.registerListener(installStateUpdatedListener)
+            updateListenerRegistered = true
+        } catch (_: Exception) {
+            // ignore if Play Services is unavailable
+        }
+    }
+
+    private fun unregisterInstallStateListenerIfNeeded() {
+        if (!updateListenerRegistered) return
+        try {
+            appUpdateManager.unregisterListener(installStateUpdatedListener)
+        } catch (_: Exception) {
+            // ignore cleanup errors
+        }
+        updateListenerRegistered = false
+    }
+
+    private fun refreshDownloadedUpdateStateIfPlayInstall() {
+        if (!isInstalledFromPlayStore()) return
+        try {
+            appUpdateManager.appUpdateInfo
+                .addOnSuccessListener { info ->
+                    cachedAppUpdateInfo = info
+                    if (info.installStatus() == InstallStatus.DOWNLOADED) {
+                        currentAvailableVersionCode = info.availableVersionCode()
+                        updateAppUpdateSnapshot(
+                            state = NativeAppUpdateHelper.STATE_DOWNLOADED,
+                            downloadPercent = 100,
+                            message = "Update downloaded. Save any open entry, then tap Restart to update.",
+                        )
+                    } else if (info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE &&
+                        info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE) &&
+                        currentUpdateState == NativeAppUpdateHelper.STATE_IDLE
+                    ) {
+                        currentAvailableVersionCode = info.availableVersionCode()
+                    }
+                }
+                .addOnFailureListener {
+                    // Silent on resume; never interrupt expense entry or voice save.
+                }
+        } catch (_: Exception) {
+            // ignore on devices without Play Store
+        }
+    }
+
+    private fun buildUpdateStatusPayload(
+        type: String,
+        requestId: String? = null,
+    ): JSONObject = JSONObject().apply {
+        put("type", type)
+        if (!requestId.isNullOrEmpty()) put("requestId", requestId)
+        put("versionName", BuildConfig.VERSION_NAME)
+        put("versionCode", BuildConfig.VERSION_CODE)
+        put("installSource", getInstallSource())
+        put("state", currentUpdateState)
+        if (currentAvailableVersionCode != null) {
+            put("availableVersionCode", currentAvailableVersionCode)
+        }
+        put("bytesDownloaded", currentBytesDownloaded)
+        put("totalBytes", currentTotalBytes)
+        if (currentDownloadPercent != null) {
+            put("downloadPercent", currentDownloadPercent)
+        }
+        put("message", currentUpdateMessage)
+    }
+
+    private fun updateAppUpdateSnapshot(
+        state: String,
+        downloadPercent: Int?,
+        message: String,
+        requestId: String? = null,
+        replyProxy: JavaScriptReplyProxy? = activeUpdateReplyProxy,
+    ) {
+        currentUpdateState = state
+        currentDownloadPercent = downloadPercent
+        currentUpdateMessage = message
+        val target = replyProxy ?: return
+        postAuthBridgeReply(
+            target,
+            buildUpdateStatusPayload(
+                type = if (requestId != null) "update_result" else "update_state",
+                requestId = requestId,
+            ),
+        )
+    }
+
+    private fun handleUpdateBridgeMessage(
+        rawMessage: String?,
+        sourceOrigin: String?,
+        isMainFrame: Boolean,
+        replyProxy: JavaScriptReplyProxy,
+    ) {
+        if (!NativeAppUpdateHelper.isAllowedUpdateBridgeOrigin(sourceOrigin, isMainFrame)) {
+            return
+        }
+        val payload = rawMessage ?: return
+        if (payload.length > NativeAppUpdateHelper.MAX_BRIDGE_PAYLOAD_LENGTH) return
+
+        val parsed = try {
+            JSONObject(payload)
+        } catch (_: Exception) {
+            return
+        }
+        val type = parsed.optString("type").trim()
+        val requestId = parsed.optString("requestId").trim()
+        if (!NativeAppUpdateHelper.validateUpdateRequest(type, requestId)) return
+
+        activeUpdateReplyProxy = replyProxy
+
+        when (type) {
+            NativeAppUpdateHelper.TYPE_GET_STATUS -> {
+                if (getInstallSource() != NativeAppUpdateHelper.SOURCE_PLAY_STORE &&
+                    currentUpdateState == NativeAppUpdateHelper.STATE_IDLE
+                ) {
+                    currentUpdateState = NativeAppUpdateHelper.STATE_UNAVAILABLE_SIDELOADED
+                    currentUpdateMessage = NativeAppUpdateHelper.SIDELOADED_QA_MESSAGE
+                }
+                postAuthBridgeReply(
+                    replyProxy,
+                    buildUpdateStatusPayload(type = "update_result", requestId = requestId),
+                )
+            }
+
+            NativeAppUpdateHelper.TYPE_CHECK_FOR_UPDATE -> {
+                checkForPlayUpdate(requestId, replyProxy)
+            }
+
+            NativeAppUpdateHelper.TYPE_START_FLEXIBLE_UPDATE -> {
+                startFlexiblePlayUpdate(requestId, replyProxy)
+            }
+
+            NativeAppUpdateHelper.TYPE_COMPLETE_UPDATE -> {
+                completeFlexiblePlayUpdate(requestId, replyProxy)
+            }
+        }
+    }
+
+    private fun checkForPlayUpdate(
+        requestId: String,
+        replyProxy: JavaScriptReplyProxy,
+    ) {
+        if (!isInstalledFromPlayStore()) {
+            currentAvailableVersionCode = null
+            updateAppUpdateSnapshot(
+                state = NativeAppUpdateHelper.STATE_UNAVAILABLE_SIDELOADED,
+                downloadPercent = null,
+                message = NativeAppUpdateHelper.SIDELOADED_QA_MESSAGE,
+                requestId = requestId,
+                replyProxy = replyProxy,
+            )
+            return
+        }
+
+        ensureInstallStateListenerRegistered()
+        updateAppUpdateSnapshot(
+            state = NativeAppUpdateHelper.STATE_CHECKING,
+            downloadPercent = null,
+            message = "Checking Google Play for updates...",
+            replyProxy = replyProxy,
+        )
+
+        try {
+            appUpdateManager.appUpdateInfo
+                .addOnSuccessListener { info ->
+                    cachedAppUpdateInfo = info
+                    when {
+                        info.installStatus() == InstallStatus.DOWNLOADED -> {
+                            currentAvailableVersionCode = info.availableVersionCode()
+                            updateAppUpdateSnapshot(
+                                state = NativeAppUpdateHelper.STATE_DOWNLOADED,
+                                downloadPercent = 100,
+                                message = "Update downloaded. Save any open entry, then tap Restart to update.",
+                                requestId = requestId,
+                                replyProxy = replyProxy,
+                            )
+                        }
+
+                        info.installStatus() == InstallStatus.DOWNLOADING ||
+                            info.installStatus() == InstallStatus.PENDING -> {
+                            currentAvailableVersionCode = info.availableVersionCode()
+                            updateAppUpdateSnapshot(
+                                state = NativeAppUpdateHelper.STATE_DOWNLOADING,
+                                downloadPercent = currentDownloadPercent ?: 0,
+                                message = "Downloading update in background...",
+                                requestId = requestId,
+                                replyProxy = replyProxy,
+                            )
+                        }
+
+                        info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE &&
+                            info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE) -> {
+                            currentAvailableVersionCode = info.availableVersionCode()
+                            updateAppUpdateSnapshot(
+                                state = NativeAppUpdateHelper.STATE_AVAILABLE,
+                                downloadPercent = null,
+                                message = "A newer version is available on Google Play.",
+                                requestId = requestId,
+                                replyProxy = replyProxy,
+                            )
+                        }
+
+                        info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE -> {
+                            currentAvailableVersionCode = info.availableVersionCode()
+                            updateAppUpdateSnapshot(
+                                state = NativeAppUpdateHelper.STATE_ERROR,
+                                downloadPercent = null,
+                                message = "A new update is available on Google Play, but flexible update is not currently available on this device.",
+                                requestId = requestId,
+                                replyProxy = replyProxy,
+                            )
+                        }
+
+                        else -> {
+                            currentAvailableVersionCode = null
+                            currentBytesDownloaded = 0L
+                            currentTotalBytes = 0L
+                            updateAppUpdateSnapshot(
+                                state = NativeAppUpdateHelper.STATE_UP_TO_DATE,
+                                downloadPercent = null,
+                                message = "Already up to date.",
+                                requestId = requestId,
+                                replyProxy = replyProxy,
+                            )
+                        }
+                    }
+                }
+                .addOnFailureListener { err ->
+                    val mapped = if (err is InstallException) {
+                        NativeAppUpdateHelper.classifyInstallErrorCode(err.errorCode)
+                    } else {
+                        NativeAppUpdateHelper.classifyInstallErrorCode(NativeAppUpdateHelper.ERR_UNKNOWN)
+                    }
+                    updateAppUpdateSnapshot(
+                        state = mapped.state,
+                        downloadPercent = mapped.downloadPercent,
+                        message = mapped.message,
+                        requestId = requestId,
+                        replyProxy = replyProxy,
+                    )
+                }
+        } catch (_: Exception) {
+            val mapped = NativeAppUpdateHelper.classifyInstallErrorCode(
+                NativeAppUpdateHelper.ERR_API_NOT_AVAILABLE,
+            )
+            updateAppUpdateSnapshot(
+                state = mapped.state,
+                downloadPercent = mapped.downloadPercent,
+                message = mapped.message,
+                requestId = requestId,
+                replyProxy = replyProxy,
+            )
+        }
+    }
+
+    private fun startFlexiblePlayUpdate(
+        requestId: String,
+        replyProxy: JavaScriptReplyProxy,
+    ) {
+        if (!isInstalledFromPlayStore()) {
+            updateAppUpdateSnapshot(
+                state = NativeAppUpdateHelper.STATE_UNAVAILABLE_SIDELOADED,
+                downloadPercent = null,
+                message = NativeAppUpdateHelper.SIDELOADED_QA_MESSAGE,
+                requestId = requestId,
+                replyProxy = replyProxy,
+            )
+            return
+        }
+
+        ensureInstallStateListenerRegistered()
+
+        val launchWithInfo: (AppUpdateInfo) -> Unit = { info ->
+            if (info.installStatus() == InstallStatus.DOWNLOADED) {
+                currentAvailableVersionCode = info.availableVersionCode()
+                updateAppUpdateSnapshot(
+                    state = NativeAppUpdateHelper.STATE_DOWNLOADED,
+                    downloadPercent = 100,
+                    message = "Update downloaded. Save any open entry, then tap Restart to update.",
+                    requestId = requestId,
+                    replyProxy = replyProxy,
+                )
+            } else if (info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE &&
+                info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE)
+            ) {
+                try {
+                    val started = appUpdateManager.startUpdateFlowForResult(
+                        info,
+                        appUpdateLauncher,
+                        AppUpdateOptions.newBuilder(AppUpdateType.FLEXIBLE).build(),
+                    )
+                    if (started) {
+                        currentAvailableVersionCode = info.availableVersionCode()
+                        postAuthBridgeReply(
+                            replyProxy,
+                            buildUpdateStatusPayload(type = "update_result", requestId = requestId),
+                        )
+                    } else {
+                        updateAppUpdateSnapshot(
+                            state = NativeAppUpdateHelper.STATE_ERROR,
+                            downloadPercent = null,
+                            message = "Could not open Google Play update prompt. Please tap Retry.",
+                            requestId = requestId,
+                            replyProxy = replyProxy,
+                        )
+                    }
+                } catch (_: IntentSender.SendIntentException) {
+                    updateAppUpdateSnapshot(
+                        state = NativeAppUpdateHelper.STATE_ERROR,
+                        downloadPercent = null,
+                        message = "Could not open Google Play update prompt. Please tap Retry.",
+                        requestId = requestId,
+                        replyProxy = replyProxy,
+                    )
+                } catch (_: Exception) {
+                    updateAppUpdateSnapshot(
+                        state = NativeAppUpdateHelper.STATE_ERROR,
+                        downloadPercent = null,
+                        message = "Could not start flexible update. Please tap Retry.",
+                        requestId = requestId,
+                        replyProxy = replyProxy,
+                    )
+                }
+            } else {
+                currentAvailableVersionCode = null
+                updateAppUpdateSnapshot(
+                    state = NativeAppUpdateHelper.STATE_UP_TO_DATE,
+                    downloadPercent = null,
+                    message = "Already up to date.",
+                    requestId = requestId,
+                    replyProxy = replyProxy,
+                )
+            }
+        }
+
+        val cached = cachedAppUpdateInfo
+        if (cached != null &&
+            cached.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE &&
+            cached.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE)
+        ) {
+            launchWithInfo(cached)
+            return
+        }
+
+        try {
+            appUpdateManager.appUpdateInfo
+                .addOnSuccessListener { fresh ->
+                    cachedAppUpdateInfo = fresh
+                    launchWithInfo(fresh)
+                }
+                .addOnFailureListener { err ->
+                    val mapped = if (err is InstallException) {
+                        NativeAppUpdateHelper.classifyInstallErrorCode(err.errorCode)
+                    } else {
+                        NativeAppUpdateHelper.classifyInstallErrorCode(NativeAppUpdateHelper.ERR_UNKNOWN)
+                    }
+                    updateAppUpdateSnapshot(
+                        state = mapped.state,
+                        downloadPercent = mapped.downloadPercent,
+                        message = mapped.message,
+                        requestId = requestId,
+                        replyProxy = replyProxy,
+                    )
+                }
+        } catch (_: Exception) {
+            val mapped = NativeAppUpdateHelper.classifyInstallErrorCode(
+                NativeAppUpdateHelper.ERR_API_NOT_AVAILABLE,
+            )
+            updateAppUpdateSnapshot(
+                state = mapped.state,
+                downloadPercent = mapped.downloadPercent,
+                message = mapped.message,
+                requestId = requestId,
+                replyProxy = replyProxy,
+            )
+        }
+    }
+
+    private fun completeFlexiblePlayUpdate(
+        requestId: String,
+        replyProxy: JavaScriptReplyProxy,
+    ) {
+        if (currentUpdateState != NativeAppUpdateHelper.STATE_DOWNLOADED) {
+            postAuthBridgeReply(
+                replyProxy,
+                buildUpdateStatusPayload(type = "update_result", requestId = requestId),
+            )
+            return
+        }
+        try {
+            appUpdateManager.completeUpdate()
+                .addOnSuccessListener {
+                    updateAppUpdateSnapshot(
+                        state = NativeAppUpdateHelper.STATE_INSTALLING,
+                        downloadPercent = 100,
+                        message = "Restarting to finish update...",
+                        requestId = requestId,
+                        replyProxy = replyProxy,
+                    )
+                }
+                .addOnFailureListener { err ->
+                    val mapped = if (err is InstallException) {
+                        NativeAppUpdateHelper.classifyInstallErrorCode(err.errorCode)
+                    } else {
+                        NativeAppUpdateHelper.classifyInstallErrorCode(NativeAppUpdateHelper.ERR_UNKNOWN)
+                    }
+                    updateAppUpdateSnapshot(
+                        state = mapped.state,
+                        downloadPercent = mapped.downloadPercent,
+                        message = mapped.message,
+                        requestId = requestId,
+                        replyProxy = replyProxy,
+                    )
+                }
+        } catch (_: Exception) {
+            updateAppUpdateSnapshot(
+                state = NativeAppUpdateHelper.STATE_ERROR,
+                downloadPercent = null,
+                message = "Could not finish installing the update. Please try again.",
+                requestId = requestId,
+                replyProxy = replyProxy,
+            )
+        }
+    }
+
     private fun extractNotificationRouteFromIntent(intent: Intent?): String? {
         if (intent == null || !intent.hasExtra(AppNotificationManager.EXTRA_TARGET_ROUTE)) return null
         val raw = intent.getStringExtra(AppNotificationManager.EXTRA_TARGET_ROUTE) ?: return null
@@ -577,16 +1486,16 @@ class MainActivity : AppCompatActivity() {
     private fun extractInternalAuthRouteFromIntent(intent: Intent?): String? {
         if (intent == null || intent.action != Intent.ACTION_VIEW) return null
         val uri = intent.data ?: return null
-        if (uri.scheme?.lowercase() != "https") return null
-        val host = uri.host?.lowercase() ?: return null
-        if (host != BuildConfig.APP_LINK_HOST.lowercase()) return null
-
-        val path = uri.path ?: return null
-        if (path != "/auth/callback" && path != "/reset-password") return null
+        val normalizedPath = LocalAssetRouter.resolveAppLinkPath(
+            scheme = uri.scheme,
+            host = uri.host,
+            rawPath = uri.path,
+            expectedHost = BuildConfig.APP_LINK_HOST,
+        ) ?: return null
 
         val query = uri.encodedQuery?.let { "?$it" }.orEmpty()
         val fragment = uri.encodedFragment?.let { "#$it" }.orEmpty()
-        return "https://$APP_HOST$path$query$fragment"
+        return "https://$APP_HOST$normalizedPath$query$fragment"
     }
 
     private fun notFoundResponse(): WebResourceResponse =

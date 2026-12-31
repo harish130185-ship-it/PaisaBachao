@@ -318,11 +318,11 @@ export const DashboardPage: React.FC = () => {
               })}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               <Link
                 to="/app/expenses?tab=review"
                 aria-label="Pending notification approvals"
-                className="relative inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
+                className="relative inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
               >
                 <Bell className="h-4 w-4 text-[var(--pb-primary-text)]" />
                 {pendingApprovals > 0 ? (
@@ -336,10 +336,16 @@ export const DashboardPage: React.FC = () => {
                 type="button"
                 onClick={() => void updateProfile({ hideAmounts: !hideAmounts })}
                 aria-label={hideAmounts ? t(lang, 'showAmounts') : t(lang, 'hideAmounts')}
-                className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
               >
-                {hideAmounts ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-                <span>{hideAmounts ? t(lang, 'showAmounts') : 'Hide'}</span>
+                {hideAmounts ? (
+                  <Eye className="h-4 w-4 shrink-0" />
+                ) : (
+                  <EyeOff className="h-4 w-4 shrink-0" />
+                )}
+                <span className="whitespace-nowrap">
+                  {hideAmounts ? t(lang, 'showAmounts') : 'Hide'}
+                </span>
               </button>
             </div>
           </div>

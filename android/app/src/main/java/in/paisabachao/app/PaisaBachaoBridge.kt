@@ -23,6 +23,9 @@ class PaisaBachaoBridge(
     private val onSpeakText: (String, String) -> Boolean = { _, _ -> false },
     private val onStopSpeaking: () -> Unit = {},
     private val onRequestNotificationPermission: () -> Boolean = { false },
+    private val isNativeGoogleAuthAvailable: () -> Boolean = { false },
+    private val isNativeGoogleAuthConfigured: () -> Boolean = { false },
+    private val isNativeAppUpdateAvailable: () -> Boolean = { false },
 ) {
     @JavascriptInterface
     fun isNativeVoiceAvailable(): Boolean = isVoiceAvailable()
@@ -53,8 +56,13 @@ class PaisaBachaoBridge(
     fun getBridgeInfo(): String {
         val obj = JSONObject()
         obj.put("platform", "android")
-        obj.put("version", 3)
+        obj.put("version", 5)
         obj.put("hostedOrigin", BuildConfig.HOSTED_WEB_ORIGIN)
+        obj.put("appVersionName", BuildConfig.VERSION_NAME)
+        obj.put("appVersionCode", BuildConfig.VERSION_CODE)
+        obj.put("nativeGoogleAuthAvailable", isNativeGoogleAuthAvailable())
+        obj.put("nativeGoogleAuthConfigured", isNativeGoogleAuthConfigured())
+        obj.put("nativeAppUpdateAvailable", isNativeAppUpdateAvailable())
         obj.put("notificationAccessGranted", isNotificationAccessGranted(context))
         obj.put("disclosureConsented", store.isDisclosureConsented())
         obj.put("listenerEnabled", store.isListenerEnabled())
