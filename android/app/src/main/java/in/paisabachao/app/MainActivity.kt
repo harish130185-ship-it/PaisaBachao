@@ -221,35 +221,27 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest,
             ): WebResourceResponse? {
                 val url = request.url
-                if (url.host != APP_HOST) return null
-
-                val path = url.path.orEmpty()
-                val mappedUri = if (path.isEmpty() || path == "/") {
-                    Uri.parse("https://$APP_HOST/www/index.html")
-                } else if (path.startsWith("/www/")) {
-                    url
-                } else {
-                    Uri.parse("https://$APP_HOST/www$path")
-                }
-
-                val response = assetLoader.shouldInterceptRequest(mappedUri)
-                if (response != null) return response
-
-                // SPA fallback for client-side routes (/app, /auth/callback, /reset-password, etc.)
-                if (request.isForMainFrame && !path.substringAfterLast('/').contains('.')) {
-                    return assetLoader.shouldInterceptRequest(
-                        Uri.parse("https://$APP_HOST/www/index.html"),
-                    )
-                }
-
-                return WebResourceResponse(
-                    "text/plain",
-                    "UTF-8",
-                    404,
-                    "Not Found",
-                    emptyMap(),
-                    ByteArrayInputStream(ByteArray(0)),
+                val decision = LocalAssetRouter.resolve(
+                    scheme = url.scheme,
+                    authority = url.authority,
+                    rawPath = url.path,
+                    method = request.method,
+                    isForMainFrame = request.isForMainFrame,
                 )
+                return when (decision) {
+                    LocalAssetRouter.RouteDecision.PassThrough -> null
+                    LocalAssetRouter.RouteDecision.NotFound -> notFoundResponse()
+                    is LocalAssetRouter.RouteDecision.ServeAsset -> {
+                        val response = assetLoader.shouldInterceptRequest(
+                            Uri.parse("https://$APP_HOST${decision.assetPath}"),
+                        )
+                        if (LocalAssetRouter.isUsableResponse(response != null, response?.data != null)) {
+                            response
+                        } else {
+                            notFoundResponse()
+                        }
+                    }
+                }
             }
 
             override fun shouldOverrideUrlLoading(
@@ -597,7 +589,17 @@ class MainActivity : AppCompatActivity() {
         return "https://$APP_HOST$path$query$fragment"
     }
 
+    private fun notFoundResponse(): WebResourceResponse =
+        WebResourceResponse(
+            "text/plain",
+            "UTF-8",
+            404,
+            "Not Found",
+            emptyMap(),
+            ByteArrayInputStream(ByteArray(0)),
+        )
+
     companion object {
-        private const val APP_HOST = "appassets.androidplatform.net"
+        private const val APP_HOST = LocalAssetRouter.APP_HOST
     }
 }
