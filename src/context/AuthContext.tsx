@@ -11,6 +11,7 @@ import {
   resolveNativeCaptureScope,
   setAndroidActiveProfileScope,
 } from '@/lib/androidBridge';
+import { clearDeviceNotificationState } from '@/lib/deviceNotifications';
 import { resolveAuthRedirectUrls } from '@/lib/authRedirect';
 
 const GUEST_MODE_KEY = 'paisabachao-guest-active';
@@ -165,6 +166,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // ignore
     }
     setAndroidActiveProfileScope(resolveNativeCaptureScope(prevUserIdRef.current, false));
+    if (!prevUserIdRef.current) {
+      clearDeviceNotificationState('guest');
+    }
   };
 
   const syncSession = useCallback(async (): Promise<Session | null> => {
@@ -174,6 +178,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const nextUserId = nextSession?.user?.id ?? null;
     if (prevUserIdRef.current && nextUserId && prevUserIdRef.current !== nextUserId) {
       clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
+      clearDeviceNotificationState(prevUserIdRef.current);
     }
     prevUserIdRef.current = nextUserId;
     setSession(nextSession);
@@ -312,6 +317,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     if (prevId) {
       clearAndroidPendingSuggestionsForScope(prevId);
+      clearDeviceNotificationState(prevId);
+    } else {
+      clearDeviceNotificationState('');
     }
     setAndroidActiveProfileScope('');
     clearAuthenticatedCachesOnSignOut();

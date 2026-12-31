@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome PaisaBachao Rupee notification icon (white silhouette on transparent) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M5.5,4h13v2.3h-5.6c0.8,0.8 1.4,1.8 1.6,3H18.5v2.1h-3.9c-0.3,2.9 -2.5,4.8 -6.1,5l7,6.6h-3.6L5.1,16.5v-2.2h2.9c2.4,0 3.9,-1 4.2,-2.9H5.5V9.3h6.6c-0.4,-1.6 -1.8,-2.5 -3.9,-2.5H5.5V4z" />
+</vector>

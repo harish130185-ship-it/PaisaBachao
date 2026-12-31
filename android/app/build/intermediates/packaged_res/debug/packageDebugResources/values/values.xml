@@ -3,6 +3,12 @@
     <color name="pb_nav_bar_bg">#FFFFFF</color>
     <color name="pb_status_bar_bg">#087F5B</color>
     <string name="app_name">PaisaBachao</string>
+    <string name="notif_channel_alerts_desc">Monthly budget limit warnings and wishlist target price alerts</string>
+    <string name="notif_channel_alerts_name">Budget &amp; Wishlist Alerts</string>
+    <string name="notif_channel_bills_desc">Due and overdue reminders for bills, rent, EMIs, and subscriptions</string>
+    <string name="notif_channel_bills_name">Bill &amp; EMI Reminders</string>
+    <string name="notif_channel_drafts_desc">Alerts when an optional payment suggestion is ready for review</string>
+    <string name="notif_channel_drafts_name">Payment Draft Alerts</string>
     <string name="notification_listener_label">PaisaBachao Payment Alerts (Optional)</string>
     <string name="shortcut_add_long">Add a manual expense quickly</string>
     <string name="shortcut_add_short">Quick Expense</string>

@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.webkit.JavascriptInterface
 import org.json.JSONArray
@@ -21,6 +22,7 @@ class PaisaBachaoBridge(
     private val onStopVoice: () -> Unit = {},
     private val onSpeakText: (String, String) -> Boolean = { _, _ -> false },
     private val onStopSpeaking: () -> Unit = {},
+    private val onRequestNotificationPermission: () -> Boolean = { false },
 ) {
     @JavascriptInterface
     fun isNativeVoiceAvailable(): Boolean = isVoiceAvailable()
@@ -51,7 +53,7 @@ class PaisaBachaoBridge(
     fun getBridgeInfo(): String {
         val obj = JSONObject()
         obj.put("platform", "android")
-        obj.put("version", 2)
+        obj.put("version", 3)
         obj.put("hostedOrigin", BuildConfig.HOSTED_WEB_ORIGIN)
         obj.put("notificationAccessGranted", isNotificationAccessGranted(context))
         obj.put("disclosureConsented", store.isDisclosureConsented())
@@ -59,6 +61,74 @@ class PaisaBachaoBridge(
         obj.put("selectedSourceIds", JSONArray(store.getSelectedSources().toList()))
         obj.put("pendingCount", store.getPendingCount())
         return obj.toString()
+    }
+
+    @JavascriptInterface
+    fun getNotificationStatus(): String = AppNotificationManager.getStatusJson(context)
+
+    @JavascriptInterface
+    fun requestNotificationPermission(): Boolean = onRequestNotificationPermission()
+
+    @JavascriptInterface
+    fun openAppNotificationSettings(): Boolean {
+        return try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @JavascriptInterface
+    fun setDeviceNotificationsConfig(scopeId: String?, alertsEnabled: Boolean, hideAmounts: Boolean): Boolean {
+        AppNotificationManager.updateConfig(context, scopeId ?: "", alertsEnabled, hideAmounts)
+        return true
+    }
+
+    @JavascriptInterface
+    fun showLocalNotification(
+        scopeId: String?,
+        dedupeKey: String?,
+        channelKey: String?,
+        title: String?,
+        body: String?,
+        route: String?,
+        isTest: Boolean,
+        stableIdKey: String?,
+    ): Boolean {
+        return AppNotificationManager.showNotificationIfAllowed(
+            context = context,
+            scopeId = scopeId ?: "",
+            dedupeKey = dedupeKey ?: "",
+            channelKey = channelKey,
+            title = title ?: "",
+            body = body ?: "",
+            route = route,
+            isTest = isTest,
+            stableIdKey = stableIdKey,
+        )
+    }
+
+    @JavascriptInterface
+    fun syncScheduledBillReminders(scopeId: String?, billsJson: String?): Boolean {
+        return AppNotificationManager.syncScheduledBills(context, scopeId ?: "", billsJson ?: "[]")
+    }
+
+    @JavascriptInterface
+    fun clearDeviceNotificationsForScope(scopeId: String?): Boolean {
+        AppNotificationManager.clearScopeNotifications(context, scopeId ?: "")
+        return true
     }
 
     @JavascriptInterface

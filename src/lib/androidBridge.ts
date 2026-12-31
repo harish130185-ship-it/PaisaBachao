@@ -18,6 +18,14 @@ export interface AndroidBridgeStatus {
   pendingCount: number;
 }
 
+export interface AndroidNotificationStatus {
+  supported: boolean;
+  permissionGranted: boolean;
+  systemNotificationsEnabled: boolean;
+  alertsEnabled: boolean;
+  sdkInt: number;
+}
+
 interface NativeAndroidInterface {
   getBridgeInfo?: () => string;
   setDisclosureConsented?: (consented: boolean) => boolean;
@@ -31,6 +39,22 @@ interface NativeAndroidInterface {
   drainPendingSuggestions?: () => string;
   clearPendingSuggestions?: () => boolean;
   clearPendingSuggestionsForScope?: (scopeId: string) => boolean;
+  getNotificationStatus?: () => string;
+  requestNotificationPermission?: () => boolean;
+  openAppNotificationSettings?: () => boolean;
+  setDeviceNotificationsConfig?: (scopeId: string, alertsEnabled: boolean, hideAmounts: boolean) => boolean;
+  showLocalNotification?: (
+    scopeId: string,
+    dedupeKey: string,
+    channelKey: string,
+    title: string,
+    body: string,
+    route: string,
+    isTest: boolean,
+    stableIdKey: string,
+  ) => boolean;
+  syncScheduledBillReminders?: (scopeId: string, billsJson: string) => boolean;
+  clearDeviceNotificationsForScope?: (scopeId: string) => boolean;
 }
 
 /**
@@ -319,5 +343,112 @@ export function drainAndroidPendingSuggestions(): ReviewTransactionDraft[] {
     return parseSanitizedNativeDraftList(bridge.drainPendingSuggestions());
   } catch {
     return [];
+  }
+}
+
+export function isAndroidLocalNotificationBridgeAvailable(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(bridge && typeof bridge.showLocalNotification === 'function');
+}
+
+export function getAndroidNotificationStatus(): AndroidNotificationStatus | null {
+  const bridge = getNativeBridge();
+  if (!bridge || typeof bridge.getNotificationStatus !== 'function') return null;
+  try {
+    const parsed = JSON.parse(bridge.getNotificationStatus()) as Partial<AndroidNotificationStatus>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      supported: Boolean(parsed.supported),
+      permissionGranted: Boolean(parsed.permissionGranted),
+      systemNotificationsEnabled: Boolean(parsed.systemNotificationsEnabled),
+      alertsEnabled: parsed.alertsEnabled !== false,
+      sdkInt: Number(parsed.sdkInt) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function requestAndroidNotificationPermission(): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge?.requestNotificationPermission) return false;
+  try {
+    return Boolean(bridge.requestNotificationPermission());
+  } catch {
+    return false;
+  }
+}
+
+export function openAndroidAppNotificationSettings(): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge?.openAppNotificationSettings) return false;
+  try {
+    return Boolean(bridge.openAppNotificationSettings());
+  } catch {
+    return false;
+  }
+}
+
+export function setAndroidDeviceNotificationsConfig(
+  scopeId: string,
+  alertsEnabled: boolean,
+  hideAmounts: boolean,
+): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge?.setDeviceNotificationsConfig) return false;
+  try {
+    return Boolean(bridge.setDeviceNotificationsConfig(scopeId, alertsEnabled, hideAmounts));
+  } catch {
+    return false;
+  }
+}
+
+export function showAndroidLocalNotification(params: {
+  scopeId: string;
+  dedupeKey: string;
+  channelKey: 'bill' | 'alert' | 'draft';
+  title: string;
+  body: string;
+  route: string;
+  isTest?: boolean;
+  stableIdKey?: string;
+}): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge?.showLocalNotification) return false;
+  try {
+    return Boolean(
+      bridge.showLocalNotification(
+        params.scopeId,
+        params.dedupeKey,
+        params.channelKey,
+        params.title,
+        params.body,
+        params.route,
+        Boolean(params.isTest),
+        params.stableIdKey ?? '',
+      ),
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function syncAndroidScheduledBillReminders(scopeId: string, billsJson: string): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge?.syncScheduledBillReminders) return false;
+  try {
+    return Boolean(bridge.syncScheduledBillReminders(scopeId, billsJson));
+  } catch {
+    return false;
+  }
+}
+
+export function clearAndroidDeviceNotificationsForScope(scopeId: string): boolean {
+  const bridge = getNativeBridge();
+  if (!bridge?.clearDeviceNotificationsForScope) return false;
+  try {
+    return Boolean(bridge.clearDeviceNotificationsForScope(scopeId));
+  } catch {
+    return false;
   }
 }

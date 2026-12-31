@@ -56,6 +56,11 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
         if (store.saveIncomingDraft(parsed)) {
             NotificationEvents.notifyPendingUpdated()
+            AppNotificationManager.notifyPaymentDraftDetected(
+                context = this,
+                scopeId = store.getActiveScopeId(),
+                draft = parsed,
+            )
         }
     }
 }

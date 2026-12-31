@@ -6,6 +6,11 @@ import { useAuth } from '@/context/AuthContext';
 import { useData } from '@/context/DataContext';
 import { getSyncDisplayLabel, type SyncDisplayStatus } from '@/lib/cloudSyncHelpers';
 import { isBillPaidOnDate } from '@/lib/billPaymentGuard';
+import {
+  getDeviceNotificationStatus,
+  requestDeviceNotificationPermission,
+  syncDeviceNotifications,
+} from '@/lib/deviceNotifications';
 import { formatIndianDate, formatMoneyClean, todayIso } from '@/lib/format';
 import { t } from '@/lib/i18n';
 import type { BillCategory } from '@/types/domain';
@@ -26,7 +31,8 @@ const BILL_CATEGORIES: BillCategory[] = [
 ];
 
 export const BillsPage: React.FC = () => {
-  const { isGuest } = useAuth();
+  const { user, isGuest } = useAuth();
+  const scopeId = user?.id ?? (isGuest ? 'guest' : '');
   const {
     data,
     addBillReminder,
@@ -50,23 +56,48 @@ export const BillsPage: React.FC = () => {
   const [reminderDaysBefore, setReminderDaysBefore] = useState<7 | 3 | 1 | 0>(3);
   const [createExpOnPay, setCreateExpOnPay] = useState(true);
 
-  const notifSupported = typeof window !== 'undefined' && 'Notification' in window;
-  const notifPermission = notifSupported ? Notification.permission : 'denied';
+  const [notifStatus, setNotifStatus] = useState(() => getDeviceNotificationStatus());
+  const notifSupported = notifStatus.supported;
+  const notifGranted = notifStatus.permission === 'granted' && notifStatus.systemEnabled;
 
   const handleRequestNotifications = async () => {
     if (!notifSupported) return;
-    const res = await Notification.requestPermission();
+    const next = await requestDeviceNotificationPermission();
+    setNotifStatus(next);
+    const allowed = next.permission === 'granted' && next.systemEnabled;
     await updateProfile({
       notifications: {
         ...data.profile.notifications,
         pushPermissionAsked: true,
-        pushEnabled: res === 'granted',
+        pushEnabled: allowed,
       },
     });
-    if (res === 'granted') {
-      pushToast('Browser reminders enabled when app is open.', 'success');
+    if (allowed && scopeId) {
+      await syncDeviceNotifications({
+        scopeId,
+        data: {
+          ...data,
+          profile: {
+            ...data.profile,
+            notifications: {
+              ...data.profile.notifications,
+              pushPermissionAsked: true,
+              pushEnabled: true,
+            },
+          },
+        },
+        currency,
+      });
+      pushToast(
+        next.platform === 'android'
+          ? 'Mobile bill & budget notifications enabled!'
+          : 'Browser bill reminders enabled when app is open.',
+        'success',
+      );
+    } else if (next.platform === 'android' && !next.systemEnabled) {
+      pushToast('Please turn on notifications for PaisaBachao in Android Settings.', 'info');
     } else {
-      pushToast('In-app reminders remain active without browser permission.', 'info');
+      pushToast('In-app reminders remain active without notification permission.', 'info');
     }
   };
 
@@ -110,14 +141,16 @@ export const BillsPage: React.FC = () => {
               Track Electricity, Rent, School Fees, EMIs & subscriptions. In-app reminders are always active.
             </p>
           </div>
-          {notifSupported && notifPermission !== 'granted' ? (
+          {notifSupported && !notifGranted ? (
             <button
               type="button"
               onClick={() => void handleRequestNotifications()}
               className="pb-btn-secondary shrink-0 text-xs"
             >
               <Bell className="h-4 w-4 text-[#087F5B]" />
-              Enable Browser Alert Permission
+              {notifStatus.platform === 'android'
+                ? 'Enable Mobile Bill Alerts'
+                : 'Enable Browser Bill Alerts'}
             </button>
           ) : null}
         </div>

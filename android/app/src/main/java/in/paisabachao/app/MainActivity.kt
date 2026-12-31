@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -64,6 +65,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val systemEnabled = AppNotificationManager.areSystemNotificationsEnabled(this)
+        if (granted && systemEnabled) {
+            AppNotificationManager.ensureChannels(this)
+            AppNotificationManager.scheduleNextBillAlarm(this)
+        }
+        dispatchNotificationPermissionResult(granted = granted, systemEnabled = systemEnabled)
+    }
+
     private val pendingUpdateListener: () -> Unit = {
         if (::webView.isInitialized) {
             webView.post {
@@ -90,6 +102,7 @@ class MainActivity : AppCompatActivity() {
         )
         super.onCreate(savedInstanceState)
         store = SuggestionStore(this)
+        AppNotificationManager.ensureChannels(this)
 
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         WebView.setWebContentsDebuggingEnabled(isDebuggable)
@@ -197,6 +210,7 @@ class MainActivity : AppCompatActivity() {
                 onStopVoice = { stopSpeechRecognition() },
                 onSpeakText = { text, localeTag -> speakConfirmationText(text, localeTag) },
                 onStopSpeaking = { stopSpeakingInternal() },
+                onRequestNotificationPermission = { requestNotificationPermissionFromBridge() },
             ),
             "PaisaBachaoAndroid",
         )
@@ -279,9 +293,12 @@ class MainActivity : AppCompatActivity() {
         NotificationEvents.register(pendingUpdateListener)
 
         val initialAppLinkUrl =
-            extractInternalAuthRouteFromIntent(intent) ?: extractShortcutRouteFromIntent(intent)
+            extractInternalAuthRouteFromIntent(intent)
+                ?: extractNotificationRouteFromIntent(intent)
+                ?: extractShortcutRouteFromIntent(intent)
         if (initialAppLinkUrl != null) {
             intent?.data = null
+            intent?.removeExtra(AppNotificationManager.EXTRA_TARGET_ROUTE)
             webView.loadUrl(initialAppLinkUrl)
         } else {
             webView.loadUrl("https://$APP_HOST/app")
@@ -292,8 +309,12 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val routedUrl =
-            extractInternalAuthRouteFromIntent(intent) ?: extractShortcutRouteFromIntent(intent) ?: return
+            extractInternalAuthRouteFromIntent(intent)
+                ?: extractNotificationRouteFromIntent(intent)
+                ?: extractShortcutRouteFromIntent(intent)
+                ?: return
         intent.data = null
+        intent.removeExtra(AppNotificationManager.EXTRA_TARGET_ROUTE)
         if (::webView.isInitialized) {
             webView.post {
                 webView.loadUrl(routedUrl)
@@ -496,6 +517,56 @@ class MainActivity : AppCompatActivity() {
                 null,
             )
         }
+    }
+
+    private fun requestNotificationPermissionFromBridge(): Boolean {
+        runOnUiThread {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+                val systemEnabled = AppNotificationManager.areSystemNotificationsEnabled(this)
+                if (granted) {
+                    if (systemEnabled) {
+                        AppNotificationManager.ensureChannels(this)
+                        AppNotificationManager.scheduleNextBillAlarm(this)
+                    }
+                    dispatchNotificationPermissionResult(granted = true, systemEnabled = systemEnabled)
+                } else {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            } else {
+                val systemEnabled = AppNotificationManager.areSystemNotificationsEnabled(this)
+                if (systemEnabled) {
+                    AppNotificationManager.ensureChannels(this)
+                    AppNotificationManager.scheduleNextBillAlarm(this)
+                }
+                dispatchNotificationPermissionResult(granted = true, systemEnabled = systemEnabled)
+            }
+        }
+        return true
+    }
+
+    private fun dispatchNotificationPermissionResult(granted: Boolean, systemEnabled: Boolean) {
+        if (!::webView.isInitialized) return
+        val payload = JSONObject().apply {
+            put("granted", granted)
+            put("systemNotificationsEnabled", systemEnabled)
+        }.toString()
+        webView.post {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('paisabachao-android-notif-permission', { detail: $payload }));",
+                null,
+            )
+        }
+    }
+
+    private fun extractNotificationRouteFromIntent(intent: Intent?): String? {
+        if (intent == null || !intent.hasExtra(AppNotificationManager.EXTRA_TARGET_ROUTE)) return null
+        val raw = intent.getStringExtra(AppNotificationManager.EXTRA_TARGET_ROUTE) ?: return null
+        val safePath = BillReminderScheduler.sanitizeAppRoute(raw)
+        return "https://$APP_HOST$safePath"
     }
 
     private fun extractShortcutRouteFromIntent(intent: Intent?): String? {

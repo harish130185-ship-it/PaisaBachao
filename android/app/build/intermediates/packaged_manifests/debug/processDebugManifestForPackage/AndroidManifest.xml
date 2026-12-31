@@ -12,6 +12,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Requested ONLY at runtime when user explicitly taps the microphone button -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Requested ONLY at runtime on Android 13+ when user enables mobile alerts -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Normal permission to restore local bill reminders after phone restart -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Android 11+ (API 30+) package visibility for speech recognition services -->
     <queries>
@@ -93,6 +97,23 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- Local bill/EMI reminder alarm receiver (no Firebase, no exact alarm permission) -->
+        <receiver
+            android:name="in.paisabachao.app.BillReminderReceiver"
+            android:exported="false" />
+
+        <!-- Re-schedules local bill reminders after reboot, app update, or time/timezone change -->
+        <receiver
+            android:name="in.paisabachao.app.BillReminderBootReceiver"
+            android:exported="true" >
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.startup.InitializationProvider"

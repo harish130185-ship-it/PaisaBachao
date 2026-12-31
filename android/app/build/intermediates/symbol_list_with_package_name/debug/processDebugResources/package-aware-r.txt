@@ -628,6 +628,7 @@ drawable ic_call_decline
 drawable ic_call_decline_low
 drawable ic_launcher_background
 drawable ic_launcher_foreground
+drawable ic_stat_notification
 drawable notification_action_background
 drawable notification_bg
 drawable notification_bg_low
@@ -915,6 +916,12 @@ string call_notification_hang_up_action
 string call_notification_incoming_text
 string call_notification_ongoing_text
 string call_notification_screening_text
+string notif_channel_alerts_desc
+string notif_channel_alerts_name
+string notif_channel_bills_desc
+string notif_channel_bills_name
+string notif_channel_drafts_desc
+string notif_channel_drafts_name
 string notification_listener_label
 string search_menu_title
 string shortcut_add_long

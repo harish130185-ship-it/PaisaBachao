@@ -13,13 +13,15 @@ File: `android/app/src/main/AndroidManifest.xml` (verified with `targetSdk = 36`
 - **Requested permissions**:
   - `android.permission.INTERNET` (normal permission — Supabase Auth/DB/Storage, Google Fonts, Tesseract OCR language assets when scanning bills, optional backend APIs)
   - `android.permission.RECORD_AUDIO` (dangerous runtime permission — requested only when the user taps the microphone action in `VoiceEntrySheet`)
+  - `android.permission.POST_NOTIFICATIONS` (runtime permission on Android 13+ / API 33+ — requested only when the user enables mobile reminders/alerts in Settings or Bills; used solely for local on-device bill, budget, wishlist, and optional payment draft notifications)
+  - `android.permission.RECEIVE_BOOT_COMPLETED` (normal permission — restores locally scheduled bill reminder alarms after device reboot; no exact alarm permission requested)
   - Merged automatically from `androidx.core:1.15.0`: `in.paisabachao.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` (signature-level internal permission)
 - **Package visibility (`<queries>`)**:
   - `android.speech.RecognitionService` (required on Android 11+ / API 30+ to detect device speech recognition availability)
 - **Special access service**:
   - `PaymentNotificationListenerService` bound with `android.permission.BIND_NOTIFICATION_LISTENER_SERVICE` (OFF by default; user enables manually in Android Settings)
 - **Sensitive permissions NOT requested**:
-  - No `READ_SMS`, `RECEIVE_SMS`, `READ_CONTACTS`, `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `CAMERA` (bill scanner uses `<input type="file" capture="environment">`), `POST_NOTIFICATIONS`, or `READ_MEDIA_IMAGES`.
+  - No `READ_SMS`, `RECEIVE_SMS`, `READ_CONTACTS`, `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `CAMERA` (bill scanner uses `<input type="file" capture="environment">`), `SCHEDULE_EXACT_ALARM`, `USE_EXACT_ALARM`, or `READ_MEDIA_IMAGES`.
 - **Backup, transport & WebView hardening**:
   - `android:allowBackup="false"`
   - `android:dataExtractionRules="@xml/data_extraction_rules"` and `android:fullBackupContent="@xml/backup_rules"` exclude `sharedpref` and `database`. Note: WebView `localStorage`/IndexedDB data lives under app storage (`app_webview/`), not `sharedpref`/`database`, so confirm Android 12+ device-to-device transfer behavior on a real device if local guest/cache exclusion is required.

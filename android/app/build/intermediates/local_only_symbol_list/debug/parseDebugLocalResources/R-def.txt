@@ -4,9 +4,16 @@ color pb_nav_bar_bg
 color pb_status_bar_bg
 drawable ic_launcher_background
 drawable ic_launcher_foreground
+drawable ic_stat_notification
 mipmap ic_launcher
 mipmap ic_launcher_round
 string app_name
+string notif_channel_alerts_desc
+string notif_channel_alerts_name
+string notif_channel_bills_desc
+string notif_channel_bills_name
+string notif_channel_drafts_desc
+string notif_channel_drafts_name
 string notification_listener_label
 string shortcut_add_long
 string shortcut_add_short

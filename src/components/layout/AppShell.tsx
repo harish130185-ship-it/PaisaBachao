@@ -52,8 +52,10 @@ import {
   computeAnchoredMenuPosition,
   computeVisibleViewportBounds,
 } from '@/lib/viewportDialog';
+import { computeInAppAlerts } from '@/lib/alerts';
+import { syncDeviceNotifications } from '@/lib/deviceNotifications';
 import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
-import { currentMonthPrefix, formatMoney, todayIso } from '@/lib/format';
+import { formatMoney } from '@/lib/format';
 import { getHtmlLangTag, t, type TranslationKey } from '@/lib/i18n';
 import { usePwaInstall } from '@/lib/pwaInstall';
 import { resolveAccountDisplayName } from '@/lib/storageRepository';
@@ -359,65 +361,20 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     [location.pathname],
   );
 
-  const notifications = useMemo(() => {
-    const alerts: Array<{ id: string; title: string; detail: string; to: string }> = [];
-    const month = currentMonthPrefix(data.profile.timezone);
-    const totalSpent = data.expenses
-      .filter((e) => e.date.startsWith(month))
-      .reduce((s, e) => {
-        const txType = e.transactionType ?? 'expense';
-        if (txType === 'refund') return s - e.amount;
-        if (txType === 'expense') return s + e.amount;
-        return s;
-      }, 0);
-    const netSpent = Math.max(0, Math.round(totalSpent * 100) / 100);
+  const notifications = useMemo(
+    () => computeInAppAlerts(data, currency),
+    [data, currency],
+  );
 
-    if (data.profile.monthlyBudget > 0 && netSpent > data.profile.monthlyBudget) {
-      alerts.push({
-        id: 'budget-over',
-        title: 'Monthly budget exceeded',
-        detail: `Spent ${formatMoney(netSpent, currency)} vs budget ${formatMoney(data.profile.monthlyBudget, currency)}.`,
-        to: '/app/expenses',
-      });
-    } else if (data.profile.monthlyBudget > 0 && netSpent >= data.profile.monthlyBudget * 0.85) {
-      alerts.push({
-        id: 'budget-near',
-        title: 'Approaching monthly budget limit',
-        detail: `${Math.round((netSpent / data.profile.monthlyBudget) * 100)}% of budget used.`,
-        to: '/app/expenses',
-      });
-    }
-
-    const today = todayIso(data.profile.timezone);
-    for (const rem of data.billReminders) {
-      if (rem.isPaid) continue;
-      const diffDays = Math.ceil(
-        (new Date(`${rem.dueDate}T12:00:00Z`).getTime() - new Date(`${today}T12:00:00Z`).getTime()) /
-          (1000 * 60 * 60 * 24),
-      );
-      if (diffDays <= rem.reminderDaysBefore && diffDays >= -2) {
-        alerts.push({
-          id: `rem-${rem.id}`,
-          title: `Bill due: ${rem.title}`,
-          detail: `Due ${rem.dueDate} (${formatMoney(rem.amount, currency)})`,
-          to: '/app/bills',
-        });
-      }
-    }
-
-    for (const w of data.wishlist) {
-      if (!w.isPaused && w.currentPrice <= w.targetPrice) {
-        alerts.push({
-          id: `wish-${w.id}`,
-          title: `Target price reached: ${w.name}`,
-          detail: `${formatMoney(w.currentPrice, currency)} <= ${formatMoney(w.targetPrice, currency)}`,
-          to: '/app/wishlist',
-        });
-      }
-    }
-
-    return alerts;
-  }, [data, currency]);
+  const notifScopeId = user?.id ?? (isGuest ? 'guest' : '');
+  useEffect(() => {
+    if (!notifScopeId) return;
+    void syncDeviceNotifications({ scopeId: notifScopeId, data, currency });
+  }, [
+    notifScopeId,
+    currency,
+    data,
+  ]);
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

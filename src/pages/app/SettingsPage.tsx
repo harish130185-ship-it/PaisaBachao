@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Download, Mic, RotateCcw, Smartphone, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { DeviceNotificationsSettingsCard } from '@/components/settings/DeviceNotificationsSettingsCard';
 import { NotificationAccessSettingsCard } from '@/components/settings/NotificationAccessSettingsCard';
 import { BackupRestoreCard } from '@/components/settings/BackupRestoreCard';
 import {
@@ -453,6 +454,9 @@ export const SettingsPage: React.FC = () => {
             </label>
           </div>
         </section>
+
+        {/* Mobile & Browser Notifications (Android local alarms + Web/PWA open-tab alerts) */}
+        <DeviceNotificationsSettingsCard />
 
         {/* Android Payment Notification Access (Opt-in, Default OFF, Honest on Web) */}
         <NotificationAccessSettingsCard />
