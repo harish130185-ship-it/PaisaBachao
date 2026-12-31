@@ -158,6 +158,8 @@ export interface UserProfile {
 }
 
 export interface DashboardSectionPrefs {
+  showSuggestedDailySpend?: boolean;
+  showQuickShortcuts?: boolean;
   showPendingApprovals: boolean;
   showQuickCategories: boolean;
   showRecentTransactions: boolean;

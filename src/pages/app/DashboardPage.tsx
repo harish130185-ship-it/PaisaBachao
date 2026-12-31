@@ -34,6 +34,11 @@ import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
 import { generateBachatDostInsights } from '@/lib/bachatDost';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
+import {
+  computeTotalAvailableBalance,
+  DASHBOARD_SECTION_TOGGLES,
+  resolveDashboardSections,
+} from '@/lib/dashboardPrefs';
 import { computeMonthlyFinancialSummary, fromPaise, toPaise } from '@/lib/finance';
 import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 import {
@@ -42,6 +47,7 @@ import {
   formatIndianDate,
   formatMoneyClean,
   formatMonthHeading,
+  formatShortMonthHeading,
   todayIso,
 } from '@/lib/format';
 import {
@@ -59,15 +65,6 @@ function shiftMonthPrefix(monthPrefix: string, delta: number): string {
   return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
-const DEFAULT_SECTIONS: DashboardSectionPrefs = {
-  showPendingApprovals: true,
-  showQuickCategories: true,
-  showRecentTransactions: true,
-  showUpcomingBills: true,
-  showBachatDost: true,
-  showActiveGoal: true,
-};
-
 export const DashboardPage: React.FC = () => {
   const { user, isGuest } = useAuth();
   const { brand } = useBranding();
@@ -77,12 +74,11 @@ export const DashboardPage: React.FC = () => {
   const tz = data.profile.timezone;
   const today = todayIso(tz);
   const hideAmounts = Boolean(data.profile.hideAmounts);
-  const isSimpleMode = data.profile.simpleMode !== false;
 
-  const sections: DashboardSectionPrefs = {
-    ...DEFAULT_SECTIONS,
-    ...(data.profile.dashboardSections ?? {}),
-  };
+  const sections: Required<DashboardSectionPrefs> = resolveDashboardSections(
+    data.profile.dashboardSections,
+    data.profile.simpleMode,
+  );
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() => currentMonthPrefix(tz));
   const [accountScope, setAccountScope] = useState<'all' | 'personal' | 'family'>('all');
@@ -124,35 +120,16 @@ export const DashboardPage: React.FC = () => {
     [scopedExpenses, data.incomes, data.goals, data.profile, selectedMonth, today],
   );
 
-  // Total available balance across active asset accounts (falls back cleanly to monthly net cash if no accounts)
-  const totalAvailableBalance = useMemo(() => {
-    const activeAccounts = (data.accounts ?? []).filter(
-      (a) => !a.isArchived && a.kind !== 'credit_card' && a.kind !== 'liability',
-    );
-    if (activeAccounts.length > 0) {
-      const openingP = activeAccounts.reduce((s, a) => s + toPaise(a.openingBalance), 0);
-      const idSet = new Set(activeAccounts.map((a) => a.id));
-      let deltaP = 0;
-      for (const e of scopedExpenses) {
-        const tx = e.transactionType ?? 'expense';
-        if (tx === 'transfer') {
-          if (e.accountId && idSet.has(e.accountId)) deltaP -= toPaise(e.amount);
-          if (e.toAccountId && idSet.has(e.toAccountId)) deltaP += toPaise(e.amount);
-          continue;
-        }
-        const affects = e.accountId ? idSet.has(e.accountId) : true;
-        if (!affects) continue;
-        if (tx === 'expense' || tx === 'loan_given' || tx === 'cc_payment' || tx === 'goal_contribution') {
-          deltaP -= toPaise(e.amount);
-        } else if (tx === 'refund' || tx === 'loan_received' || tx === 'loan_repayment') {
-          deltaP += toPaise(e.amount);
-        }
-      }
-      const incP = data.incomes.reduce((s, i) => s + toPaise(i.amount), 0);
-      return fromPaise(openingP + incP + deltaP);
-    }
-    return fromPaise(toPaise(summary.totalIncome) - toPaise(summary.netExpenses));
-  }, [data.accounts, data.incomes, scopedExpenses, summary.netExpenses, summary.totalIncome]);
+  // Overall available balance across ALL dates (independent of selectedMonth)
+  const totalAvailableBalance = useMemo(
+    () =>
+      computeTotalAvailableBalance({
+        accounts: data.accounts,
+        expenses: scopedExpenses,
+        incomes: data.incomes,
+      }),
+    [data.accounts, data.incomes, scopedExpenses],
+  );
 
   const monthSavings = fromPaise(toPaise(summary.totalIncome) - toPaise(summary.netExpenses));
 
@@ -237,56 +214,31 @@ export const DashboardPage: React.FC = () => {
       />
         </>
       ) : (
-        <div className="space-y-3 sm:space-y-4">
-          {/* 1. Greeting and profile + Simple/Advanced toggle */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="space-y-2.5 sm:space-y-3.5">
+          {/* 1. Compact Greeting + Customize Home (Simple/Advanced toggle removed) */}
+          <div className="flex flex-nowrap items-center justify-between gap-2">
             <div className="min-w-0">
-              <h1 className="pb-heading-screen truncate">{greeting.title}</h1>
-              <p className="pb-secondary-text">{brand.welcomeMessage || greeting.subtitle}</p>
+              <h1 className="truncate text-base font-extrabold tracking-tight text-[var(--pb-text-primary)] sm:text-xl">
+                {greeting.title}
+              </h1>
+              {brand.welcomeMessage ? (
+                <p className="truncate text-[11px] font-medium text-[var(--pb-text-secondary)]">
+                  {brand.welcomeMessage}
+                </p>
+              ) : null}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div
-                role="group"
-                aria-label="Dashboard mode"
-                className="inline-flex rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] p-0.5"
-              >
-                <button
-                  type="button"
-                  onClick={() => void updateProfile({ simpleMode: true })}
-                  aria-pressed={isSimpleMode}
-                  className={`min-h-[40px] rounded-lg px-3 text-xs font-bold transition-colors ${
-                    isSimpleMode
-                      ? 'bg-[var(--pb-primary)] text-[var(--pb-on-primary)]'
-                      : 'text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]'
-                  }`}
-                >
-                  {lang === 'hi' ? 'सरल' : lang === 'gu' ? 'સરળ' : 'Simple'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void updateProfile({ simpleMode: false })}
-                  aria-pressed={!isSimpleMode}
-                  className={`min-h-[40px] rounded-lg px-3 text-xs font-bold transition-colors ${
-                    !isSimpleMode
-                      ? 'bg-[var(--pb-primary)] text-[var(--pb-on-primary)]'
-                      : 'text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]'
-                  }`}
-                >
-                  {lang === 'hi' ? 'विस्तृत' : lang === 'gu' ? 'વિગતવાર' : 'Advanced'}
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCustomizeOpen((v) => !v)}
-                aria-label="Customize Home"
-                className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] hover:bg-[var(--pb-surface-muted)]"
-              >
-                <SlidersHorizontal className="h-4 w-4" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setCustomizeOpen((v) => !v)}
+              aria-label="Customize Home"
+              aria-expanded={customizeOpen}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] hover:bg-[var(--pb-surface-muted)]"
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+            </button>
           </div>
 
-          {/* 2. Personal or Family account selector & 3. Notification + Hide-balance buttons */}
+          {/* 2. Account scope selector + Notification + Hide/Show amounts (single row) */}
           <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2">
             <div
               role="group"
@@ -352,7 +304,7 @@ export const DashboardPage: React.FC = () => {
 
           {/* Optional Customize Home Drawer */}
           {customizeOpen ? (
-            <section className="pb-card p-4 space-y-3 border-2 border-[var(--pb-primary)]/30">
+            <section className="pb-card p-3.5 sm:p-4 space-y-2.5 border-2 border-[var(--pb-primary)]/30">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-extrabold">Customize Home Dashboard</h2>
                 <button
@@ -365,24 +317,17 @@ export const DashboardPage: React.FC = () => {
                 </button>
               </div>
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {([
-                  ['showPendingApprovals', 'Pending Approvals'],
-                  ['showQuickCategories', 'Quick Categories'],
-                  ['showRecentTransactions', 'Recent Transactions'],
-                  ['showUpcomingBills', 'Upcoming Bills'],
-                  ['showBachatDost', 'Bachat Dost Tips'],
-                  ['showActiveGoal', 'Active Saving Goal'],
-                ] as Array<[keyof DashboardSectionPrefs, string]>).map(([key, label]) => (
+                {DASHBOARD_SECTION_TOGGLES.map((item) => (
                   <label
-                    key={key}
-                    className="flex min-h-[48px] cursor-pointer items-center justify-between rounded-xl border border-[var(--pb-border)] px-3 text-sm font-semibold"
+                    key={item.key}
+                    className="flex min-h-[44px] cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--pb-border)] px-3 text-xs sm:text-sm font-semibold"
                   >
-                    <span>{label}</span>
+                    <span className="min-w-0">{item.label}</span>
                     <input
                       type="checkbox"
-                      checked={sections[key]}
-                      onChange={() => handleToggleSection(key)}
-                      className="h-5 w-5 accent-[var(--pb-primary)]"
+                      checked={sections[item.key]}
+                      onChange={() => handleToggleSection(item.key)}
+                      className="h-5 w-5 shrink-0 accent-[var(--pb-primary)]"
                     />
                   </label>
                 ))}
@@ -390,75 +335,78 @@ export const DashboardPage: React.FC = () => {
             </section>
           ) : null}
 
-          {/* 4. Total available balance + 5. Monthly income, expense and savings */}
+          {/* 3. Total available balance + same-row Month selector + compact Income/Expense/Savings */}
           <section
             aria-label="Balance and Monthly Summary"
-            className="pb-card overflow-hidden p-3.5 sm:p-5 space-y-3"
+            className="pb-card overflow-hidden p-3 sm:p-4 space-y-2.5"
           >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <div className="pb-secondary-text font-bold uppercase tracking-wider">
-                  {lang === 'hi'
-                    ? 'कुल उपलब्ध बैलेंस'
-                    : lang === 'gu'
-                      ? 'કુલ ઉપલબ્ધ બેલેન્સ'
-                      : 'Total Available Balance'}
-                </div>
-                <div className="mt-0.5 text-2xl sm:text-3xl font-extrabold tabular-nums tracking-tight text-[var(--pb-text-primary)]">
+            <div className="space-y-0.5">
+              <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-[var(--pb-text-secondary)]">
+                {lang === 'hi'
+                  ? 'कुल उपलब्ध बैलेंस'
+                  : lang === 'gu'
+                    ? 'કુલ ઉપલબ્ધ બેલેન્સ'
+                    : 'Total Available Balance'}
+              </div>
+              <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-3">
+                <div className="min-w-0 flex-1 text-lg min-[360px]:text-xl min-[390px]:text-2xl sm:text-3xl font-extrabold tabular-nums tracking-tight text-[var(--pb-text-primary)] truncate">
                   {hideAmounts ? masked : formatMoneyClean(totalAvailableBalance, currency)}
                 </div>
-              </div>
-              <div className="flex items-center gap-0.5 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setSelectedMonth((m) => shiftMonthPrefix(m, -1))}
-                  aria-label="Previous month"
-                  className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-[var(--pb-surface)]"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                <div className="relative flex min-h-[40px] items-center justify-center px-2">
-                  <span className="pointer-events-none whitespace-nowrap text-xs font-bold">
-                    {formatMonthHeading(selectedMonth, localeForMonth)}
-                  </span>
-                  <input
-                    type="month"
-                    aria-label={t(lang, 'monthSelector')}
-                    value={selectedMonth}
-                    onChange={(e) => e.target.value && setSelectedMonth(e.target.value)}
-                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                  />
+                <div className="flex shrink-0 items-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface-muted)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMonth((m) => shiftMonthPrefix(m, -1))}
+                    aria-label="Previous month"
+                    className="flex h-11 w-8 sm:h-10 sm:w-9 items-center justify-center rounded-lg hover:bg-[var(--pb-surface)]"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <div className="relative flex min-h-[40px] items-center justify-center px-1 sm:px-2">
+                    <span className="pointer-events-none whitespace-nowrap text-[11px] font-bold sm:hidden">
+                      {formatShortMonthHeading(selectedMonth, localeForMonth)}
+                    </span>
+                    <span className="pointer-events-none hidden whitespace-nowrap text-xs font-bold sm:inline">
+                      {formatMonthHeading(selectedMonth, localeForMonth)}
+                    </span>
+                    <input
+                      type="month"
+                      aria-label={t(lang, 'monthSelector')}
+                      value={selectedMonth}
+                      onChange={(e) => e.target.value && setSelectedMonth(e.target.value)}
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMonth((m) => shiftMonthPrefix(m, 1))}
+                    aria-label="Next month"
+                    className="flex h-11 w-8 sm:h-10 sm:w-9 items-center justify-center rounded-lg hover:bg-[var(--pb-surface)]"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedMonth((m) => shiftMonthPrefix(m, 1))}
-                  aria-label="Next month"
-                  className="flex h-10 w-10 items-center justify-center rounded-lg hover:bg-[var(--pb-surface)]"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-xl bg-emerald-50/70 p-2.5 dark:bg-emerald-950/35 min-w-0">
-                <div className="text-[11px] font-bold text-[#065F46] dark:text-emerald-300">
+            <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+              <div className="rounded-xl bg-emerald-50/70 p-2 sm:p-2.5 dark:bg-emerald-950/35 min-w-0">
+                <div className="truncate text-[10px] sm:text-[11px] font-bold text-[#065F46] dark:text-emerald-300">
                   {lang === 'hi' ? 'आय' : lang === 'gu' ? 'આવક' : 'Income'}
                 </div>
                 <div className="mt-0.5 text-xs sm:text-sm font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-200 truncate">
                   {hideAmounts ? '••••' : formatMoneyClean(summary.totalIncome, currency)}
                 </div>
               </div>
-              <div className="rounded-xl bg-rose-50/70 p-2.5 dark:bg-rose-950/35 min-w-0">
-                <div className="text-[11px] font-bold text-[#991B1B] dark:text-rose-300">
+              <div className="rounded-xl bg-rose-50/70 p-2 sm:p-2.5 dark:bg-rose-950/35 min-w-0">
+                <div className="truncate text-[10px] sm:text-[11px] font-bold text-[#991B1B] dark:text-rose-300">
                   {t(lang, 'totalExpenses')}
                 </div>
                 <div className="mt-0.5 text-xs sm:text-sm font-extrabold tabular-nums text-[#C2413B] dark:text-rose-200 truncate">
                   {hideAmounts ? '••••' : formatMoneyClean(summary.netExpenses, currency)}
                 </div>
               </div>
-              <div className="rounded-xl bg-[var(--pb-surface-muted)] p-2.5 min-w-0">
-                <div className="text-[11px] font-bold text-[var(--pb-text-secondary)]">
+              <div className="rounded-xl bg-[var(--pb-surface-muted)] p-2 sm:p-2.5 min-w-0">
+                <div className="truncate text-[10px] sm:text-[11px] font-bold text-[var(--pb-text-secondary)]">
                   {lang === 'hi' ? 'बचत' : lang === 'gu' ? 'બચત' : 'Savings'}
                 </div>
                 <div
@@ -472,106 +420,105 @@ export const DashboardPage: React.FC = () => {
             </div>
           </section>
 
-          {/* 6. Large highlighted VOICE ENTRY section */}
+          {/* 4. Slim compact Voice Entry action row (48px, >=44px touch target, one-tap listening) */}
           <section aria-label="Voice Expense Entry">
             <button
               type="button"
               onClick={() => setVoiceOpen(true)}
-              className="group flex min-h-[88px] w-full items-center justify-between gap-4 rounded-3xl bg-gradient-to-r from-[#E65100] to-[#F57C00] px-5 py-4 text-left text-white shadow-lg transition-transform hover:brightness-105 active:scale-[0.99]"
+              className="flex h-12 min-h-[48px] w-full items-center justify-between gap-2.5 rounded-2xl border border-[#E65100]/25 bg-[#FFF3E0]/85 px-3 text-left text-[#9A3412] transition-colors hover:bg-[#FFE0B2]/70 active:scale-[0.99] dark:border-orange-700/60 dark:bg-orange-950/35 dark:text-orange-100 dark:hover:bg-orange-950/55"
             >
-              <div className="flex items-center gap-4 min-w-0">
-                <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/20 ring-2 ring-white/40">
-                  <Mic className="h-7 w-7" />
+              <span className="flex min-w-0 items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#E65100] text-white">
+                  <Mic className="h-[18px] w-[18px]" aria-hidden="true" />
                 </span>
-                <div className="min-w-0">
-                  <div className="text-lg sm:text-xl font-extrabold leading-tight">
-                    {lang === 'hi'
-                      ? 'बोलकर एंट्री करें'
-                      : lang === 'gu'
-                        ? 'બોલીને એન્ટ્રી કરો'
-                        : 'Bolkar Entry Karein'}
-                  </div>
-                  <div className="mt-0.5 text-xs sm:text-sm font-medium text-orange-50">
-                    {lang === 'hi'
-                      ? 'बस बोलिए, हिसाब हो जाएगा'
-                      : lang === 'gu'
-                        ? 'બસ બોલો, હિસાબ થઈ જશે'
-                        : 'Bas boliye, hisaab ho jayega'}
-                  </div>
-                </div>
-              </div>
-              <span className="hidden sm:inline-flex shrink-0 items-center gap-1 rounded-xl bg-white/20 px-3 py-2 text-xs font-bold">
-                Tap Mic <ArrowRight className="h-4 w-4" />
+                <span className="truncate text-[13px] font-bold sm:text-sm">
+                  {lang === 'hi'
+                    ? 'बोलकर एंट्री करें'
+                    : lang === 'gu'
+                      ? 'બોલીને એન્ટ્રી કરો'
+                      : 'Bolkar Entry Karein'}
+                </span>
+                <span className="hidden truncate text-xs font-medium opacity-80 sm:inline">
+                  —{' '}
+                  {lang === 'hi'
+                    ? 'बस बोलिए, हिसाब हो जाएगा'
+                    : lang === 'gu'
+                      ? 'બસ બોલો, હિસાબ થઈ જશે'
+                      : 'Bas boliye, hisaab ho jayega'}
+                </span>
               </span>
+              <ArrowRight className="h-4 w-4 shrink-0 opacity-75" aria-hidden="true" />
             </button>
           </section>
 
-          {/* 7. Remaining daily spending budget */}
-          <section
-            aria-label="Daily Spending Budget"
-            className={`pb-card p-3.5 sm:p-4 space-y-2 ${
-              summary.budgetSource !== 'unavailable' && summary.remainingBudget < 0
-                ? 'border-red-300 bg-red-50/60 dark:border-red-800 dark:bg-red-950/30'
-                : ''
-            }`}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="pb-secondary-text font-bold uppercase tracking-wider">
-                  {t(lang, 'dailyBudgetLimit')}
+          {/* 5. Suggested Daily Spend (hidden by default; opt-in via Settings → Customize Home) */}
+          {sections.showSuggestedDailySpend ? (
+            <section
+              aria-label="Daily Spending Budget"
+              className={`pb-card p-3.5 sm:p-4 space-y-2 ${
+                summary.budgetSource !== 'unavailable' && summary.remainingBudget < 0
+                  ? 'border-red-300 bg-red-50/60 dark:border-red-800 dark:bg-red-950/30'
+                  : ''
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="pb-secondary-text font-bold uppercase tracking-wider">
+                    {t(lang, 'dailyBudgetLimit')}
+                  </div>
+                  <div className="mt-0.5 text-xl font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
+                    {summary.budgetSource === 'unavailable' || summary.suggestedDailyLimit === null
+                      ? '—'
+                      : hideAmounts
+                        ? masked
+                        : formatMoneyClean(summary.suggestedDailyLimit, currency)}
+                  </div>
                 </div>
-                <div className="mt-0.5 text-xl font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
-                  {summary.budgetSource === 'unavailable' || summary.suggestedDailyLimit === null
-                    ? '—'
-                    : hideAmounts
-                      ? masked
-                      : formatMoneyClean(summary.suggestedDailyLimit, currency)}
+                <div className="text-right text-xs text-[var(--pb-text-secondary)]">
+                  <div
+                    className={`font-bold tabular-nums ${
+                      summary.remainingBudget < 0
+                        ? 'text-[#C2413B] dark:text-red-300'
+                        : 'text-[var(--pb-text-primary)]'
+                    }`}
+                  >
+                    {hideAmounts
+                      ? '••••'
+                      : summary.remainingBudget < 0
+                        ? `${formatMoneyClean(Math.abs(summary.remainingBudget), currency)} over`
+                        : `${formatMoneyClean(summary.remainingBudget, currency)} left`}
+                  </div>
+                  <div>
+                    {summary.monthState === 'past'
+                      ? t(lang, 'monthEndedNote')
+                      : `${summary.daysRemaining} ${summary.daysRemaining === 1 ? 'day' : 'days'} left`}
+                  </div>
                 </div>
               </div>
-              <div className="text-right text-xs text-[var(--pb-text-secondary)]">
-                <div
-                  className={`font-bold tabular-nums ${
-                    summary.remainingBudget < 0
-                      ? 'text-[#C2413B] dark:text-red-300'
-                      : 'text-[var(--pb-text-primary)]'
-                  }`}
-                >
-                  {hideAmounts
-                    ? '••••'
-                    : summary.remainingBudget < 0
-                      ? `${formatMoneyClean(Math.abs(summary.remainingBudget), currency)} over`
-                      : `${formatMoneyClean(summary.remainingBudget, currency)} left`}
-                </div>
-                <div>
-                  {summary.monthState === 'past'
-                    ? t(lang, 'monthEndedNote')
-                    : `${summary.daysRemaining} ${summary.daysRemaining === 1 ? 'day' : 'days'} left`}
-                </div>
-              </div>
-            </div>
 
-            {summary.budgetSource !== 'unavailable' ? (
-              <div
-                role="progressbar"
-                aria-label="Budget used percentage"
-                aria-valuenow={summary.budgetUsedPct}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                className="h-2.5 overflow-hidden rounded-full bg-[var(--pb-surface-muted)]"
-              >
+              {summary.budgetSource !== 'unavailable' ? (
                 <div
-                  className={`h-full rounded-full transition-all ${
-                    summary.remainingBudget < 0
-                      ? 'bg-[#C2413B]'
-                      : summary.budgetUsedPct >= 80
-                        ? 'bg-[#B45309]'
-                        : 'bg-[#087F5B]'
-                  }`}
-                  style={{ width: `${summary.budgetUsedPct}%` }}
-                />
-              </div>
-            ) : null}
-          </section>
+                  role="progressbar"
+                  aria-label="Budget used percentage"
+                  aria-valuenow={summary.budgetUsedPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="h-2.5 overflow-hidden rounded-full bg-[var(--pb-surface-muted)]"
+                >
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      summary.remainingBudget < 0
+                        ? 'bg-[#C2413B]'
+                        : summary.budgetUsedPct >= 80
+                          ? 'bg-[#B45309]'
+                          : 'bg-[#087F5B]'
+                    }`}
+                    style={{ width: `${summary.budgetUsedPct}%` }}
+                  />
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           {/* 8. Quick expense categories */}
           {sections.showQuickCategories ? (
@@ -774,115 +721,112 @@ export const DashboardPage: React.FC = () => {
             </section>
           ) : null}
 
-          {/* Advanced Mode sections (same underlying financial data) */}
-          {!isSimpleMode ? (
-            <div className="space-y-4">
-              {/* Quick Secondary Tools */}
-              <div className="grid grid-cols-3 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setSheetMode('income')}
-                  className="pb-card flex min-h-[64px] flex-col items-center justify-center gap-1 p-3 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
-                >
-                  <TrendingUp className="h-5 w-5 text-[#087F5B]" />
-                  <span>{t(lang, 'addIncomeAction')}</span>
-                </button>
-                <Link
-                  to="/app/scanner"
-                  className="pb-card flex min-h-[64px] flex-col items-center justify-center gap-1 p-3 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
-                >
-                  <Camera className="h-5 w-5 text-[#2563EB]" />
-                  <span>{t(lang, 'scanBillShortcut')}</span>
-                </Link>
-                <Link
-                  to="/app/compare"
-                  className="pb-card flex min-h-[64px] flex-col items-center justify-center gap-1 p-3 text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
-                >
-                  <Scale className="h-5 w-5 text-[var(--pb-primary-text)]" />
-                  <span>{t(lang, 'compareTab')}</span>
+          {/* Optional merged dashboard sections (controlled individually via Settings → Customize Home) */}
+          {sections.showQuickShortcuts ? (
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => setSheetMode('income')}
+                className="pb-card flex min-h-[60px] flex-col items-center justify-center gap-1 p-2.5 text-center text-[11px] sm:text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
+              >
+                <TrendingUp className="h-4 w-4 sm:h-5 sm:w-5 text-[#087F5B]" />
+                <span className="truncate max-w-full">{t(lang, 'addIncomeAction')}</span>
+              </button>
+              <Link
+                to="/app/scanner"
+                className="pb-card flex min-h-[60px] flex-col items-center justify-center gap-1 p-2.5 text-center text-[11px] sm:text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
+              >
+                <Camera className="h-4 w-4 sm:h-5 sm:w-5 text-[#2563EB]" />
+                <span className="truncate max-w-full">{t(lang, 'scanBillShortcut')}</span>
+              </Link>
+              <Link
+                to="/app/compare"
+                className="pb-card flex min-h-[60px] flex-col items-center justify-center gap-1 p-2.5 text-center text-[11px] sm:text-xs font-bold hover:bg-[var(--pb-surface-muted)]"
+              >
+                <Scale className="h-4 w-4 sm:h-5 sm:w-5 text-[var(--pb-primary-text)]" />
+                <span className="truncate max-w-full">{t(lang, 'compareTab')}</span>
+              </Link>
+            </div>
+          ) : null}
+
+          {sections.showBachatDost && currentInsight ? (
+            <section
+              aria-label="Bachat Dost Smart Saving Tip"
+              className="pb-card p-4 sm:p-5 space-y-2 border-l-4 border-l-[var(--pb-primary)]"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[var(--pb-primary-text)]">
+                  <Lightbulb className="h-4 w-4" />
+                  <span>{t(lang, 'bachatDostTitle')}</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {insights.length > 1 ? (
+                    <button
+                      type="button"
+                      onClick={() => setTipIndex((i) => i + 1)}
+                      className="rounded-lg px-2 py-1 text-xs font-bold text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+                    >
+                      Next ({(tipIndex % insights.length) + 1}/{insights.length})
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => handleDismissInsight(currentInsight.id)}
+                    aria-label="Dismiss tip"
+                    className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+              <h2 className="text-base font-bold">{currentInsight.title}</h2>
+              <p className="text-sm">{currentInsight.message}</p>
+              <p className="text-xs text-[var(--pb-text-secondary)]">
+                Calculation: {currentInsight.calculationSource}
+              </p>
+              <Link
+                to={currentInsight.actionTo}
+                className="inline-flex min-h-[40px] items-center gap-1 text-sm font-bold text-[var(--pb-primary-text)] hover:underline dark:text-emerald-300"
+              >
+                {currentInsight.actionLabel} <ArrowRight className="h-4 w-4" />
+              </Link>
+            </section>
+          ) : null}
+
+          {sections.showActiveGoal && activeGoal ? (
+            <section className="pb-card p-4 sm:p-5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-extrabold flex items-center gap-2">
+                  <Target className="h-4 w-4 text-[var(--pb-primary-text)]" />
+                  {t(lang, 'activeSavingGoal')}
+                </h2>
+                <Link to="/app/goals" className="text-xs font-bold text-[var(--pb-primary-text)] hover:underline">
+                  Manage
                 </Link>
               </div>
-
-              {sections.showBachatDost && currentInsight ? (
-                <section
-                  aria-label="Bachat Dost Smart Saving Tip"
-                  className="pb-card p-5 space-y-2.5 border-l-4 border-l-[var(--pb-primary)]"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[var(--pb-primary-text)]">
-                      <Lightbulb className="h-4 w-4" />
-                      <span>{t(lang, 'bachatDostTitle')}</span>
+              {(() => {
+                const pct = Math.min(
+                  100,
+                  Math.round((activeGoal.savedAmount / Math.max(1, activeGoal.targetAmount)) * 100),
+                );
+                return (
+                  <>
+                    <div className="flex justify-between text-sm font-bold">
+                      <span>{activeGoal.title}</span>
+                      <span className="tabular-nums text-[var(--pb-primary-text)]">{pct}%</span>
                     </div>
-                    <div className="flex items-center gap-1">
-                      {insights.length > 1 ? (
-                        <button
-                          type="button"
-                          onClick={() => setTipIndex((i) => i + 1)}
-                          className="rounded-lg px-2 py-1 text-xs font-bold text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
-                        >
-                          Next ({(tipIndex % insights.length) + 1}/{insights.length})
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() => handleDismissInsight(currentInsight.id)}
-                        aria-label="Dismiss tip"
-                        className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
+                    <div className="h-2.5 overflow-hidden rounded-full bg-[var(--pb-surface-muted)]">
+                      <div className="h-full rounded-full bg-[var(--pb-primary)]" style={{ width: `${pct}%` }} />
                     </div>
-                  </div>
-                  <h2 className="text-base font-bold">{currentInsight.title}</h2>
-                  <p className="text-sm">{currentInsight.message}</p>
-                  <p className="text-xs text-[var(--pb-text-secondary)]">
-                    Calculation: {currentInsight.calculationSource}
-                  </p>
-                  <Link
-                    to={currentInsight.actionTo}
-                    className="inline-flex min-h-[40px] items-center gap-1 text-sm font-bold text-[var(--pb-primary-text)] hover:underline dark:text-emerald-300"
-                  >
-                    {currentInsight.actionLabel} <ArrowRight className="h-4 w-4" />
-                  </Link>
-                </section>
-              ) : null}
-
-              {sections.showActiveGoal && activeGoal ? (
-                <section className="pb-card p-5 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-extrabold flex items-center gap-2">
-                      <Target className="h-4 w-4 text-[var(--pb-primary-text)]" />
-                      {t(lang, 'activeSavingGoal')}
-                    </h2>
-                    <Link to="/app/goals" className="text-xs font-bold text-[var(--pb-primary-text)] hover:underline">
-                      Manage
-                    </Link>
-                  </div>
-                  {(() => {
-                    const pct = Math.min(
-                      100,
-                      Math.round((activeGoal.savedAmount / Math.max(1, activeGoal.targetAmount)) * 100),
-                    );
-                    return (
-                      <>
-                        <div className="flex justify-between text-sm font-bold">
-                          <span>{activeGoal.title}</span>
-                          <span className="tabular-nums text-[var(--pb-primary-text)]">{pct}%</span>
-                        </div>
-                        <div className="h-2.5 overflow-hidden rounded-full bg-[var(--pb-surface-muted)]">
-                          <div className="h-full rounded-full bg-[var(--pb-primary)]" style={{ width: `${pct}%` }} />
-                        </div>
-                        <div className="text-xs text-[var(--pb-text-secondary)]">
-                          {hideAmounts
-                            ? '••••'
-                            : `${formatMoneyClean(activeGoal.savedAmount, currency)} / ${formatMoneyClean(activeGoal.targetAmount, currency)}`}
-                        </div>
-                      </>
-                    );
-                  })()}
-                </section>
-              ) : null}
-            </div>
+                    <div className="text-xs text-[var(--pb-text-secondary)]">
+                      {hideAmounts
+                        ? '••••'
+                        : `${formatMoneyClean(activeGoal.savedAmount, currency)} / ${formatMoneyClean(activeGoal.targetAmount, currency)}`}
+                    </div>
+                  </>
+                );
+              })()}
+            </section>
           ) : null}
         </div>
       )}

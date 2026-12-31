@@ -1,12 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Download, Mic, RotateCcw, Smartphone, Trash2, Upload } from 'lucide-react';
+import { Download, Mic, RotateCcw, SlidersHorizontal, Smartphone, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { DeviceNotificationsSettingsCard } from '@/components/settings/DeviceNotificationsSettingsCard';
 import { NotificationAccessSettingsCard } from '@/components/settings/NotificationAccessSettingsCard';
 import { BackupRestoreCard } from '@/components/settings/BackupRestoreCard';
 import { AppUpdateAboutCard } from '@/components/settings/AppUpdateAboutCard';
+import {
+  DASHBOARD_SECTION_TOGGLES,
+  resolveDashboardSections,
+} from '@/lib/dashboardPrefs';
 import {
   disableAppPinLock,
   enableAppPinLock,
@@ -353,6 +357,68 @@ export const SettingsPage: React.FC = () => {
             Save All Settings
           </button>
         </form>
+
+        {/* Customize Home Dashboard (synced across Web & Android via profiles.dashboard_prefs) */}
+        <section
+          className="pb-card p-3.5 sm:p-5 space-y-3"
+          aria-labelledby="settings-customize-home-heading"
+        >
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal
+              className="h-5 w-5 text-[var(--pb-primary-text)]"
+              aria-hidden="true"
+            />
+            <h2 id="settings-customize-home-heading" className="pb-heading-section">
+              Customize Home
+            </h2>
+          </div>
+          <p className="text-xs text-[var(--pb-text-secondary)]">
+            Choose which optional sections appear on your Home dashboard. Preferences sync automatically across Web and Android APK.
+          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {(() => {
+              const currentSections = resolveDashboardSections(
+                data.profile.dashboardSections,
+                data.profile.simpleMode,
+              );
+              return DASHBOARD_SECTION_TOGGLES.map((item) => (
+                <label
+                  key={item.key}
+                  className="flex min-h-[48px] cursor-pointer items-start gap-3 rounded-xl border border-[var(--pb-border)] p-3 text-sm font-medium hover:bg-[var(--pb-surface-muted)]/60"
+                >
+                  <input
+                    id={`settings-home-${item.key}`}
+                    type="checkbox"
+                    checked={currentSections[item.key]}
+                    onChange={() => {
+                      const nextVal = !currentSections[item.key];
+                      void updateProfile({
+                        dashboardSections: {
+                          ...currentSections,
+                          [item.key]: nextVal,
+                        },
+                      }).then((res) => {
+                        if (res.ok) {
+                          pushToast(
+                            `${item.label} turned ${nextVal ? 'ON' : 'OFF'}.`,
+                            res.savedLocalOnly ? 'info' : 'success',
+                          );
+                        }
+                      });
+                    }}
+                    className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--pb-primary)]"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-xs sm:text-sm font-semibold">{item.label}</span>
+                    <span className="block text-[11px] font-normal text-[var(--pb-text-secondary)]">
+                      {item.description}
+                    </span>
+                  </span>
+                </label>
+              ));
+            })()}
+          </div>
+        </section>
 
         {/* Voice Entry preferences (synced across Web & Android via profiles) */}
         <section className="pb-card p-3.5 sm:p-5 space-y-3" aria-labelledby="settings-voice-heading">

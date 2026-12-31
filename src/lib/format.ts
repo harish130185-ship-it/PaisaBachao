@@ -84,6 +84,15 @@ export function formatMonthHeading(monthPrefix: string, locale = 'en-IN'): strin
   return dt.toLocaleDateString(locale, { month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
 
+export function formatShortMonthHeading(monthPrefix: string, locale = 'en-IN'): string {
+  const [yStr, mStr] = monthPrefix.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!y || !m) return monthPrefix;
+  const dt = new Date(Date.UTC(y, m - 1, 15));
+  return dt.toLocaleDateString(locale, { month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
 export function todayIso(timeZone = DEFAULT_TIMEZONE): string {
   try {
     return new Intl.DateTimeFormat('en-CA', {

@@ -80,6 +80,8 @@ export function createDefaultAppState(): AppDataState {
       voiceModeConsent: false,
       favoriteCategories: ['Grocery', 'Food', 'Petrol', 'Medicine'],
       dashboardSections: {
+        showSuggestedDailySpend: false,
+        showQuickShortcuts: false,
         showPendingApprovals: true,
         showQuickCategories: true,
         showRecentTransactions: true,

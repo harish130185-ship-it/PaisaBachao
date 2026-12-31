@@ -45,6 +45,8 @@ import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
 import { useTheme } from '@/context/ThemeContext';
 import { BrandLogo, PoweredByBadge } from '@/components/common/BrandLogo';
+import { UserAvatar } from '@/components/common/UserAvatar';
+import { isDefaultPersonalBrand } from '@/config/branding';
 import { QuickExpenseSheet } from '@/components/expenses/QuickExpenseSheet';
 import { VoiceEntrySheet } from '@/components/voice/VoiceEntrySheet';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
@@ -58,8 +60,7 @@ import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 import { formatMoney } from '@/lib/format';
 import { getHtmlLangTag, t, type TranslationKey } from '@/lib/i18n';
 import { usePwaInstall } from '@/lib/pwaInstall';
-import { resolveAccountDisplayName } from '@/lib/storageRepository';
-import type { LanguageCode } from '@/types/domain';
+import { resolveAccountAvatarUrl, resolveAccountDisplayName } from '@/lib/storageRepository';
 
 interface NavEntry {
   to: string;
@@ -333,6 +334,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const profileShortName = user
     ? profileDisplayName.trim().split(/\s+/)[0] || profileDisplayName
     : t(lang, 'guestMode');
+  const isUserGuest = !user;
+  const profileAvatarUrl = user
+    ? resolveAccountAvatarUrl({
+        profileAvatarUrl: data.profile.id === user.id ? data.profile.avatarUrl : null,
+        metadataAvatarUrl: userMeta?.avatar_url,
+        metadataPicture: userMeta?.picture,
+      })
+    : null;
+  const headerBrandLabel = isDefaultPersonalBrand(brand) ? 'PAISA BACHAO' : brand.displayName;
 
   // Apply root accessibility, Easy Mode classes, and HTML document language reactively
   useEffect(() => {
@@ -432,15 +442,21 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             {collapsed ? <ChevronRight className="h-5 w-5" /> : <ChevronLeft className="h-5 w-5" />}
           </button>
 
-          <Link to="/app" aria-label={`${brand.displayName} Home`} className="flex items-center gap-2 min-w-0">
+          <Link to="/app" aria-label={`${brand.displayName} Home`} className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <BrandLogo
               brand={brand}
-              sizeClass="h-9 w-9 sm:h-10 sm:w-10"
+              sizeClass="h-8 w-8 sm:h-10 sm:w-10"
               textClass="text-base sm:text-lg"
             />
-            <div className="hidden min-[440px]:block min-w-0 max-w-[160px] sm:max-w-[220px] leading-tight">
-              <div className="truncate text-base font-extrabold tracking-tight">
-                {brand.displayName}
+            <div className="min-w-0 leading-tight">
+              <div
+                className={`truncate font-extrabold tracking-tight ${
+                  isDefaultPersonalBrand(brand)
+                    ? 'text-[12px] min-[360px]:text-[13px] sm:text-base whitespace-nowrap'
+                    : 'max-w-[116px] min-[390px]:max-w-[160px] sm:max-w-[220px] text-[13px] sm:text-base'
+                }`}
+              >
+                {headerBrandLabel}
               </div>
               <div className="hidden sm:block truncate text-xs font-semibold text-[var(--pb-primary-text)]">
                 {brand.tagline || t(lang, 'tagline')}
@@ -511,22 +527,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </button>
           ) : null}
 
-          {/* Compact Mobile Voice Mic Shortcut alongside + Add (44px button, 20px icon) */}
-          <button
-            type="button"
-            onClick={() => setVoiceSheetOpen(true)}
-            aria-label={
-              lang === 'hi'
-                ? 'बोलकर एंट्री करें'
-                : lang === 'gu'
-                  ? 'બોલીને એન્ટ્રી કરો'
-                  : 'Bolkar Entry Karein — start voice entry'
-            }
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--pb-mic-accent,#E65100)] text-white shadow-sm hover:opacity-95 active:scale-95 lg:hidden"
-          >
-            <Mic className="h-5 w-5" aria-hidden="true" />
-          </button>
-
           {/* Visible Quick + Add Action (Mobile & Desktop) */}
           <button
             ref={headerAddBtnRef}
@@ -571,31 +571,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
           <button
             type="button"
-            onClick={() => {
-              const order: LanguageCode[] = ['en', 'hi', 'hg', 'gu'];
-              const nextLang = order[(order.indexOf(lang) + 1) % order.length];
-              void updateProfile({ preferredLanguage: nextLang });
-            }}
-            aria-label="Switch language"
-            className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-1 text-xs font-bold sm:hidden"
-          >
-            {lang === 'hi' ? 'हिं' : lang === 'hg' ? 'HG' : lang === 'gu' ? 'ગુ' : 'EN'}
-          </button>
-
-          <select
-            aria-label="Language"
-            value={lang}
-            onChange={(e) => void updateProfile({ preferredLanguage: e.target.value as LanguageCode })}
-            className="hidden sm:block h-12 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold"
-          >
-            <option value="en">EN</option>
-            <option value="hi">हिंदी</option>
-            <option value="hg">Hinglish</option>
-            <option value="gu">ગુજરાતી</option>
-          </select>
-
-          <button
-            type="button"
             onClick={toggleTheme}
             aria-label="Toggle theme"
             className="hidden sm:flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--pb-border)] hover:bg-[var(--pb-surface-muted)]"
@@ -616,7 +591,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             >
               <Bell className="h-4 w-4" />
               {notifications.length > 0 ? (
-                <span className="absolute right-1.5 top-1.5 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#B45309] px-1 text-[10px] font-bold text-white">
+                <span className="pointer-events-none absolute right-0.5 top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#B45309] px-1 text-[10px] font-bold leading-none text-white">
                   {notifications.length}
                 </span>
               ) : null}
@@ -670,11 +645,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 setNotifOpen(false);
               }}
               aria-label="Profile menu"
-              className="flex h-11 min-w-[44px] sm:h-12 sm:min-w-[48px] items-center justify-center gap-2 rounded-xl border border-[var(--pb-border)] px-2 sm:px-2.5 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
+              className="flex h-11 min-w-[44px] sm:h-12 sm:min-w-[48px] items-center justify-center gap-2 rounded-xl border border-[var(--pb-border)] px-1.5 sm:px-2.5 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
             >
-              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--pb-primary)] text-xs font-extrabold text-[var(--pb-on-primary)]">
-                {(profileDisplayName || 'P').charAt(0).toUpperCase()}
-              </span>
+              <UserAvatar
+                accountKey={user?.id ?? 'guest'}
+                isGuest={isUserGuest}
+                displayName={profileDisplayName}
+                avatarUrl={profileAvatarUrl}
+                sizeClass="h-8 w-8"
+                iconClass="h-4 w-4"
+                textClass="text-xs"
+              />
               <span className="hidden md:inline max-w-[110px] truncate">
                 {profileShortName}
               </span>
@@ -682,10 +663,21 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
             {profileOpen ? (
               <div className="pb-card fixed left-3 right-3 top-[68px] z-40 p-2 shadow-xl sm:absolute sm:left-auto sm:right-0 sm:top-14 sm:w-64">
-                <div className="border-b border-[var(--pb-border)] px-3 py-2.5">
-                  <div className="truncate text-sm font-bold">{profileDisplayName}</div>
-                  <div className="truncate text-xs text-[var(--pb-text-secondary)]">
-                    {user?.email || (isGuest ? t(lang, 'guestLocalNote') : '')}
+                <div className="flex items-center gap-2.5 border-b border-[var(--pb-border)] px-3 py-2.5">
+                  <UserAvatar
+                    accountKey={user?.id ?? 'guest'}
+                    isGuest={isUserGuest}
+                    displayName={profileDisplayName}
+                    avatarUrl={profileAvatarUrl}
+                    sizeClass="h-10 w-10"
+                    iconClass="h-5 w-5"
+                    textClass="text-sm"
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-bold">{profileDisplayName}</div>
+                    <div className="truncate text-xs text-[var(--pb-text-secondary)]">
+                      {user?.email || (isGuest ? t(lang, 'guestLocalNote') : '')}
+                    </div>
                   </div>
                 </div>
                 <div className="py-1 text-sm">
