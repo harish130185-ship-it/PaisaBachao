@@ -452,8 +452,16 @@ export function buildCloudRestorePreview(
 function buildMissingSchemaFallback(
   table: CloudRestoreTable,
   payload: Record<string, unknown>,
+  errorMessage?: string,
 ): Record<string, unknown> {
   const copy = { ...payload };
+  if (table === 'udhar_entries') {
+    if (errorMessage && /is_historical/i.test(errorMessage)) {
+      delete copy.is_historical;
+      return copy;
+    }
+    delete copy.is_historical;
+  }
   delete copy.client_mutation_id;
   if (table === 'expenses') {
     delete copy.account_id;
@@ -543,7 +551,7 @@ export async function executeCloudMergeRestore(params: {
     if (!isStillCurrent()) return { id: null, duplicate: false, ok: false };
     let res = await adapter.insertRow(table, payload);
     if (res.error && isMissingCol(res.error.message, res.error.code)) {
-      res = await adapter.insertRow(table, buildMissingSchemaFallback(table, payload));
+      res = await adapter.insertRow(table, buildMissingSchemaFallback(table, payload, res.error.message));
     }
     if (res.error) {
       if (isMissingTbl(res.error.message, res.error.code)) {
@@ -763,6 +771,7 @@ export async function executeCloudMergeRestore(params: {
         status: r.status === 'settled' || r.status === 'partial' ? r.status : 'open',
         accountId: typeof r.account_id === 'string' ? r.account_id : null,
         paymentMethod: (r.payment_method as UdharEntry['paymentMethod']) ?? 'upi',
+        isHistorical: Boolean(r.is_historical),
         notes: typeof r.notes === 'string' ? r.notes : undefined,
         repayments: Array.isArray(r.repayments) ? (r.repayments as UdharEntry['repayments']) : [],
         clientMutationId: typeof r.client_mutation_id === 'string' ? r.client_mutation_id : undefined,
@@ -800,6 +809,7 @@ export async function executeCloudMergeRestore(params: {
           status: u.status,
           account_id: u.accountId ? (accountIdMap.get(u.accountId) ?? u.accountId) : null,
           payment_method: u.paymentMethod ?? 'upi',
+          is_historical: Boolean(u.isHistorical),
           notes: u.notes ?? null,
           repayments: u.repayments ?? [],
           client_mutation_id: mut,

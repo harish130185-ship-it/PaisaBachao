@@ -323,6 +323,7 @@ function cloudRowToUdharEntry(row: Record<string, unknown>): UdharEntry {
     status,
     accountId: normalizeNullableText(row.account_id),
     paymentMethod: (normalizeText(row.payment_method) || 'upi') as UdharEntry['paymentMethod'],
+    isHistorical: Boolean(row.is_historical),
     notes: normalizeNullableText(row.notes) ?? undefined,
     repayments: normalizeRepayments(row.repayments, entryDate),
     clientMutationId: normalizeNullableText(row.client_mutation_id) ?? undefined,
@@ -473,11 +474,30 @@ export async function executeV4LocalImport(params: {
     }
     if (isMissingSchemaColumnErr(first.error.message, first.error.code)) {
       const stripped = { ...payload };
-      delete stripped.client_mutation_id;
+      if (table === 'udhar_entries' && /is_historical/i.test(first.error.message)) {
+        delete stripped.is_historical;
+      } else {
+        delete stripped.client_mutation_id;
+        if (table === 'udhar_entries') delete stripped.is_historical;
+      }
       const second = await adapter.insertRow(table, stripped);
       if (!second.error) return { ok: true };
       if (isUniqueViolationErr(second.error.message, second.error.code)) {
         return { ok: true, duplicate: true };
+      }
+      if (
+        table === 'udhar_entries' &&
+        isMissingSchemaColumnErr(second.error.message, second.error.code)
+      ) {
+        const strippedBoth = { ...payload };
+        delete strippedBoth.is_historical;
+        delete strippedBoth.client_mutation_id;
+        const third = await adapter.insertRow(table, strippedBoth);
+        if (!third.error) return { ok: true };
+        if (isUniqueViolationErr(third.error.message, third.error.code)) {
+          return { ok: true, duplicate: true };
+        }
+        return { ok: false, error: third.error };
       }
       return { ok: false, error: second.error };
     }
@@ -656,6 +676,7 @@ export async function executeV4LocalImport(params: {
       status: normalized.status,
       account_id: normalized.accountId,
       payment_method: normalized.paymentMethod,
+      is_historical: Boolean(u.isHistorical),
       notes: normalized.notes,
       repayments: normalized.repayments,
       client_mutation_id: normalized.clientMutationId,

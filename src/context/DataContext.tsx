@@ -110,6 +110,11 @@ import { addMoney, fromPaise, subtractMoney, toPaise } from '@/lib/finance';
 import {
   applyUdharRepaymentAtomicLocal,
   buildUdharPrincipalExpense,
+  reconcilePendingUdharStateIntoCloud,
+  rollbackCreatedUdharLocal,
+  rollbackDeletedUdharLocal,
+  rollbackUdharRepaymentLocal,
+  validateUdharPrincipalAmount,
   validateUdharRepayment,
 } from '@/lib/udharAccounting';
 
@@ -601,10 +606,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               payload.status === 'exceeds_outstanding' ||
               payload.status === 'already_settled' ||
               payload.status === 'invalid_amount' ||
+              payload.status === 'invalid_mutation_id' ||
               payload.status === 'not_found'
             ) {
               // Terminal domain rejection: drop poisoned retry so it cannot loop indefinitely
               failed += 1;
+              if (payload.status !== 'not_found') {
+                pushToast(
+                  String(payload.message ?? 'Offline Udhar repayment could not be applied and was discarded.'),
+                  'error',
+                );
+              }
             } else {
               failed += 1;
               remaining.push({
@@ -661,7 +673,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     writeV4Outbox(userId, remaining);
     setPendingPayBillIds(getPendingPayBillIds(remaining));
     return { synced, failed, remaining: remaining.length, missingTable };
-  }, []);
+  }, [pushToast]);
 
   const retryOfflineSync = useCallback(async () => {
     if (!user || !supabase) {
@@ -751,21 +763,25 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const pendingExp = readOutbox(user.id);
       const pendingV4 = readV4Outbox(user.id);
       setPendingPayBillIds(getPendingPayBillIds(pendingV4));
+      const baseMergedExpenses = mergePendingExpensesIntoCloud(cloudState.expenses, pendingExp);
+      const reconciledUdhar = reconcilePendingUdharStateIntoCloud({
+        cloudUdharEntries: cloudState.udharEntries ?? [],
+        cloudExpenses: baseMergedExpenses,
+        v4Outbox: pendingV4,
+        localFallbackUdharEntries: dataRef.current.udharEntries ?? [],
+        timeZone: cloudState.profile.timezone || DEFAULT_TIMEZONE,
+        currency: cloudState.profile.currency,
+      });
       const merged: AppDataState = {
         ...cloudState,
-        expenses: mergePendingExpensesIntoCloud(cloudState.expenses, pendingExp),
+        expenses: reconciledUdhar.expenses,
         accounts: mergePendingV4RecordsIntoCloud(
           'finance_accounts',
           cloudState.accounts ?? [],
           pendingV4,
           dataRef.current.accounts ?? [],
         ),
-        udharEntries: mergePendingV4RecordsIntoCloud(
-          'udhar_entries',
-          cloudState.udharEntries ?? [],
-          pendingV4,
-          dataRef.current.udharEntries ?? [],
-        ),
+        udharEntries: reconciledUdhar.udharEntries,
         recurringRules: mergePendingV4RecordsIntoCloud(
           'recurring_rules',
           cloudState.recurringRules ?? [],
@@ -980,22 +996,26 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setV4LocalImportPreview(null);
         }
 
-        // Merge any unsynced offline items into visible state without duplicating or resurrecting deletes
+        // Merge any unsynced offline items into visible state without duplicating, drifting, or resurrecting deletes
+        const baseHydrateExpenses = mergePendingExpensesIntoCloud(cloudState.expenses, pendingQ);
+        const reconciledHydrateUdhar = reconcilePendingUdharStateIntoCloud({
+          cloudUdharEntries: cloudState.udharEntries ?? [],
+          cloudExpenses: baseHydrateExpenses,
+          v4Outbox: pendingV4,
+          localFallbackUdharEntries: dataRef.current.udharEntries ?? [],
+          timeZone: cloudState.profile.timezone || DEFAULT_TIMEZONE,
+          currency: cloudState.profile.currency,
+        });
         const mergedState: AppDataState = {
           ...cloudState,
-          expenses: mergePendingExpensesIntoCloud(cloudState.expenses, pendingQ),
+          expenses: reconciledHydrateUdhar.expenses,
           accounts: mergePendingV4RecordsIntoCloud(
             'finance_accounts',
             cloudState.accounts ?? [],
             pendingV4,
             dataRef.current.accounts ?? [],
           ),
-          udharEntries: mergePendingV4RecordsIntoCloud(
-            'udhar_entries',
-            cloudState.udharEntries ?? [],
-            pendingV4,
-            dataRef.current.udharEntries ?? [],
-          ),
+          udharEntries: reconciledHydrateUdhar.udharEntries,
           recurringRules: mergePendingV4RecordsIntoCloud(
             'recurring_rules',
             cloudState.recurringRules ?? [],
@@ -3728,14 +3748,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const addUdharEntry = useCallback(
     async (entry: Omit<UdharEntry, 'id' | 'repaidAmount' | 'status' | 'repayments'>): Promise<MutationResult> => {
-      if (!Number.isFinite(entry.principalAmount) || toPaise(entry.principalAmount) <= 0) {
-        return { ok: false, error: 'Amount must be greater than zero.' };
+      const principalCheck = validateUdharPrincipalAmount(entry.principalAmount);
+      if (!principalCheck.ok) {
+        return { ok: false, error: principalCheck.error || 'Amount must be greater than zero.' };
       }
       if (!entry.personName.trim()) {
         return { ok: false, error: 'Person name is required.' };
       }
       const id = uid();
-      const mutationId = entry.clientMutationId || `udhar-${id}`;
+      const mutationId = entry.clientMutationId?.trim() || `udhar-${id}`;
       const existingUdhar = (dataRef.current.udharEntries ?? []).find(
         (u) => u.clientMutationId && u.clientMutationId === mutationId,
       );
@@ -3746,8 +3767,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const nowIso = new Date().toISOString();
       const isHistorical = Boolean(entry.isHistorical);
       const isCloud = Boolean(user && supabase);
-      const prevUdhar = dataRef.current.udharEntries ?? [];
-      const prevExpenses = dataRef.current.expenses;
       const defaultAcc =
         (dataRef.current.accounts ?? []).find(
           (a) => !a.isArchived && a.isDefault && (a.kind === 'savings' || a.kind === 'current'),
@@ -3762,7 +3781,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const created: UdharEntry = {
         ...entry,
         personName: entry.personName.trim(),
-        principalAmount: fromPaise(toPaise(entry.principalAmount)),
+        principalAmount: principalCheck.amount,
         accountId: resolvedAccountId,
         paymentMethod: entry.paymentMethod ?? 'upi',
         isHistorical,
@@ -3810,19 +3829,31 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         p_member_label: dataRef.current.profile.name || 'Me',
       };
 
-      const markUdharPairStatus = (status: UdharEntry['syncStatus'], serverExpId?: string | null) => {
+      const markUdharPairStatus = (
+        status: UdharEntry['syncStatus'],
+        serverExpId?: string | null,
+        serverUdharId?: string | null,
+      ) => {
+        const finalUdharId = serverUdharId || id;
         commitState((prev) => ({
           ...prev,
           udharEntries: (prev.udharEntries ?? []).map((u) =>
-            u.id === id ? { ...u, syncStatus: status } : u,
+            u.id === id ? { ...u, id: finalUdharId, syncStatus: status } : u,
           ),
-          expenses: linkedExpense
-            ? prev.expenses.map((e) =>
-                e.id === linkedExpense.id
-                  ? { ...e, id: serverExpId || e.id, syncStatus: status }
-                  : e,
-              )
-            : prev.expenses,
+          expenses: prev.expenses.map((e) => {
+            if (linkedExpense && e.id === linkedExpense.id) {
+              return {
+                ...e,
+                id: serverExpId || e.id,
+                udharEntryId: finalUdharId,
+                syncStatus: status,
+              };
+            }
+            if (finalUdharId !== id && e.udharEntryId === id) {
+              return { ...e, udharEntryId: finalUdharId };
+            }
+            return e;
+          }),
         }));
       };
 
@@ -3875,7 +3906,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setOfflineSyncState('waiting_internet');
             return { ok: true, createdId: id, savedOffline: true };
           }
-          commitState((prev) => ({ ...prev, udharEntries: prevUdhar, expenses: prevExpenses }));
+          commitState((prev) => {
+            const rolled = rollbackCreatedUdharLocal({
+              udharEntries: prev.udharEntries ?? [],
+              expenses: prev.expenses,
+              udharId: id,
+              linkedExpenseId: linkedExpense?.id ?? null,
+            });
+            return { ...prev, ...rolled };
+          });
           setOfflineSyncState('sync_failed');
           pushToast(`Could not save Udhar: ${rpcRes.error.message}`, 'error');
           return { ok: false, error: rpcRes.error.message };
@@ -3886,10 +3925,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ? (rpcRes.data as Record<string, unknown>)
             : {};
         const serverExpId = typeof payload.expense_id === 'string' ? payload.expense_id : null;
-        markUdharPairStatus('synced', serverExpId);
+        const serverUdharId = typeof payload.udhar_id === 'string' ? payload.udhar_id : id;
+        markUdharPairStatus('synced', serverExpId, serverUdharId);
         return {
           ok: true,
-          createdId: typeof payload.udhar_id === 'string' ? payload.udhar_id : id,
+          createdId: serverUdharId,
           deduplicated: payload.status === 'already_exists',
         };
       } catch (err) {
@@ -3928,7 +3968,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const currency = dataRef.current.profile.currency;
       const repaymentDate = date || todayIso(dataRef.current.profile.timezone || DEFAULT_TIMEZONE);
-      const repaymentMutationId = opts?.clientMutationId || `urep-${uid()}`;
+      const repaymentMutationId = opts?.clientMutationId?.trim() || `urep-${uid()}`;
       const existingRep = target.repayments.find(
         (r) => r.clientMutationId && r.clientMutationId === repaymentMutationId,
       );
@@ -4074,7 +4114,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setOfflineSyncState('waiting_internet');
             return { ok: true, createdId: id, savedOffline: true };
           }
-          commitState((prev) => ({ ...prev, udharEntries: prevUdhar, expenses: prevExpenses }));
+          commitState((prev) => {
+            const rolled = rollbackUdharRepaymentLocal({
+              udharEntries: prev.udharEntries ?? [],
+              expenses: prev.expenses,
+              udharId: id,
+              repaymentMutationId,
+              linkedExpenseId: applied.linkedExpense?.id ?? null,
+            });
+            return { ...prev, ...rolled };
+          });
           setOfflineSyncState('sync_failed');
           pushToast(`Repayment failed: ${rpcRes.error.message}`, 'error');
           return { ok: false, error: rpcRes.error.message };
@@ -4085,7 +4134,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ? (rpcRes.data as Record<string, unknown>)
             : {};
         if (payload.status !== 'recorded' && payload.status !== 'already_recorded') {
-          commitState((prev) => ({ ...prev, udharEntries: prevUdhar, expenses: prevExpenses }));
+          commitState((prev) => {
+            const rolled = rollbackUdharRepaymentLocal({
+              udharEntries: prev.udharEntries ?? [],
+              expenses: prev.expenses,
+              udharId: id,
+              repaymentMutationId,
+              linkedExpenseId: applied.linkedExpense?.id ?? null,
+            });
+            return { ...prev, ...rolled };
+          });
           const errMsg = String(payload.message || 'Repayment rejected by server.');
           pushToast(errMsg, 'error');
           return { ok: false, error: errMsg };
@@ -4146,8 +4204,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const deleteUdharEntry = useCallback(
     async (id: string): Promise<MutationResult> => {
-      const prevUdhar = dataRef.current.udharEntries ?? [];
-      const prevExpenses = dataRef.current.expenses;
+      const deletedUdhar = (dataRef.current.udharEntries ?? []).find((u) => u.id === id) ?? null;
+      const deletedExpenses = dataRef.current.expenses.filter((e) => e.udharEntryId === id);
       commitState((prev) => ({
         ...prev,
         udharEntries: (prev.udharEntries ?? []).filter((u) => u.id !== id),
@@ -4204,7 +4262,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setOfflineSyncState('waiting_internet');
             return { ok: true, savedOffline: true };
           }
-          commitState((prev) => ({ ...prev, udharEntries: prevUdhar, expenses: prevExpenses }));
+          commitState((prev) => {
+            const rolled = rollbackDeletedUdharLocal({
+              udharEntries: prev.udharEntries ?? [],
+              expenses: prev.expenses,
+              deletedUdhar,
+              deletedExpenses,
+            });
+            return { ...prev, ...rolled };
+          });
           setOfflineSyncState('sync_failed');
           pushToast(`Delete failed: ${rpcRes.error.message}`, 'error');
           return { ok: false, error: rpcRes.error.message };
