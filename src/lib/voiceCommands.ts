@@ -6,7 +6,7 @@ import {
   formatMoneyClean,
   todayIso,
 } from './format';
-import { fromPaise, toPaise } from './finance';
+import { fromPaise, isOutgoingLoanRepayment, toPaise } from './finance';
 
 export type VoiceCommandResult =
   | { matched: false }
@@ -205,7 +205,12 @@ export function runVoiceCommand(
       if (txType === 'transfer' && e.toAccountId && cashIds.has(e.toAccountId)) {
         deltaP += toPaise(e.amount);
       } else if (touchesCashAccount) {
-        if (txType === 'expense' || txType === 'loan_given' || txType === 'transfer') {
+        if (
+          txType === 'expense' ||
+          txType === 'loan_given' ||
+          txType === 'transfer' ||
+          (txType === 'loan_repayment' && isOutgoingLoanRepayment(e, data.udharEntries))
+        ) {
           deltaP -= toPaise(e.amount);
         } else if (txType === 'refund' || txType === 'loan_received' || txType === 'loan_repayment') {
           deltaP += toPaise(e.amount);

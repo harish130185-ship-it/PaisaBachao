@@ -191,6 +191,8 @@ export interface UdharRepayment {
   accountId?: string | null;
   paymentMethod?: PaymentMethod;
   note?: string;
+  linkedExpenseId?: string | null;
+  clientMutationId?: string;
 }
 
 export interface UdharEntry {
@@ -205,6 +207,7 @@ export interface UdharEntry {
   status: 'open' | 'partial' | 'settled';
   accountId?: string | null;
   paymentMethod?: PaymentMethod;
+  isHistorical?: boolean;
   notes?: string;
   repayments: UdharRepayment[];
   clientMutationId?: string;

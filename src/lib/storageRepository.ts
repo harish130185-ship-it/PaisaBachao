@@ -556,6 +556,19 @@ const isMissingTableErr = (err: { message?: string; code?: string } | null | und
       dealSavedAmount: Number(e.deal_saved_amount ?? 0),
       billHash: e.bill_hash ?? null,
       clientMutationId: e.client_mutation_id ?? undefined,
+      accountId: typeof e.account_id === 'string' && e.account_id.trim() ? e.account_id.trim() : null,
+      toAccountId: typeof e.to_account_id === 'string' && e.to_account_id.trim() ? e.to_account_id.trim() : null,
+      merchant: typeof e.merchant === 'string' && e.merchant.trim() ? e.merchant.trim() : undefined,
+      personName: typeof e.person_name === 'string' && e.person_name.trim() ? e.person_name.trim() : undefined,
+      entrySource: typeof e.entry_source === 'string' && e.entry_source.trim() ? e.entry_source : undefined,
+      confidenceScore:
+        e.confidence_score !== null && e.confidence_score !== undefined
+          ? Number(e.confidence_score)
+          : undefined,
+      udharEntryId:
+        typeof e.udhar_entry_id === 'string' && e.udhar_entry_id.trim()
+          ? e.udhar_entry_id.trim()
+          : null,
       time: typeof e.entry_time === 'string' && e.entry_time.trim() ? e.entry_time.trim() : undefined,
       createdAt: typeof e.created_at === 'string' ? e.created_at : undefined,
       updatedAt: typeof e.updated_at === 'string' ? e.updated_at : undefined,
@@ -634,6 +647,7 @@ const isMissingTableErr = (err: { message?: string; code?: string } | null | und
         status: u.status,
         accountId: u.account_id ?? null,
         paymentMethod: u.payment_method ?? 'upi',
+        isHistorical: Boolean(u.is_historical),
         notes: u.notes ?? undefined,
         repayments: Array.isArray(u.repayments) ? u.repayments : [],
         clientMutationId: u.client_mutation_id ?? undefined,

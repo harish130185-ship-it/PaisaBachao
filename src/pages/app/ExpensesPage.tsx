@@ -339,21 +339,42 @@ export const ExpensesPage: React.FC = () => {
               ? { startDate: `${yr}-01-01`, endDate: `${yr}-12-31` }
               : { startDate: '1970-01-01', endDate: '2099-12-31' };
 
+    const isFiltered =
+      categoryFilter !== 'ALL' || memberFilter !== 'ALL' || Boolean(searchTerm.trim());
+    const activeFilterLabel = [
+      categoryFilter !== 'ALL' ? `Category: ${categoryFilter}` : null,
+      memberFilter !== 'ALL' ? `Member: ${memberFilter}` : null,
+      searchTerm.trim() ? `Search: ${searchTerm.trim()}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
     const bundle = buildReconciledReportExport({
       startDate,
       endDate,
       expenses: filteredExpenses,
-      incomes: data.incomes,
-      goals: data.goals,
-      budgetAmount: period === 'monthly' ? data.profile.monthlyBudget : null,
+      incomes: isFiltered ? [] : data.incomes,
+      goals: isFiltered ? [] : data.goals,
+      budgetAmount: !isFiltered && period === 'monthly' ? data.profile.monthlyBudget : null,
+      categoryFilter: categoryFilter !== 'ALL' ? categoryFilter : null,
+      filteredMode: isFiltered,
+      filterLabel: activeFilterLabel || null,
       timeZone: tz,
     });
+    const suffix = isFiltered
+      ? `-${categoryFilter !== 'ALL' ? categoryFilter.toLowerCase().replace(/[^a-z0-9]+/g, '-') : 'filtered'}`
+      : '';
     downloadTextFile(
-      `${buildBrandExportPrefix(brand)}-transactions-${period}-${today}.csv`,
+      `${buildBrandExportPrefix(brand)}-transactions-${period}${suffix}-${today}.csv`,
       bundle.csvText,
       'text/csv;charset=utf-8;',
     );
-    pushToast('Reconciled CSV report (income, expenses, refunds & summary) downloaded.', 'success');
+    pushToast(
+      isFiltered
+        ? 'Filtered CSV downloaded (selected records only; income & unrelated entries excluded).'
+        : 'Reconciled CSV report (income, expenses, refunds & summary) downloaded.',
+      'success',
+    );
   };
 
   return (
@@ -414,10 +435,10 @@ export const ExpensesPage: React.FC = () => {
           <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
             {(
               [
-                ['expenses', lang === 'hi' ? 'खर्च' : lang === 'hg' ? 'Kharcha' : 'Expenses'],
+                ['expenses', lang === 'hi' ? 'खर्च' : lang === 'hg' ? 'Kharcha' : lang === 'gu' ? 'ખર્ચ' : 'Expenses'],
                 [
                   'review',
-                  lang === 'hi' ? 'रिव्यू' : lang === 'hg' ? 'Review' : 'Review',
+                  lang === 'hi' ? 'रिव्यू' : lang === 'hg' ? 'Review' : lang === 'gu' ? 'રિવ્યૂ' : 'Review',
                 ],
                 [
                   'budget',
@@ -425,7 +446,9 @@ export const ExpensesPage: React.FC = () => {
                     ? 'बजट व आय'
                     : lang === 'hg'
                       ? 'Budget'
-                      : 'Budgets',
+                      : lang === 'gu'
+                        ? 'બજેટ અને આવક'
+                        : 'Budgets',
                 ],
               ] as const
             ).map(([key, label]) => (
@@ -940,7 +963,21 @@ export const ExpensesPage: React.FC = () => {
               <div className="pb-card p-3.5 sm:p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="pb-heading-section">
-                    {editingIncomeId ? 'Edit Income Entry' : 'Income Management'}
+                    {editingIncomeId
+                      ? lang === 'hi'
+                        ? 'आय बदलें'
+                        : lang === 'gu'
+                          ? 'આવક બદલો'
+                          : lang === 'hg'
+                            ? 'Income Edit Karein'
+                            : 'Edit Income Entry'
+                      : lang === 'hi'
+                        ? 'आय प्रबंधन'
+                        : lang === 'gu'
+                          ? 'આવક વ્યવસ્થાપન'
+                          : lang === 'hg'
+                            ? 'Income Management'
+                            : 'Income Management'}
                   </h2>
                   {editingIncomeId ? (
                     <button

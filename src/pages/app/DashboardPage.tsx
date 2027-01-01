@@ -15,6 +15,7 @@ import {
   Plus,
   ReceiptIndianRupee,
   Scale,
+  Search,
   SlidersHorizontal,
   Target,
   TrendingUp,
@@ -28,6 +29,7 @@ import { DashboardSkeleton } from '@/components/common/Skeleton';
 import { EmptyState } from '@/components/common/EmptyState';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { QuickExpenseSheet } from '@/components/expenses/QuickExpenseSheet';
+import { CategoryPickerSheet } from '@/components/expenses/CategoryPickerSheet';
 import { VoiceEntrySheet } from '@/components/voice/VoiceEntrySheet';
 import { EasyModeHome } from '@/components/dashboard/EasyModeHome';
 import { useAuth } from '@/context/AuthContext';
@@ -97,6 +99,7 @@ export const DashboardPage: React.FC = () => {
   const [newCatSaving, setNewCatSaving] = useState(false);
   const addCatDialogRef = useRef<HTMLDivElement | null>(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [allCatsOpen, setAllCatsOpen] = useState(false);
 
   const { maxHeightPx: addCatMaxHeightPx, backdropStyle: addCatBackdropStyle } =
     useAccessibleDialog({
@@ -152,22 +155,28 @@ export const DashboardPage: React.FC = () => {
         accounts: data.accounts,
         expenses: scopedExpenses,
         incomes: data.incomes,
+        udharEntries: data.udharEntries,
       }),
-    [data.accounts, data.incomes, scopedExpenses],
+    [data.accounts, data.incomes, data.udharEntries, scopedExpenses],
   );
 
   const monthSavings = fromPaise(toPaise(summary.totalIncome) - toPaise(summary.netExpenses));
+
+  const allCategoryNames = useMemo(
+    () =>
+      data.categories.length > 0
+        ? data.categories.map((c) => c.name)
+        : DEFAULT_CATEGORIES,
+    [data.categories],
+  );
 
   const quickCategories = useMemo(
     () =>
       buildQuickAddCategories({
         favoriteCategories: data.profile.favoriteCategories,
-        availableCategories:
-          data.categories.length > 0
-            ? data.categories.map((c) => c.name)
-            : DEFAULT_CATEGORIES,
+        availableCategories: allCategoryNames,
       }),
-    [data.profile.favoriteCategories, data.categories],
+    [data.profile.favoriteCategories, allCategoryNames],
   );
 
   const handleCreateQuickCategory = async (e: React.FormEvent) => {
@@ -287,6 +296,7 @@ export const DashboardPage: React.FC = () => {
             timezone={tz}
             hideAmounts={hideAmounts}
             summary={summary}
+            showSuggestedDailySpend={sections.showSuggestedDailySpend}
             onToggleHide={() => void updateProfile({ hideAmounts: !hideAmounts })}
             onExitEasyMode={() => void updateProfile({ easyMode: false })}
             onOpenAddExpense={() => setSheetMode('expense')}
@@ -610,25 +620,41 @@ export const DashboardPage: React.FC = () => {
             </section>
           ) : null}
 
-          {/* 6. Quick Add Category (5 per row, up to 5 x 3 with Add More right after last category) */}
+          {/* 6. Quick Add Category (4 cols on small phones so labels never clip, 5 cols >=430px) */}
           {sections.showQuickCategories ? (
             <section aria-label="Quick Expense Categories" className="pb-card p-3 sm:p-4 space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-extrabold">
                   {lang === 'hi' ? 'झटपट खर्च जोड़ें' : lang === 'gu' ? 'ઝડપી ખર્ચ ઉમેરો' : 'Quick Add Category'}
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedCategory(null);
-                    setSheetMode('expense');
-                  }}
-                  className="inline-flex min-h-[36px] items-center gap-1 text-xs font-bold text-[var(--pb-primary-text)]"
-                >
-                  <Plus className="h-4 w-4" /> Manual
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAllCatsOpen(true)}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2.5 text-xs font-bold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                  >
+                    <Search className="h-3.5 w-3.5 text-[var(--pb-primary-text)]" aria-hidden="true" />
+                    <span>
+                      {lang === 'hi'
+                        ? `सभी (${allCategoryNames.length})`
+                        : lang === 'gu'
+                          ? `બધી (${allCategoryNames.length})`
+                          : `All (${allCategoryNames.length})`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategory(null);
+                      setSheetMode('expense');
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1 text-xs font-bold text-[var(--pb-primary-text)]"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" /> Manual
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+              <div className="grid grid-cols-4 gap-1.5 min-[430px]:grid-cols-5 sm:gap-2">
                 {quickCategories.map((cat) => {
                   const Icon = getCategoryIcon(cat);
                   return (
@@ -639,14 +665,14 @@ export const DashboardPage: React.FC = () => {
                         setSelectedCategory(cat);
                         setSheetMode('expense');
                       }}
-                      className="flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-1 py-1.5 text-center hover:bg-[var(--pb-surface-muted)] sm:min-h-[68px] sm:rounded-2xl sm:p-2"
+                      className="flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-1 py-1.5 text-center hover:bg-[var(--pb-surface-muted)] sm:min-h-[68px] sm:rounded-2xl sm:p-2"
                     >
                       <span
                         className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg sm:h-9 sm:w-9 sm:rounded-xl ${getCategoryAccentClass(cat)}`}
                       >
-                        <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                        <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
                       </span>
-                      <span className="max-w-full truncate text-[10px] font-bold leading-tight sm:text-xs">
+                      <span className="line-clamp-2 break-words text-[10.5px] font-bold leading-tight min-[390px]:text-[11px] sm:text-xs">
                         {getCategoryLabel(cat, lang)}
                       </span>
                     </button>
@@ -659,13 +685,13 @@ export const DashboardPage: React.FC = () => {
                     setAddCatOpen(true);
                   }}
                   aria-label="Add new category"
-                  className="flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--pb-primary)]/60 bg-[var(--pb-primary-light)]/50 px-1 py-1.5 text-center text-[var(--pb-primary-text)] hover:bg-[var(--pb-primary-light)] sm:min-h-[68px] sm:rounded-2xl sm:p-2"
+                  className="flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--pb-primary)]/60 bg-[var(--pb-primary-light)]/50 px-1 py-1.5 text-center text-[var(--pb-primary-text)] hover:bg-[var(--pb-primary-light)] sm:min-h-[68px] sm:rounded-2xl sm:p-2"
                 >
                   <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--pb-primary)] text-[var(--pb-on-primary)] sm:h-9 sm:w-9 sm:rounded-xl">
-                    <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                    <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
                   </span>
-                  <span className="max-w-full truncate text-[10px] font-bold leading-tight sm:text-xs">
-                    {lang === 'hi' ? 'और जोड़ें' : lang === 'gu' ? 'વધુ ઉમેરો' : 'Add More'}
+                  <span className="line-clamp-2 break-words text-[10.5px] font-bold leading-tight min-[390px]:text-[11px] sm:text-xs">
+                    {lang === 'hi' ? 'नई श्रेणी' : lang === 'gu' ? 'નવી શ્રેણી' : 'New Cat'}
                   </span>
                 </button>
               </div>
@@ -740,16 +766,6 @@ export const DashboardPage: React.FC = () => {
                     icon={ReceiptIndianRupee}
                     title={t(lang, 'noExpensesTitle')}
                     description={t(lang, 'noExpensesDesc')}
-                    action={
-                      <button
-                        type="button"
-                        onClick={() => setVoiceOpen(true)}
-                        className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-[var(--pb-mic-accent,#E65100)] px-4 text-sm font-bold text-white"
-                      >
-                        <Mic className="h-4 w-4" />
-                        Bolkar Entry Karein
-                      </button>
-                    }
                   />
                 )
               ) : (
@@ -956,6 +972,22 @@ export const DashboardPage: React.FC = () => {
         open={voiceOpen}
         autoStartListening
         onClose={() => setVoiceOpen(false)}
+      />
+
+      <CategoryPickerSheet
+        open={allCatsOpen}
+        categories={allCategoryNames}
+        selectedCategory={selectedCategory}
+        lang={lang}
+        onClose={() => setAllCatsOpen(false)}
+        onSelect={(cat) => {
+          setSelectedCategory(cat);
+          setSheetMode('expense');
+        }}
+        onAddNewCategory={() => {
+          setNewCatError('');
+          setAddCatOpen(true);
+        }}
       />
 
       {addCatOpen ? (

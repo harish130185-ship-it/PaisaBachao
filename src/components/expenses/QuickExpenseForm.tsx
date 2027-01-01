@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Plus,
   RotateCw,
+  Search,
 } from 'lucide-react';
 import { useData } from '@/context/DataContext';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
@@ -113,6 +114,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [confirmCancelEditOpen, setConfirmCancelEditOpen] = useState(false);
+  const [categoryQuery, setCategoryQuery] = useState('');
   const [lastPayload, setLastPayload] = useState<{
     editingId: string | null;
     payload: Omit<ExpenseEntry, 'id'>;
@@ -498,7 +500,7 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
             className="pb-input scroll-mt-20"
           />
           <div className="mt-2 flex flex-wrap gap-1.5">
-            {PAYMENT_METHODS.slice(0, 4).map((pm) => (
+            {PAYMENT_METHODS.map((pm) => (
               <button
                 key={pm.id}
                 type="button"
@@ -516,33 +518,64 @@ export const QuickExpenseForm: React.FC<QuickExpenseFormProps> = ({
         </div>
       </div>
 
-      {/* Category Pills */}
+      {/* Category Pills with search when > 14 categories */}
       <div id="quick-expense-categories" className="scroll-mt-20">
-        <div className="mb-1.5 flex items-center justify-between text-xs text-[var(--pb-text-secondary)]">
+        <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-[var(--pb-text-secondary)]">
           <span className="font-semibold">{t(lang, 'categoryLabel')}</span>
           <span>
             {date === today ? `${t(lang, 'dateLabel')}: ${t(lang, 'todayLabel')}` : `${t(lang, 'dateLabel')}: ${date}`}
           </span>
         </div>
+        {data.categories.length > 14 ? (
+          <div className="relative mb-2">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--pb-text-secondary)]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              aria-label="Search categories"
+              placeholder={
+                lang === 'hi'
+                  ? 'श्रेणी खोजें...'
+                  : lang === 'gu'
+                    ? 'શ્રેણી શોધો...'
+                    : 'Search categories...'
+              }
+              value={categoryQuery}
+              onChange={(e) => setCategoryQuery(e.target.value)}
+              className="pb-input min-h-[38px] py-1 pl-8 pr-2 text-xs"
+            />
+          </div>
+        ) : null}
         <div className="flex flex-wrap gap-2">
-          {data.categories.map((c) => {
-            const active = category === c.name;
-            return (
-              <button
-                key={c.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setCategory(c.name)}
-                className={`min-h-[44px] rounded-xl border px-3.5 py-2 text-sm font-semibold transition-colors ${
-                  active
-                    ? 'border-[var(--pb-primary)] bg-[var(--pb-primary)] text-[var(--pb-on-primary)]'
-                    : 'border-[var(--pb-border)] bg-[var(--pb-surface-muted)] hover:border-[var(--pb-primary)]'
-                }`}
-              >
-                {getCategoryLabel(c.name, lang)}
-              </button>
-            );
-          })}
+          {data.categories
+            .filter((c) => {
+              const q = categoryQuery.trim().toLowerCase();
+              if (!q) return true;
+              return (
+                c.name.toLowerCase().includes(q) ||
+                getCategoryLabel(c.name, lang).toLowerCase().includes(q)
+              );
+            })
+            .map((c) => {
+              const active = category === c.name;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setCategory(c.name)}
+                  className={`min-h-[44px] rounded-xl border px-3.5 py-2 text-sm font-semibold transition-colors ${
+                    active
+                      ? 'border-[var(--pb-primary)] bg-[var(--pb-primary)] text-[var(--pb-on-primary)]'
+                      : 'border-[var(--pb-border)] bg-[var(--pb-surface-muted)] hover:border-[var(--pb-primary)]'
+                  }`}
+                >
+                  {getCategoryLabel(c.name, lang)}
+                </button>
+              );
+            })}
         </div>
       </div>
 

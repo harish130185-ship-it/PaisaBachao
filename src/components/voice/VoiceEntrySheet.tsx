@@ -28,6 +28,7 @@ import {
   getSpeechLocaleTag,
   getVoiceEngineAvailability,
   isVoiceConfirmationSpeaking,
+  openNativeAppDetailsSettings,
   speakVoiceConfirmation,
   stopVoiceConfirmation,
 } from '@/lib/voiceSpeech';
@@ -287,12 +288,15 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   const sessionGuardRef = useRef<VoiceSessionGuard>(new VoiceSessionGuard());
   const handledSessionTokenRef = useRef<number | null>(null);
   const activeNativeTokenRef = useRef<number | null>(null);
+  const activeNativeClientIdRef = useRef<string | null>(null);
   const ttsResumeTimerRef = useRef<number | null>(null);
   const savingRef = useRef<boolean>(false);
   const undoingRef = useRef<boolean>(false);
   const lastSavedBatchIdRef = useRef<string | null>(null);
 
   const [uiState, setUiState] = useState<VoiceUiState>('ready');
+  const [nativeVoicePhase, setNativeVoicePhase] = useState<string>('');
+  const [micPermanentlyDenied, setMicPermanentlyDenied] = useState<boolean>(false);
   const [transcript, setTranscript] = useState('');
   const [interimText, setInterimText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -391,6 +395,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   const stopAndCancelListening = useCallback(() => {
     // Invalidate current listening token BEFORE stopping so late speech callbacks NEVER save
     activeNativeTokenRef.current = null;
+    activeNativeClientIdRef.current = null;
+    setNativeVoicePhase('');
     sessionGuardRef.current.cancelSession();
     stopAnyRecognition();
     setInterimText('');
@@ -409,6 +415,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     setConfirmDiscardOpen(false);
     // Invalidate active session token so late speech callbacks NEVER preview or trigger Quick Save
     activeNativeTokenRef.current = null;
+    activeNativeClientIdRef.current = null;
+    setNativeVoicePhase('');
     sessionGuardRef.current.cancelSession();
     stopAnyRecognition();
     onClose();
@@ -597,6 +605,11 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                     draft.amount,
                     draft.notes || 'Voice repayment',
                     draft.date,
+                    {
+                      accountId: draft.accountId ?? null,
+                      paymentMethod: draft.paymentMethod,
+                      clientMutationId,
+                    },
                   );
                   if (!res.ok) return { ok: false, error: res.error || 'Could not record repayment.' };
                   return {
@@ -1072,9 +1085,49 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
     ],
   );
 
-  // Listen for native Android SpeechRecognizer result event (strictly session-guarded & deduped!)
+  // Listen for native Android SpeechRecognizer live state + final result events (session-guarded & deduped!)
   useEffect(() => {
     if (!open) return;
+    const onNativeState = (ev: Event) => {
+      const tok = activeNativeTokenRef.current;
+      if (tok === null || !sessionGuardRef.current.isActive(tok)) return;
+      const detail = (
+        ev as CustomEvent<{
+          state?: string;
+          partial?: string;
+          clientSessionId?: string;
+        }>
+      ).detail;
+      if (!detail) return;
+      if (
+        detail.clientSessionId &&
+        activeNativeClientIdRef.current &&
+        detail.clientSessionId !== activeNativeClientIdRef.current
+      ) {
+        return;
+      }
+      if (detail.state === 'partial' && detail.partial) {
+        setInterimText(detail.partial);
+        setNativeVoicePhase('speaking');
+        setUiState('listening');
+        return;
+      }
+      if (detail.state) {
+        setNativeVoicePhase(detail.state);
+        if (detail.state === 'processing') {
+          setUiState('processing');
+        } else if (
+          detail.state === 'initializing' ||
+          detail.state === 'requesting_permission' ||
+          detail.state === 'ready' ||
+          detail.state === 'speaking' ||
+          detail.state === 'retrying_online'
+        ) {
+          setUiState('listening');
+        }
+      }
+    };
+
     const onNativeResult = (ev: Event) => {
       const tok = activeNativeTokenRef.current;
       if (tok === null || !sessionGuardRef.current.isActive(tok)) return;
@@ -1085,12 +1138,26 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
           transcript?: string;
           alternatives?: string[];
           error?: string;
+          errorCode?: number;
+          errorCodeName?: string;
+          permanentlyDenied?: boolean;
+          clientSessionId?: string;
         }>
       ).detail;
       if (!detail) return;
+      if (
+        detail.clientSessionId &&
+        activeNativeClientIdRef.current &&
+        detail.clientSessionId !== activeNativeClientIdRef.current
+      ) {
+        return;
+      }
       activeNativeTokenRef.current = null;
+      activeNativeClientIdRef.current = null;
+      setNativeVoicePhase('');
       handledSessionTokenRef.current = tok;
       if (detail.ok && detail.transcript) {
+        setMicPermanentlyDenied(false);
         setTranscript(detail.transcript);
         setInterimText('');
         const alts = Array.isArray(detail.alternatives)
@@ -1099,56 +1166,100 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
         void processTranscript(detail.transcript, { sessionToken: tok, alternatives: alts });
       } else {
         setInterimText('');
+        setMicPermanentlyDenied(Boolean(detail.permanentlyDenied));
+        const isPermErr =
+          detail.errorCodeName === 'PERMISSION_PERMANENTLY_DENIED' ||
+          detail.errorCodeName === 'ERROR_INSUFFICIENT_PERMISSIONS' ||
+          Boolean(detail.error && /permission.*denied/i.test(detail.error));
+        const isNoSpeech =
+          detail.errorCodeName === 'ERROR_NO_MATCH' ||
+          detail.errorCodeName === 'ERROR_SPEECH_TIMEOUT' ||
+          Boolean(detail.error && /no speech/i.test(detail.error));
+        const errSuffix =
+          typeof detail.errorCode === 'number' && detail.errorCode > 0
+            ? ` (Error ${detail.errorCode})`
+            : '';
         setErrorMsg(
-          detail.error && /denied/i.test(detail.error)
-            ? localizedVoiceErr('denied')
-            : detail.error && /no speech/i.test(detail.error)
-              ? localizedVoiceErr('no_speech')
-              : detail.error || localizedVoiceErr('start_fail'),
+          detail.permanentlyDenied
+            ? detail.error || localizedVoiceErr('denied')
+            : isPermErr
+              ? `${localizedVoiceErr('denied')}${errSuffix}`
+              : isNoSpeech
+                ? `${localizedVoiceErr('no_speech')}${errSuffix}`
+                : detail.error || localizedVoiceErr('start_fail'),
         );
         setUiState('error');
       }
     };
+    window.addEventListener('paisabachao-android-voice-state', onNativeState);
     window.addEventListener('paisabachao-android-voice-result', onNativeResult);
     return () => {
+      window.removeEventListener('paisabachao-android-voice-state', onNativeState);
       window.removeEventListener('paisabachao-android-voice-result', onNativeResult);
     };
   }, [localizedVoiceErr, open, processTranscript]);
 
   const startListening = useCallback(() => {
+    if (savingRef.current) return;
     const wasSpeaking = isVoiceConfirmationSpeaking();
-    stopAnyRecognition();
+    const hadWebRec = Boolean(recognitionRef.current);
+    const nativeBridge = getNativeVoiceBridge();
+    const useNative =
+      nativeBridge &&
+      (typeof nativeBridge.isNativeVoiceAvailable !== 'function' ||
+        nativeBridge.isNativeVoiceAvailable());
+
+    // Stop any existing Web Speech / TTS cleanly; for native restarts, let MainActivity serialize
+    // teardown + start internally without a racing cross-thread stop()+start() pair!
+    if (ttsResumeTimerRef.current !== null) {
+      window.clearTimeout(ttsResumeTimerRef.current);
+      ttsResumeTimerRef.current = null;
+    }
+    if (hadWebRec || !useNative) {
+      stopAnyRecognition();
+    } else if (wasSpeaking) {
+      stopVoiceConfirmation();
+    }
+
     setErrorMsg('');
     setNoticeMsg('');
     setAutoCorrectedNote('');
     setSuggestedCmd(null);
     setInterimText('');
     setCommandResult(null);
+    setMicPermanentlyDenied(false);
+    setNativeVoicePhase('');
     const activeToken = sessionGuardRef.current.openSession();
     activeNativeTokenRef.current = null;
+    activeNativeClientIdRef.current = null;
 
     const begin = () => {
       if (!sessionGuardRef.current.isActive(activeToken)) return;
 
       const locale = getSpeechLocaleTag(lang);
-      const nativeBridge = getNativeVoiceBridge();
-      if (
-        nativeBridge &&
-        (typeof nativeBridge.isNativeVoiceAvailable !== 'function' ||
-          nativeBridge.isNativeVoiceAvailable())
-      ) {
+      if (useNative && nativeBridge) {
+        const clientSessionId = `pb-voice-${activeToken}-${Date.now()}`;
         activeNativeTokenRef.current = activeToken;
+        activeNativeClientIdRef.current = clientSessionId;
+        setNativeVoicePhase('initializing');
         setUiState('listening');
         try {
-          const started = nativeBridge.startVoiceRecognition?.(locale);
+          const started =
+            typeof nativeBridge.startVoiceRecognitionSession === 'function'
+              ? nativeBridge.startVoiceRecognitionSession(locale, clientSessionId)
+              : nativeBridge.startVoiceRecognition?.(locale);
           if (!started && sessionGuardRef.current.isActive(activeToken)) {
             activeNativeTokenRef.current = null;
+            activeNativeClientIdRef.current = null;
+            setNativeVoicePhase('');
             setErrorMsg(localizedVoiceErr('start_fail'));
             setUiState('error');
           }
         } catch {
           if (sessionGuardRef.current.isActive(activeToken)) {
             activeNativeTokenRef.current = null;
+            activeNativeClientIdRef.current = null;
+            setNativeVoicePhase('');
             setErrorMsg(localizedVoiceErr('denied'));
             setUiState('error');
           }
@@ -1286,16 +1397,21 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
   useEffect(() => {
     if (!open) {
       activeNativeTokenRef.current = null;
+      activeNativeClientIdRef.current = null;
+      setNativeVoicePhase('');
       sessionGuardRef.current.cancelSession();
       stopAnyRecognition();
       return undefined;
     }
     sessionGuardRef.current.openSession();
     activeNativeTokenRef.current = null;
+    activeNativeClientIdRef.current = null;
     handledSessionTokenRef.current = null;
     savingRef.current = false;
     undoingRef.current = false;
     lastSavedBatchIdRef.current = null;
+    setNativeVoicePhase('');
+    setMicPermanentlyDenied(false);
     setTranscript('');
     setInterimText('');
     setErrorMsg('');
@@ -1400,9 +1516,10 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
           <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl bg-[var(--pb-surface-muted)] px-3.5 py-4 text-center">
             <button
               type="button"
+              disabled={uiState === 'processing' || saving}
               onClick={uiState === 'listening' ? stopAndCancelListening : startListening}
               aria-label={uiState === 'listening' ? copy.stopListening : copy.tapSpeak}
-              className={`relative flex h-20 w-20 items-center justify-center rounded-full text-white shadow-lg transition-transform active:scale-95 ${
+              className={`relative flex h-20 w-20 items-center justify-center rounded-full text-white shadow-lg transition-transform active:scale-95 disabled:opacity-60 ${
                 uiState === 'listening'
                   ? 'bg-rose-600 ring-8 ring-rose-500/20'
                   : 'bg-[var(--pb-mic-accent,#E65100)] hover:opacity-95 ring-4 ring-orange-500/15'
@@ -1447,22 +1564,39 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                 }`}
               >
                 {uiState === 'ready'
-                  ? 'Ready'
+                  ? lang === 'hi' ? 'तैयार' : lang === 'gu' ? 'તૈયાર' : 'Ready'
                   : uiState === 'listening'
-                    ? 'Listening'
+                    ? nativeVoicePhase === 'initializing'
+                      ? lang === 'hi' ? 'शुरू हो रहा है' : lang === 'gu' ? 'શરૂ થઈ રહ્યું છે' : lang === 'hg' ? 'Start ho raha hai' : 'Starting'
+                      : nativeVoicePhase === 'requesting_permission'
+                        ? lang === 'hi' ? 'माइक अनुमति' : lang === 'gu' ? 'માઇક પરવાનગી' : 'Permission'
+                        : nativeVoicePhase === 'retrying_online'
+                          ? lang === 'hi' ? 'फिर कोशिश' : lang === 'gu' ? 'ફરી પ્રયાસ' : 'Retrying'
+                          : nativeVoicePhase === 'speaking'
+                            ? lang === 'hi' ? 'बोल रहे हैं' : lang === 'gu' ? 'બોલી રહ્યા છો' : 'Hearing'
+                            : lang === 'hi' ? 'सुन रहे हैं' : lang === 'gu' ? 'સાંભળી રહ્યા છીએ' : 'Listening'
                     : uiState === 'processing'
-                      ? 'Processing'
+                      ? lang === 'hi' ? 'प्रोसेसिंग' : lang === 'gu' ? 'પ્રોસેસિંગ' : 'Processing'
                       : uiState === 'review'
-                        ? 'Review'
+                        ? lang === 'hi' ? 'समीक्षा' : lang === 'gu' ? 'તપાસો' : 'Review'
                         : uiState === 'saved'
-                          ? 'Saved'
-                          : 'Error'}
+                          ? lang === 'hi' ? 'सेव हुआ' : lang === 'gu' ? 'સેવ થયું' : 'Saved'
+                          : lang === 'hi' ? 'त्रुटि' : lang === 'gu' ? 'ભૂલ' : 'Error'}
               </span>
             </div>
 
             <p className="text-sm font-semibold">
               {uiState === 'listening'
-                ? interimText || copy.listening
+                ? interimText ||
+                  (nativeVoicePhase === 'initializing'
+                    ? lang === 'hi' ? 'माइक तैयार हो रहा है…' : lang === 'gu' ? 'માઇક તૈયાર થઈ રહ્યું છે…' : lang === 'hg' ? 'Mic ready ho raha hai…' : 'Starting microphone…'
+                    : nativeVoicePhase === 'requesting_permission'
+                      ? lang === 'hi' ? 'कृपया माइक अनुमति स्वीकार करें…' : lang === 'gu' ? 'કૃપા કરીને માઇક પરવાનગી આપો…' : lang === 'hg' ? 'Please mic permission allow karein…' : 'Please allow microphone permission…'
+                      : nativeVoicePhase === 'retrying_online'
+                        ? lang === 'hi' ? 'ऑनलाइन स्पीच सेवा से कोशिश कर रहे हैं…' : lang === 'gu' ? 'ઓનલાઇન સ્પીચ સેવાથી પ્રયાસ…' : lang === 'hg' ? 'Online speech mode try kar rahe hain…' : 'Switching to online speech recognition…'
+                        : nativeVoicePhase === 'speaking'
+                          ? lang === 'hi' ? 'सुन रहे हैं… बोलना जारी रखें' : lang === 'gu' ? 'સાંભળી રહ્યા છીએ… બોલતા રહો' : lang === 'hg' ? 'Sun rahe hain… aaram se boliye' : 'Hearing you… keep speaking'
+                          : copy.listening)
                 : uiState === 'processing'
                   ? copy.processing
                   : uiState === 'saved'
@@ -1513,6 +1647,23 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
                 >
                   <Mic className="h-4 w-4" />
                   <span>{t(lang, 'startListening')}</span>
+                </button>
+              ) : null}
+              {uiState === 'error' && micPermanentlyDenied && engineKind === 'native_android' ? (
+                <button
+                  type="button"
+                  onClick={() => openNativeAppDetailsSettings()}
+                  className="pb-btn-primary min-h-[44px] px-4 text-xs sm:text-sm"
+                >
+                  <span>
+                    {lang === 'hi'
+                      ? 'ऐप सेटिंग्स खोलें'
+                      : lang === 'gu'
+                        ? 'એપ સેટિંગ્સ ખોલો'
+                        : lang === 'hg'
+                          ? 'App Settings Kholein'
+                          : 'Open App Settings'}
+                  </span>
                 </button>
               ) : null}
               {uiState === 'error' && engineKind !== 'manual_only' ? (

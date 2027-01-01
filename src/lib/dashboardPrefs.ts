@@ -3,8 +3,9 @@ import type {
   ExpenseEntry,
   FinanceAccount,
   IncomeEntry,
+  UdharEntry,
 } from '@/types/domain';
-import { fromPaise, toPaise } from './finance';
+import { fromPaise, isOutgoingLoanRepayment, toPaise } from './finance';
 
 export const QUICK_ADD_MAX_CATEGORIES = 14; // 14 categories + 1 "Add More" tile = 5 x 3 (15 slots)
 
@@ -135,6 +136,7 @@ export function computeTotalAvailableBalance(params: {
   accounts: FinanceAccount[] | null | undefined;
   expenses: ExpenseEntry[];
   incomes: IncomeEntry[];
+  udharEntries?: UdharEntry[];
 }): number {
   const activeAccounts = (params.accounts ?? []).filter(
     (a) => !a.isArchived && a.kind !== 'credit_card' && a.kind !== 'liability',
@@ -152,7 +154,13 @@ export function computeTotalAvailableBalance(params: {
       }
       const affects = e.accountId ? idSet.has(e.accountId) : true;
       if (!affects) continue;
-      if (tx === 'expense' || tx === 'loan_given' || tx === 'cc_payment' || tx === 'goal_contribution') {
+      if (
+        tx === 'expense' ||
+        tx === 'loan_given' ||
+        tx === 'cc_payment' ||
+        tx === 'goal_contribution' ||
+        (tx === 'loan_repayment' && isOutgoingLoanRepayment(e, params.udharEntries))
+      ) {
         deltaP -= toPaise(e.amount);
       } else if (tx === 'refund' || tx === 'loan_received' || tx === 'loan_repayment') {
         deltaP += toPaise(e.amount);

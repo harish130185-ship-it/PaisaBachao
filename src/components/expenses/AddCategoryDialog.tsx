@@ -128,7 +128,9 @@ export const AddCategoryDialog: React.FC<AddCategoryDialogProps> = ({
               ? 'नई श्रेणी जोड़ें'
               : lang === 'gu'
                 ? 'નવી શ્રેણી ઉમેરો'
-                : 'Add New Category'}
+                : lang === 'hg'
+                  ? 'Nayi Category Jodein'
+                  : 'Add New Category'}
           </h2>
           <button
             type="button"

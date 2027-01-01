@@ -5,49 +5,54 @@ import { optimizeSmartBasket } from '../../../shared/smartBasket.js';
 export const basketRouter = Router();
 
 const basketSchema = z.object({
-  items: z.array(
-    z.object({
-      id: z.string().min(1),
-      name: z.string().min(1),
-      quantity: z.number().positive(),
-      unit: z.string().optional(),
-    }),
-  ),
-  quotes: z.array(
-    z.object({
-      id: z.string().optional(),
-      itemId: z.string().min(1),
-      store: z.string().min(1),
-      price: z.number().nonnegative(),
-      packQuantity: z.number().positive().optional(),
-      packUnit: z.string().optional(),
-      pricingMode: z.enum(['pack', 'loose']).optional(),
-      discountAmount: z.number().nonnegative().optional(),
-      inStock: z.boolean().optional(),
-      pinCode: z.string().optional(),
-      dataSource: z.string().optional(),
-      isVerifiedLive: z.boolean().optional(),
-      checkedAt: z.string().optional(),
-    }),
-  ),
+  items: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(120),
+        name: z.string().min(1).max(160),
+        quantity: z.number().positive().max(10000),
+        unit: z.string().max(40).optional(),
+      }),
+    )
+    .max(200),
+  quotes: z
+    .array(
+      z.object({
+        id: z.string().max(120).optional(),
+        itemId: z.string().min(1).max(120),
+        store: z.string().min(1).max(80),
+        price: z.number().nonnegative().max(1_000_000),
+        packQuantity: z.number().positive().max(10000).optional(),
+        packUnit: z.string().max(40).optional(),
+        pricingMode: z.enum(['pack', 'loose']).optional(),
+        discountAmount: z.number().nonnegative().max(1_000_000).optional(),
+        inStock: z.boolean().optional(),
+        pinCode: z.string().max(16).optional(),
+        dataSource: z.string().max(120).optional(),
+        isVerifiedLive: z.boolean().optional(),
+        checkedAt: z.string().max(64).optional(),
+      }),
+    )
+    .max(1000),
   storeConfigs: z
     .array(
       z.object({
-        store: z.string().min(1),
-        deliveryFee: z.number().nonnegative(),
-        platformFee: z.number().nonnegative(),
-        handlingFee: z.number().nonnegative().optional(),
-        minOrderAmount: z.number().nonnegative(),
-        freeDeliveryAbove: z.number().nonnegative().nullable().optional(),
-        discountAmount: z.number().nonnegative().optional(),
-        couponCode: z.string().nullable().optional(),
-        couponMinOrder: z.number().nonnegative().nullable().optional(),
+        store: z.string().min(1).max(80),
+        deliveryFee: z.number().nonnegative().max(100_000),
+        platformFee: z.number().nonnegative().max(100_000),
+        handlingFee: z.number().nonnegative().max(100_000).optional(),
+        minOrderAmount: z.number().nonnegative().max(1_000_000),
+        freeDeliveryAbove: z.number().nonnegative().max(1_000_000).nullable().optional(),
+        discountAmount: z.number().nonnegative().max(1_000_000).optional(),
+        couponCode: z.string().max(40).nullable().optional(),
+        couponMinOrder: z.number().nonnegative().max(1_000_000).nullable().optional(),
         couponPercent: z.number().nonnegative().max(100).nullable().optional(),
-        couponMaxDiscount: z.number().nonnegative().nullable().optional(),
+        couponMaxDiscount: z.number().nonnegative().max(1_000_000).nullable().optional(),
         membershipFreeDelivery: z.boolean().optional(),
-        membershipNote: z.string().optional(),
+        membershipNote: z.string().max(200).optional(),
       }),
     )
+    .max(30)
     .optional(),
   preference: z.enum(['max_savings', 'fewer_deliveries']).optional(),
   enforceMinOrder: z.boolean().optional(),

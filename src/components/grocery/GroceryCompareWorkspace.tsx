@@ -445,12 +445,33 @@ export const GroceryCompareWorkspace: React.FC<{
   const buildShoppingPlanText = (): string => {
     const rec = basketResult.recommendedBasket;
     if (!rec) return '';
-    const lines = [`PaisaBachao Smart Basket — ${rec.label} (${formatMoney(rec.totalPayable, currency)})`];
+    const lines: string[] = [];
+    if (isDemoMode) {
+      lines.push('⚠️ SAMPLE / DEMO OUTPUT — Not live store prices or real delivery fees.');
+    }
+    lines.push(
+      `PaisaBachao Smart Basket${isDemoMode ? ' (Sample Demo)' : ''} — ${rec.label} (${formatMoney(rec.totalPayable, currency)})`,
+    );
     for (const s of rec.stores) {
       lines.push(`\n• ${s.store} — ${formatMoney(s.totalPayable, currency)}`);
       for (const it of s.items) {
         lines.push(`  - ${it.itemName} (${it.quantity} ${it.unit}): ${formatMoney(it.lineTotal, currency)}`);
       }
+      if (s.deliveryFee > 0) {
+        lines.push(
+          `  - Delivery fee${isDemoMode ? ' (sample demo fee)' : ''}: ${formatMoney(s.deliveryFee, currency)}`,
+        );
+      }
+      if (s.platformFee > 0) {
+        lines.push(
+          `  - Platform fee${isDemoMode ? ' (sample demo fee)' : ''}: ${formatMoney(s.platformFee, currency)}`,
+        );
+      }
+    }
+    if (isDemoMode) {
+      lines.push(
+        '\nNote: All item prices, discounts, delivery fees and platform fees above are sample/demo figures for illustration only. Verify actual prices in your store app before ordering.',
+      );
     }
     return lines.join('\n');
   };

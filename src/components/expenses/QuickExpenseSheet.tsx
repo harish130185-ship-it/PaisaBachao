@@ -11,6 +11,7 @@ import {
   Mic,
   MicOff,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   X,
@@ -20,6 +21,7 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { AddCategoryDialog } from '@/components/expenses/AddCategoryDialog';
 import { AmountCalculatorInput } from '@/components/expenses/AmountCalculatorInput';
+import { CategoryPickerSheet } from '@/components/expenses/CategoryPickerSheet';
 import { evaluateAmountExpression } from '@/lib/amountCalculator';
 import { revealFieldInScrollContainer } from '@/lib/viewportDialog';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
@@ -98,17 +100,23 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
   const [saving, setSaving] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [addCatOpen, setAddCatOpen] = useState(false);
+  const [allCatsOpen, setAllCatsOpen] = useState(false);
+
+  const allCategoryNames = useMemo(
+    () =>
+      data.categories.length > 0
+        ? data.categories.map((c) => c.name)
+        : DEFAULT_CATEGORIES,
+    [data.categories],
+  );
 
   const quickCategories = useMemo(
     () =>
       buildQuickAddCategories({
         favoriteCategories: data.profile.favoriteCategories,
-        availableCategories:
-          data.categories.length > 0
-            ? data.categories.map((c) => c.name)
-            : DEFAULT_CATEGORIES,
+        availableCategories: allCategoryNames,
       }),
-    [data.profile.favoriteCategories, data.categories],
+    [data.profile.favoriteCategories, allCategoryNames],
   );
 
   // Natural Language Quick Entry
@@ -500,7 +508,13 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
           ref={dialogRef}
           role="dialog"
           aria-modal="true"
-          aria-label={t(lang, 'quickAddTitle')}
+          aria-label={
+            entryMode === 'income'
+              ? t(lang, 'addIncomeAction')
+              : entryMode === 'transfer'
+                ? t(lang, 'transferGoalAction')
+                : t(lang, 'quickAddTitle')
+          }
           tabIndex={-1}
           style={maxHeightPx ? { maxHeight: `${maxHeightPx}px` } : undefined}
           className="flex w-full max-w-lg max-h-[96vh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl bg-[var(--pb-surface)] text-[var(--pb-text-primary)] shadow-2xl border border-[var(--pb-border)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#087F5B]"
@@ -567,9 +581,9 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
               <div className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--pb-surface-muted)] p-0.5">
                 {(
                   [
-                    ['expense', lang === 'hi' ? 'खर्च' : lang === 'hg' ? 'Kharcha' : 'Expense'],
-                    ['income', lang === 'hi' ? 'आय' : lang === 'hg' ? 'Income' : 'Income'],
-                    ['transfer', lang === 'hi' ? 'ट्रांसफर' : lang === 'hg' ? 'Transfer' : 'Transfer'],
+                    ['expense', lang === 'hi' ? 'खर्च' : lang === 'gu' ? 'ખર્ચ' : lang === 'hg' ? 'Kharcha' : 'Expense'],
+                    ['income', lang === 'hi' ? 'आय' : lang === 'gu' ? 'આવક' : lang === 'hg' ? 'Income' : 'Income'],
+                    ['transfer', lang === 'hi' ? 'ट्रांसफर' : lang === 'gu' ? 'ટ્રાન્સફર' : lang === 'hg' ? 'Transfer' : 'Transfer'],
                   ] as const
                 ).map(([m, label]) => (
                   <button
@@ -696,10 +710,26 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                 </div>
               ) : (
                 <>
-                  {/* 5 x 3 Category Grid + Add More (matches Home) */}
+                  {/* Compact Favorites Grid + Searchable All Categories + Separate Add New Category */}
                   <div className="scroll-mt-20">
-                    <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[var(--pb-text-secondary)]">
-                      <span>{t(lang, 'categoryLabel')}</span>
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-xs font-semibold text-[var(--pb-text-secondary)]">
+                      <div className="flex items-center gap-2">
+                        <span>{t(lang, 'categoryLabel')}</span>
+                        <button
+                          type="button"
+                          onClick={() => setAllCatsOpen(true)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 py-0.5 text-[11px] font-bold text-[var(--pb-primary-text)] hover:bg-[var(--pb-surface-muted)]"
+                        >
+                          <Search className="h-3 w-3" aria-hidden="true" />
+                          <span>
+                            {lang === 'hi'
+                              ? `सभी (${allCategoryNames.length})`
+                              : lang === 'gu'
+                                ? `બધી (${allCategoryNames.length})`
+                                : `All (${allCategoryNames.length})`}
+                          </span>
+                        </button>
+                      </div>
                       {entryMode === 'expense' ? (
                         <button
                           type="button"
@@ -710,11 +740,21 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                               : 'bg-[var(--pb-surface-muted)] text-[var(--pb-text-secondary)]'
                           }`}
                         >
-                          {txType === 'refund' ? '✓ Refund / Return' : 'Mark as Refund?'}
+                          {txType === 'refund'
+                            ? lang === 'hi'
+                              ? '✓ रिफंड'
+                              : lang === 'gu'
+                                ? '✓ રિફંડ'
+                                : '✓ Refund / Return'
+                            : lang === 'hi'
+                              ? 'रिफंड?'
+                              : lang === 'gu'
+                                ? 'રિફંડ?'
+                                : 'Mark as Refund?'}
                         </button>
                       ) : null}
                     </div>
-                    <div className="grid grid-cols-5 gap-1 sm:gap-1.5">
+                    <div className="grid grid-cols-4 gap-1.5 min-[430px]:grid-cols-5">
                       {quickCategories.map((catName) => {
                         const active = category === catName;
                         const Icon = getCategoryIcon(catName);
@@ -724,16 +764,16 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                             type="button"
                             aria-pressed={active}
                             onClick={() => setCategory(catName)}
-                            className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl border px-0.5 py-1 text-center transition-colors ${
+                            className={`flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-xl border px-1 py-1.5 text-center transition-colors ${
                               active
                                 ? 'border-[#087F5B] bg-[#E8F8F0] text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-200'
                                 : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
                             }`}
                           >
                             <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${getCategoryAccentClass(catName)}`}>
-                              <Icon className="h-3.5 w-3.5" />
+                              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                             </span>
-                            <span className="max-w-full truncate text-[9.5px] sm:text-[11px] font-bold leading-tight">
+                            <span className="line-clamp-2 break-words text-[10.5px] min-[390px]:text-[11px] font-bold leading-tight">
                               {getCategoryLabel(catName, lang)}
                             </span>
                           </button>
@@ -743,25 +783,25 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                         type="button"
                         onClick={() => setAddCatOpen(true)}
                         aria-label="Add new category"
-                        className="flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-[var(--pb-primary)]/60 bg-[var(--pb-primary-light)]/50 px-0.5 py-1 text-center text-[var(--pb-primary-text)] hover:bg-[var(--pb-primary-light)]"
+                        className="flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--pb-primary)]/60 bg-[var(--pb-primary-light)]/50 px-1 py-1.5 text-center text-[var(--pb-primary-text)] hover:bg-[var(--pb-primary-light)]"
                       >
                         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--pb-primary)] text-[var(--pb-on-primary)]">
-                          <Plus className="h-3.5 w-3.5" />
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                         </span>
-                        <span className="max-w-full truncate text-[9.5px] sm:text-[11px] font-bold leading-tight">
-                          {lang === 'hi' ? 'और जोड़ें' : lang === 'gu' ? 'વધુ ઉમેરો' : 'Add More'}
+                        <span className="line-clamp-2 break-words text-[10.5px] min-[390px]:text-[11px] font-bold leading-tight">
+                          {lang === 'hi' ? 'नई श्रेणी' : lang === 'gu' ? 'નવી શ્રેણી' : 'New Cat'}
                         </span>
                       </button>
                     </div>
                   </div>
 
-                  {/* Payment Method (single compact row, remembers last choice) */}
+                  {/* Payment Method (all 6 including Other, remembers last choice) */}
                   <div>
                     <span className="mb-1 block text-xs font-semibold text-[var(--pb-text-secondary)]">
                       {t(lang, 'paymentMethodLabel')}
                     </span>
-                    <div className="grid grid-cols-5 gap-1">
-                      {PAYMENT_METHODS.slice(0, 5).map((pm) => {
+                    <div className="grid grid-cols-3 gap-1 sm:grid-cols-6">
+                      {PAYMENT_METHODS.map((pm) => {
                         const active = paymentMethod === pm.id;
                         const fullLabel = getPaymentMethodLabel(pm.id, lang);
                         const shortLabel =
@@ -771,7 +811,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                               : lang === 'gu'
                                 ? 'બેંક'
                                 : 'Bank'
-                            : pm.id === 'upi' && lang === 'hi'
+                            : pm.id === 'upi'
                               ? 'UPI'
                               : pm.id === 'cash' && lang === 'hi'
                                 ? 'नकद'
@@ -781,7 +821,11 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                                     ? 'રોકડ'
                                     : pm.id === 'card' && lang === 'gu'
                                       ? 'કાર્ડ'
-                                      : fullLabel;
+                                      : pm.id === 'other' && lang === 'hi'
+                                        ? 'अन्य'
+                                        : pm.id === 'other' && lang === 'gu'
+                                          ? 'અન્ય'
+                                          : fullLabel;
                         return (
                           <button
                             key={pm.id}
@@ -790,7 +834,7 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                             title={fullLabel}
                             aria-pressed={active}
                             onClick={() => setPaymentMethod(pm.id)}
-                            className={`flex h-8 min-h-[32px] items-center justify-center rounded-lg border px-1 text-[11px] font-semibold truncate whitespace-nowrap transition-colors ${
+                            className={`flex h-9 min-h-[36px] items-center justify-center rounded-lg border px-1 text-[11px] font-semibold truncate whitespace-nowrap transition-colors ${
                               active
                                 ? 'border-[#087F5B] bg-[#087F5B] text-white'
                                 : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)]'
@@ -1149,6 +1193,16 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
           onConfirm={discardAndClose}
         />
       </div>
+
+      <CategoryPickerSheet
+        open={allCatsOpen}
+        categories={allCategoryNames}
+        selectedCategory={category}
+        lang={lang}
+        onClose={() => setAllCatsOpen(false)}
+        onSelect={(picked) => setCategory(picked)}
+        onAddNewCategory={() => setAddCatOpen(true)}
+      />
 
       <AddCategoryDialog
         open={addCatOpen}

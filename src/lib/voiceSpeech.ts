@@ -2,10 +2,47 @@ import type { LanguageCode } from '@/types/domain';
 
 interface NativeVoiceBridge {
   startVoiceRecognition?: (localeTag: string) => boolean;
+  startVoiceRecognitionSession?: (localeTag: string, clientSessionId: string) => boolean;
   stopVoiceRecognition?: () => boolean;
   isNativeVoiceAvailable?: () => boolean;
+  getVoiceDiagnostics?: () => string;
+  openAppDetailsSettings?: () => boolean;
   speakText?: (text: string, localeTag: string) => boolean;
   stopSpeaking?: () => boolean;
+}
+
+export interface NativeVoiceDiagnostics {
+  available: boolean;
+  onDeviceAvailable: boolean;
+  permissionGranted: boolean;
+  providerPackage: string | null;
+}
+
+export function getNativeVoiceDiagnostics(): NativeVoiceDiagnostics | null {
+  const bridge = getNativeVoiceBridge();
+  if (!bridge || typeof bridge.getVoiceDiagnostics !== 'function') return null;
+  try {
+    const parsed = JSON.parse(bridge.getVoiceDiagnostics()) as Partial<NativeVoiceDiagnostics>;
+    return {
+      available: Boolean(parsed.available),
+      onDeviceAvailable: Boolean(parsed.onDeviceAvailable),
+      permissionGranted: Boolean(parsed.permissionGranted),
+      providerPackage:
+        typeof parsed.providerPackage === 'string' && parsed.providerPackage.trim()
+          ? parsed.providerPackage.trim()
+          : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function openNativeAppDetailsSettings(): boolean {
+  try {
+    return Boolean(getNativeVoiceBridge()?.openAppDetailsSettings?.());
+  } catch {
+    return false;
+  }
 }
 
 export function getSpeechLocaleTag(lang: LanguageCode): string {

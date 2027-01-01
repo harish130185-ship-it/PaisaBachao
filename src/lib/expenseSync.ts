@@ -42,6 +42,13 @@ export interface ExpenseCloudAdapter {
       bill_hash?: string | null;
       client_mutation_id?: string | null;
       entry_time?: string | null;
+      account_id?: string | null;
+      to_account_id?: string | null;
+      merchant?: string | null;
+      person_name?: string | null;
+      entry_source?: string | null;
+      confidence_score?: number | null;
+      udhar_entry_id?: string | null;
     },
   ) => Promise<{ id: string | null; error: string | null }>;
   updateExpense: (
@@ -62,6 +69,13 @@ export interface ExpenseCloudAdapter {
       deal_saved_amount?: number;
       notes?: string | null;
       entry_time?: string | null;
+      account_id?: string | null;
+      to_account_id?: string | null;
+      merchant?: string | null;
+      person_name?: string | null;
+      entry_source?: string | null;
+      confidence_score?: number | null;
+      udhar_entry_id?: string | null;
       updated_at: string;
     },
   ) => Promise<{ updated: boolean; error: string | null }>;
@@ -166,6 +180,13 @@ export async function syncAddExpense(params: {
       bill_hash: localEntry.billHash ?? null,
       client_mutation_id: clientMutationId,
       entry_time: localEntry.time ?? null,
+      account_id: localEntry.accountId ?? null,
+      to_account_id: localEntry.toAccountId ?? null,
+      merchant: localEntry.merchant ?? null,
+      person_name: localEntry.personName ?? null,
+      entry_source: localEntry.entrySource ?? 'manual',
+      confidence_score: localEntry.confidenceScore ?? null,
+      udhar_entry_id: localEntry.udharEntryId ?? null,
     });
 
     if (res.error || !res.id) {
@@ -286,6 +307,13 @@ export async function syncUpdateExpense(params: {
       deal_saved_amount: merged.dealSavedAmount ?? 0,
       notes: merged.notes ?? null,
       entry_time: merged.time ?? null,
+      account_id: merged.accountId ?? null,
+      to_account_id: merged.toAccountId ?? null,
+      merchant: merged.merchant ?? null,
+      person_name: merged.personName ?? null,
+      entry_source: merged.entrySource ?? 'manual',
+      confidence_score: merged.confidenceScore ?? null,
+      udhar_entry_id: merged.udharEntryId ?? null,
       updated_at: new Date().toISOString(),
     });
 

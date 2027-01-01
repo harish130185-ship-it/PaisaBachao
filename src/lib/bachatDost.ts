@@ -13,6 +13,7 @@ import {
   fromPaise,
   toPaise,
 } from './finance';
+import { resolveDashboardSections } from './dashboardPrefs';
 
 export interface BachatDostInsight {
   id: string;
@@ -49,6 +50,10 @@ export function generateBachatDostInsights(
   const dayOfMonth = Number(today.slice(8, 10)) || 1;
   const currency = data.profile.currency;
   const dismissed = new Set(data.profile.dismissedInsights ?? []);
+  const showSuggestedDailySpend = resolveDashboardSections(
+    data.profile.dashboardSections,
+    data.profile.simpleMode,
+  ).showSuggestedDailySpend;
 
   const summary = computeMonthlyFinancialSummary({
     monthPrefix: curMonth,
@@ -134,17 +139,28 @@ export function generateBachatDostInsights(
         title:
           lang === 'hi'
             ? `बजट का ${pct}% उपयोग हो चुका है`
-            : lang === 'hg'
-              ? `Monthly budget ka ${pct}% complete ho gaya`
-              : `${pct}% of monthly budget used`,
-        message:
-          lang === 'hi'
+            : lang === 'gu'
+              ? `બજેટનો ${pct}% ઉપયોગ થઈ ગયો છે`
+              : lang === 'hg'
+                ? `Monthly budget ka ${pct}% complete ho gaya`
+                : `${pct}% of monthly budget used`,
+        message: showSuggestedDailySpend
+          ? lang === 'hi'
             ? `आपने बजट का ${pct}% खर्च किया है। बाकी ${summary.daysRemaining} दिनों में रोज़ ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} तक सीमित रखें।`
-            : lang === 'hg'
-              ? `Aapka budget ${pct}% complete ho gaya hai. Baaki ${summary.daysRemaining} din roz ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} tak kharch rakhna safe rahega.`
-              : `You have reached ${pct}% of your monthly budget. Keeping daily spend within ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} for the next ${summary.daysRemaining} days keeps you on track.`,
+            : lang === 'gu'
+              ? `તમે બજેટનો ${pct}% ખર્ચ કર્યો છે. બાકીના ${summary.daysRemaining} દિવસમાં રોજ ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} સુધી મર્યાદિત રાખો.`
+              : lang === 'hg'
+                ? `Aapka budget ${pct}% complete ho gaya hai. Baaki ${summary.daysRemaining} din roz ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} tak kharch rakhna safe rahega.`
+                : `You have reached ${pct}% of your monthly budget. Keeping daily spend within ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} for the next ${summary.daysRemaining} days keeps you on track.`
+          : lang === 'hi'
+            ? `आपने बजट का ${pct}% खर्च किया है। इस महीने ${formatMoneyClean(summary.remainingBudget, currency)} बाकी हैं (${summary.daysRemaining} दिन शेष)।`
+            : lang === 'gu'
+              ? `તમે બજેટનો ${pct}% ખર્ચ કર્યો છે. આ મહિને ${formatMoneyClean(summary.remainingBudget, currency)} બાકી છે (${summary.daysRemaining} દિવસ બાકી).`
+              : lang === 'hg'
+                ? `Aapka budget ${pct}% complete ho gaya hai. Is mahine ${formatMoneyClean(summary.remainingBudget, currency)} baaki hain (${summary.daysRemaining} din bache hain).`
+                : `You have reached ${pct}% of your monthly budget with ${formatMoneyClean(summary.remainingBudget, currency)} remaining (${summary.daysRemaining} days left).`,
         calculationSource: `Spent ${formatMoneyClean(summary.netExpenses, currency)} / Budget ${formatMoneyClean(summary.budgetAmount, currency)} (${pct}%)`,
-        actionLabel: lang === 'hi' ? 'बजट देखें' : lang === 'hg' ? 'Budget dekhein' : 'View budget',
+        actionLabel: lang === 'hi' ? 'बजट देखें' : lang === 'gu' ? 'બજેટ જુઓ' : lang === 'hg' ? 'Budget dekhein' : 'View budget',
         actionTo: '/app/expenses',
       });
     } else if (pct >= 50) {
@@ -154,20 +170,37 @@ export function generateBachatDostInsights(
         title:
           lang === 'hi'
             ? `आधा बजट उपयोग (${pct}%)`
-            : lang === 'hg'
-              ? `Monthly budget ka ${pct}% use hua`
-              : `Halfway through budget (${pct}%)`,
-        message:
-          lang === 'hi'
+            : lang === 'gu'
+              ? `અડધું બજેટ વપરાયું (${pct}%)`
+              : lang === 'hg'
+                ? `Monthly budget ka ${pct}% use hua`
+                : `Halfway through budget (${pct}%)`,
+        message: showSuggestedDailySpend
+          ? lang === 'hi'
             ? `आपने अपने बजट का ${pct}% खर्च कर दिया है। बाकी ${summary.daysRemaining} दिनों के लिए रोज़ ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} उपलब्ध हैं।`
-            : lang === 'hg'
-              ? `Aapne budget ka ${pct}% use kar liya hai. Baaki ${summary.daysRemaining} din ke liye roz ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} available hain.`
-              : `You have used ${pct}% of your monthly budget with ${formatMoneyClean(summary.remainingBudget, currency)} left (${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)}/day for ${summary.daysRemaining} days).`,
-        calculationSource: `${formatMoneyClean(summary.remainingBudget, currency)} left ÷ ${summary.daysRemaining} days`,
-        actionLabel: lang === 'hi' ? 'रिपोर्ट देखें' : lang === 'hg' ? 'Reports dekhein' : 'View reports',
+            : lang === 'gu'
+              ? `તમે તમારા બજેટનો ${pct}% ખર્ચ કર્યો છે. બાકીના ${summary.daysRemaining} દિવસ માટે રોજ ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} ઉપલબ્ધ છે.`
+              : lang === 'hg'
+                ? `Aapne budget ka ${pct}% use kar liya hai. Baaki ${summary.daysRemaining} din ke liye roz ${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)} available hain.`
+                : `You have used ${pct}% of your monthly budget with ${formatMoneyClean(summary.remainingBudget, currency)} left (${formatMoneyClean(summary.suggestedDailyLimit ?? 0, currency)}/day for ${summary.daysRemaining} days).`
+          : lang === 'hi'
+            ? `आपने अपने बजट का ${pct}% खर्च कर दिया है। ${formatMoneyClean(summary.remainingBudget, currency)} बाकी हैं।`
+            : lang === 'gu'
+              ? `તમે તમારા બજેટનો ${pct}% ખર્ચ કર્યો છે. ${formatMoneyClean(summary.remainingBudget, currency)} બાકી છે.`
+              : lang === 'hg'
+                ? `Aapne budget ka ${pct}% use kar liya hai. ${formatMoneyClean(summary.remainingBudget, currency)} baaki hain.`
+                : `You have used ${pct}% of your monthly budget with ${formatMoneyClean(summary.remainingBudget, currency)} left.`,
+        calculationSource: showSuggestedDailySpend
+          ? `${formatMoneyClean(summary.remainingBudget, currency)} left ÷ ${summary.daysRemaining} days`
+          : `Spent ${formatMoneyClean(summary.netExpenses, currency)} / Budget ${formatMoneyClean(summary.budgetAmount, currency)} (${pct}%)`,
+        actionLabel: lang === 'hi' ? 'रिपोर्ट देखें' : lang === 'gu' ? 'રિપોર્ટ જુઓ' : lang === 'hg' ? 'Reports dekhein' : 'View reports',
         actionTo: '/app/reports',
       });
-    } else if (summary.suggestedDailyLimit !== null && summary.suggestedDailyLimit > 0) {
+    } else if (
+      showSuggestedDailySpend &&
+      summary.suggestedDailyLimit !== null &&
+      summary.suggestedDailyLimit > 0
+    ) {
       const id = `daily-pace-${curMonth}-${today}`;
       insights.push({
         id,

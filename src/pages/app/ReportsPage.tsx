@@ -3,12 +3,16 @@ import {
   BarChart3,
   Calendar,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Download,
   FileSpreadsheet,
+  Landmark,
   Pencil,
+  PieChart,
   Printer,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
@@ -298,10 +302,26 @@ export const ReportsPage: React.FC = () => {
   const [drillCategory, setDrillCategory] = useState<string | null>(null);
   const [showCharts, setShowCharts] = useState(false);
 
-  // Download menu state
+  // Download menu & scrollable tabs refs
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const exportButtonRef = useRef<HTMLButtonElement | null>(null);
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [tabsCanScrollLeft, setTabsCanScrollLeft] = useState(false);
+  const [tabsCanScrollRight, setTabsCanScrollRight] = useState(false);
+
+  const updateTabScrollCues = () => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    setTabsCanScrollLeft(el.scrollLeft > 4);
+    setTabsCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  };
+
+  useEffect(() => {
+    updateTabScrollCues();
+    window.addEventListener('resize', updateTabScrollCues);
+    return () => window.removeEventListener('resize', updateTabScrollCues);
+  }, []);
 
   // Transaction detail, edit modal & delete confirm state (reusing existing components)
   const [detailExpense, setDetailExpense] = useState<ExpenseEntry | null>(null);
@@ -498,8 +518,14 @@ export const ReportsPage: React.FC = () => {
   );
 
   const accountBalances = useMemo(
-    () => computeAccountBalances(data.accounts ?? [], data.expenses, data.incomes),
-    [data.accounts, data.expenses, data.incomes],
+    () =>
+      computeAccountBalances(
+        data.accounts ?? [],
+        data.expenses,
+        data.incomes,
+        data.udharEntries ?? [],
+      ),
+    [data.accounts, data.expenses, data.incomes, data.udharEntries],
   );
   const udharSummary = useMemo(
     () => computeUdharSummary(data.udharEntries ?? []),
@@ -522,47 +548,89 @@ export const ReportsPage: React.FC = () => {
       : null;
 
   const memberTotals = useMemo(() => {
-    const map = new Map<string, number>();
+    const grossMap = new Map<string, number>();
+    const refundMap = new Map<string, number>();
     for (const e of report.filteredExpenses) {
       const tx = e.transactionType ?? 'expense';
-      if (tx !== 'expense' && tx !== 'refund') continue;
+      if (tx !== 'expense' && tx !== 'refund' && tx !== 'interest') continue;
       const k = e.memberLabel || 'Self';
-      const delta = tx === 'refund' ? -toPaise(e.amount) : toPaise(e.amount);
-      map.set(k, (map.get(k) ?? 0) + delta);
+      const amt = Math.max(0, toPaise(e.amount));
+      if (tx === 'refund') refundMap.set(k, (refundMap.get(k) ?? 0) + amt);
+      else grossMap.set(k, (grossMap.get(k) ?? 0) + amt);
     }
-    return Array.from(map.entries())
-      .map(([name, p]) => ({ name, amount: fromPaise(Math.max(0, p)) }))
-      .filter((m) => m.amount > 0)
-      .sort((a, b) => b.amount - a.amount);
+    const keys = new Set<string>([...grossMap.keys(), ...refundMap.keys()]);
+    return Array.from(keys)
+      .map((name) => {
+        const grossP = grossMap.get(name) ?? 0;
+        const refundP = refundMap.get(name) ?? 0;
+        const netP = grossP - refundP;
+        return {
+          name,
+          grossAmount: fromPaise(grossP),
+          refundAmount: fromPaise(refundP),
+          netAmount: fromPaise(netP),
+          amount: fromPaise(Math.max(0, netP)),
+        };
+      })
+      .filter((m) => m.grossAmount > 0 || m.refundAmount > 0)
+      .sort((a, b) => (a.netAmount !== b.netAmount ? b.netAmount - a.netAmount : b.refundAmount - a.refundAmount));
   }, [report.filteredExpenses]);
 
   const merchantTotals = useMemo(() => {
-    const map = new Map<string, number>();
+    const grossMap = new Map<string, number>();
+    const refundMap = new Map<string, number>();
     for (const e of report.filteredExpenses) {
       const tx = e.transactionType ?? 'expense';
-      if (tx !== 'expense' && tx !== 'refund') continue;
+      if (tx !== 'expense' && tx !== 'refund' && tx !== 'interest') continue;
       const k = e.merchant || e.description || 'Unknown';
-      const delta = tx === 'refund' ? -toPaise(e.amount) : toPaise(e.amount);
-      map.set(k, (map.get(k) ?? 0) + delta);
+      const amt = Math.max(0, toPaise(e.amount));
+      if (tx === 'refund') refundMap.set(k, (refundMap.get(k) ?? 0) + amt);
+      else grossMap.set(k, (grossMap.get(k) ?? 0) + amt);
     }
-    return Array.from(map.entries())
-      .map(([name, p]) => ({ name, amount: fromPaise(Math.max(0, p)) }))
-      .filter((m) => m.amount > 0)
-      .sort((a, b) => b.amount - a.amount)
+    const keys = new Set<string>([...grossMap.keys(), ...refundMap.keys()]);
+    return Array.from(keys)
+      .map((name) => {
+        const grossP = grossMap.get(name) ?? 0;
+        const refundP = refundMap.get(name) ?? 0;
+        const netP = grossP - refundP;
+        return {
+          name,
+          grossAmount: fromPaise(grossP),
+          refundAmount: fromPaise(refundP),
+          netAmount: fromPaise(netP),
+          amount: fromPaise(Math.max(0, netP)),
+        };
+      })
+      .filter((m) => m.grossAmount > 0 || m.refundAmount > 0)
+      .sort((a, b) => (a.netAmount !== b.netAmount ? b.netAmount - a.netAmount : b.refundAmount - a.refundAmount))
       .slice(0, 12);
   }, [report.filteredExpenses]);
 
   const dailyCalendar = useMemo(() => {
-    const map = new Map<string, number>();
+    const grossMap = new Map<string, number>();
+    const refundMap = new Map<string, number>();
     for (const e of report.filteredExpenses) {
       const tx = e.transactionType ?? 'expense';
-      if (tx !== 'expense' && tx !== 'refund') continue;
-      const delta = tx === 'refund' ? -toPaise(e.amount) : toPaise(e.amount);
-      map.set(e.date, (map.get(e.date) ?? 0) + delta);
+      if (tx !== 'expense' && tx !== 'refund' && tx !== 'interest') continue;
+      const amt = Math.max(0, toPaise(e.amount));
+      if (tx === 'refund') refundMap.set(e.date, (refundMap.get(e.date) ?? 0) + amt);
+      else grossMap.set(e.date, (grossMap.get(e.date) ?? 0) + amt);
     }
-    return Array.from(map.entries())
-      .map(([date, p]) => ({ date, amount: fromPaise(Math.max(0, p)) }))
-      .filter((d) => d.amount > 0)
+    const keys = new Set<string>([...grossMap.keys(), ...refundMap.keys()]);
+    return Array.from(keys)
+      .map((date) => {
+        const grossP = grossMap.get(date) ?? 0;
+        const refundP = refundMap.get(date) ?? 0;
+        const netP = grossP - refundP;
+        return {
+          date,
+          grossAmount: fromPaise(grossP),
+          refundAmount: fromPaise(refundP),
+          netAmount: fromPaise(netP),
+          amount: fromPaise(Math.max(0, netP)),
+        };
+      })
+      .filter((d) => d.grossAmount > 0 || d.refundAmount > 0)
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [report.filteredExpenses]);
 
@@ -618,6 +686,38 @@ export const ReportsPage: React.FC = () => {
       data.incomes.filter((i) => i.receivedDate >= startDate && i.receivedDate <= endDate),
     [data.incomes, startDate, endDate],
   );
+
+  const handleExportCategory = (category: string, format: 'csv' | 'xlsx') => {
+    const safeCat = category.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'category';
+    const prefix = buildBrandExportPrefix(brand);
+    const catBundle = buildReconciledReportExport({
+      startDate,
+      endDate,
+      expenses: data.expenses,
+      incomes: [],
+      goals: [],
+      budgetAmount: null,
+      categoryFilter: category,
+      filteredMode: true,
+      filterLabel: `Category: ${category}`,
+      timeZone: tz,
+    });
+    if (format === 'csv') {
+      downloadTextFile(
+        `${prefix}-${safeCat}-${startDate}-to-${endDate}.csv`,
+        catBundle.csvText,
+        'text/csv;charset=utf-8;',
+      );
+      pushToast(`Exported ${category} CSV only (income & other categories excluded).`, 'success');
+    } else {
+      downloadXlsxFile(
+        `${prefix}-${safeCat}-${startDate}-to-${endDate}.xlsx`,
+        category.slice(0, 31) || 'Filtered',
+        catBundle.xlsxRows,
+      );
+      pushToast(`Exported ${category} Excel only (income & other categories excluded).`, 'success');
+    }
+  };
 
   const handleExportCsv = () => {
     const prefix = buildBrandExportPrefix(brand);
@@ -860,14 +960,41 @@ export const ReportsPage: React.FC = () => {
               </span>
             </div>
 
+            {report.refundsTotal > 0 ? (
+              <>
+                <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-2.5' : 'py-2'}`}>
+                  <span className={`${isEasyMode ? 'text-base' : 'text-[13px]'} font-medium text-[var(--pb-text-secondary)]`}>
+                    Gross Expense
+                  </span>
+                  <span
+                    data-testid="reports-summary-gross-expense"
+                    className={`${isEasyMode ? 'text-base' : 'text-[14px]'} shrink-0 whitespace-nowrap font-bold tabular-nums text-[var(--pb-text-primary)]`}
+                  >
+                    {formatMoneyClean(report.grossExpenses, currency)}
+                  </span>
+                </div>
+                <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-2.5' : 'py-2'}`}>
+                  <span className={`${isEasyMode ? 'text-base' : 'text-[13px]'} font-medium text-[#087F5B] dark:text-emerald-300`}>
+                    Refunds
+                  </span>
+                  <span
+                    data-testid="reports-summary-refunds"
+                    className={`${isEasyMode ? 'text-base' : 'text-[14px]'} shrink-0 whitespace-nowrap font-bold tabular-nums text-[#087F5B] dark:text-emerald-300`}
+                  >
+                    −{formatMoneyClean(report.refundsTotal, currency)}
+                  </span>
+                </div>
+              </>
+            ) : null}
+
             <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-3' : 'py-2.5'}`}>
               <div className="min-w-0">
                 <span className={`${isEasyMode ? 'text-base' : 'text-[13.5px]'} font-semibold text-[var(--pb-text-secondary)]`}>
-                  Expense
+                  {report.refundsTotal > 0 ? 'Net Expense' : 'Expense'}
                 </span>
                 {report.refundsTotal > 0 ? (
                   <span className="block sm:inline sm:ml-1.5 text-[11px] leading-tight text-[var(--pb-text-secondary)] whitespace-nowrap">
-                    After −{formatMoneyClean(report.refundsTotal, currency)} refund
+                    (Gross − Refunds)
                   </span>
                 ) : null}
               </div>
@@ -942,29 +1069,71 @@ export const ReportsPage: React.FC = () => {
           </div>
         </section>
 
-        {/* Report View Sub-tabs (single scrollable strip on mobile, preserves all existing tabs) */}
-        <div role="tablist" className="no-print flex flex-nowrap gap-1.5 overflow-x-auto pb-0.5">
-          {([
-            ['overview', 'Overview & Categories'],
-            ['accounts_worth', 'Accounts, Loans & Net Worth'],
-            ['people_merchants', 'Members & Merchants'],
-            ['calendar', 'Expense Calendar'],
-          ] as const).map(([id, label]) => (
+        {/* Report View Sub-tabs (visible scroll cues, fades & chevron buttons on mobile) */}
+        <div className="no-print relative flex items-center gap-1">
+          {tabsCanScrollLeft ? (
             <button
-              key={id}
               type="button"
-              role="tab"
-              aria-selected={viewTab === id}
-              onClick={() => setViewTab(id)}
-              className={`min-h-[44px] shrink-0 whitespace-nowrap rounded-xl border px-3 text-xs font-bold transition-colors ${
-                viewTab === id
-                  ? 'border-[var(--pb-primary)] bg-[var(--pb-primary-light)] text-[var(--pb-primary-text)]'
-                  : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
-              }`}
+              aria-label="Scroll report tabs left"
+              onClick={() => tabsScrollRef.current?.scrollBy({ left: -160, behavior: 'smooth' })}
+              className="flex h-9 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] shadow-sm sm:hidden"
             >
-              {label}
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
             </button>
-          ))}
+          ) : null}
+          <div className="relative min-w-0 flex-1">
+            {tabsCanScrollLeft ? (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-[var(--pb-bg)] to-transparent sm:hidden"
+              />
+            ) : null}
+            <div
+              ref={tabsScrollRef}
+              onScroll={updateTabScrollCues}
+              role="tablist"
+              className="flex flex-nowrap gap-1.5 overflow-x-auto pb-1 [scrollbar-width:thin]"
+            >
+              {([
+                ['overview', 'Overview', PieChart],
+                ['accounts_worth', 'Accounts & Udhar', Landmark],
+                ['people_merchants', 'Members & Stores', Users],
+                ['calendar', 'Expense Calendar', Calendar],
+              ] as const).map(([id, label, TabIcon]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={viewTab === id}
+                  onClick={() => setViewTab(id)}
+                  className={`inline-flex min-h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 text-xs font-bold transition-colors ${
+                    viewTab === id
+                      ? 'border-[var(--pb-primary)] bg-[var(--pb-primary-light)] text-[var(--pb-primary-text)] shadow-sm'
+                      : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
+                  }`}
+                >
+                  <TabIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+            {tabsCanScrollRight ? (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-[var(--pb-bg)] to-transparent sm:hidden"
+              />
+            ) : null}
+          </div>
+          {tabsCanScrollRight ? (
+            <button
+              type="button"
+              aria-label="Scroll report tabs right"
+              onClick={() => tabsScrollRef.current?.scrollBy({ left: 160, behavior: 'smooth' })}
+              className="flex h-9 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] shadow-sm sm:hidden"
+            >
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
 
         {viewTab === 'overview' ? (
@@ -1044,10 +1213,9 @@ export const ReportsPage: React.FC = () => {
                     {report.categoryTotals.map((c) => {
                       const CatIcon = getCategoryIcon(c.category);
                       const isExpanded = drillCategory === c.category;
-                      const pct =
-                        report.netExpenses > 0
-                          ? Math.round((c.amount / report.netExpenses) * 100)
-                          : 0;
+                      const isRefundCredit = c.netAmount < 0;
+                      const isFullyRefunded = c.netAmount === 0 && c.refundAmount > 0;
+                      const pctSumLabel = isRefundCredit ? 'Credit' : `${c.pct}%`;
 
                       return (
                         <li key={c.category} className="min-w-0">
@@ -1078,25 +1246,48 @@ export const ReportsPage: React.FC = () => {
                                   aria-hidden="true"
                                 />
                               </span>
-                              <span
-                                className={`min-w-0 truncate font-semibold text-[var(--pb-text-primary)] ${
-                                  isEasyMode ? 'text-base' : 'text-[14px]'
-                                }`}
-                              >
-                                {getCategoryLabel(c.category, lang)}
-                              </span>
-                              <span className="shrink-0 text-[11px] text-[var(--pb-text-secondary)] tabular-nums">
-                                {pct}%
-                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <span
+                                    className={`min-w-0 truncate font-semibold text-[var(--pb-text-primary)] ${
+                                      isEasyMode ? 'text-base' : 'text-[14px]'
+                                    }`}
+                                  >
+                                    {getCategoryLabel(c.category, lang)}
+                                  </span>
+                                  <span
+                                    className={`shrink-0 rounded px-1 py-0.5 text-[10.5px] font-bold tabular-nums ${
+                                      isRefundCredit
+                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200'
+                                        : 'text-[var(--pb-text-secondary)]'
+                                    }`}
+                                  >
+                                    {pctSumLabel}
+                                  </span>
+                                </div>
+                                {c.refundAmount > 0 ? (
+                                  <div className="text-[10.5px] leading-tight text-[var(--pb-text-secondary)] tabular-nums">
+                                    {isRefundCredit
+                                      ? `Refund credit (Gross ${formatMoneyClean(c.grossAmount, currency)})`
+                                      : isFullyRefunded
+                                        ? `Gross ${formatMoneyClean(c.grossAmount, currency)} − Refund ${formatMoneyClean(c.refundAmount, currency)}`
+                                        : `Gross ${formatMoneyClean(c.grossAmount, currency)} − ${formatMoneyClean(c.refundAmount, currency)}`}
+                                  </div>
+                                ) : null}
+                              </div>
                             </div>
 
                             <div className="flex shrink-0 items-center gap-1">
                               <span
-                                className={`whitespace-nowrap text-right font-bold tabular-nums text-[var(--pb-text-primary)] ${
-                                  isEasyMode ? 'text-base' : 'text-[13.5px]'
-                                }`}
+                                className={`whitespace-nowrap text-right font-bold tabular-nums ${
+                                  isRefundCredit
+                                    ? 'text-[#087F5B] dark:text-emerald-300'
+                                    : 'text-[var(--pb-text-primary)]'
+                                } ${isEasyMode ? 'text-base' : 'text-[13.5px]'}`}
                               >
-                                {formatMoney(c.amount, currency)}
+                                {isRefundCredit
+                                  ? `−${formatMoneyClean(Math.abs(c.netAmount), currency)}`
+                                  : formatMoneyClean(c.netAmount, currency)}
                               </span>
                               {isExpanded ? (
                                 <ChevronDown
@@ -1119,19 +1310,39 @@ export const ReportsPage: React.FC = () => {
                                 isEasyMode ? 'p-2.5 space-y-2' : 'px-0.5 py-1'
                               }`}
                             >
-                              <div className="flex items-center justify-between px-1.5 py-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 py-1">
                                 <span className="text-[11px] font-bold uppercase text-[var(--pb-text-secondary)]">
                                   {drilledExpenses.length}{' '}
                                   {drilledExpenses.length === 1 ? 'entry' : 'entries'}
                                 </span>
-                                <button
-                                  type="button"
-                                  onClick={() => setDrillCategory(null)}
-                                  aria-label="Close category transactions"
-                                  className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
-                                >
-                                  <X className="h-4 w-4" aria-hidden="true" />
-                                </button>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleExportCategory(c.category, 'csv')}
+                                    className="no-print inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 text-[11px] font-bold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                                    aria-label={`Export ${c.category} CSV`}
+                                  >
+                                    <Download className="h-3 w-3" aria-hidden="true" />
+                                    CSV
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleExportCategory(c.category, 'xlsx')}
+                                    className="no-print inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 text-[11px] font-bold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                                    aria-label={`Export ${c.category} Excel`}
+                                  >
+                                    <FileSpreadsheet className="h-3 w-3" aria-hidden="true" />
+                                    XLSX
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDrillCategory(null)}
+                                    aria-label="Close category transactions"
+                                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+                                  >
+                                    <X className="h-4 w-4" aria-hidden="true" />
+                                  </button>
+                                </div>
                               </div>
                               {drilledExpenses.length === 0 ? (
                                 <p className="px-2 py-2 text-xs text-[var(--pb-text-secondary)]">
@@ -1168,28 +1379,59 @@ export const ReportsPage: React.FC = () => {
                     })}
                   </ul>
                 )}
+                {report.categoryTotals.length > 0 ? (
+                  <div className="border-t border-[var(--pb-border)] px-1.5 pt-2 text-[11px] text-[var(--pb-text-secondary)] tabular-nums">
+                    {report.refundOnlyCategoryCreditsTotal > 0
+                      ? `Positive net categories ${formatMoneyClean(report.positiveCategoryNetTotal, currency)} − Refund credits ${formatMoneyClean(report.refundOnlyCategoryCreditsTotal, currency)} = Net ${formatMoneyClean(report.netExpenses, currency)} · Share total: ${report.categoryTotals.reduce((s, c) => s + c.pct, 0)}%`
+                      : `Gross ${formatMoneyClean(report.grossExpenses, currency)} − Refunds ${formatMoneyClean(report.refundsTotal, currency)} = Net ${formatMoneyClean(report.netExpenses, currency)} · Share total: ${report.categoryTotals.reduce((s, c) => s + c.pct, 0)}%`}
+                  </div>
+                ) : null}
               </section>
 
-              {/* Payment Method Breakdown (compact rows) */}
+              {/* Payment Method Breakdown (compact rows with refund reconciliation) */}
               <section className="pb-card p-3 sm:p-4 space-y-1.5">
                 <h2 className="pb-heading-section">Payment Method Breakdown</h2>
                 <ul className="divide-y divide-[var(--pb-border)]">
-                  {report.paymentMethodTotals.map((pm) => (
-                    <li
-                      key={pm.method}
-                      className={`flex items-center justify-between gap-2 ${
-                        isEasyMode ? 'py-2.5 text-base' : 'py-2 text-[13.5px]'
-                      }`}
-                    >
-                      <span className="font-semibold text-[var(--pb-text-primary)]">
-                        {getPaymentMethodLabel(pm.method, lang)}
-                      </span>
-                      <span className="shrink-0 whitespace-nowrap font-bold tabular-nums">
-                        {formatMoney(pm.amount, currency)}
-                      </span>
-                    </li>
-                  ))}
+                  {report.paymentMethodTotals.map((pm) => {
+                    const isCredit = pm.netAmount < 0;
+                    return (
+                      <li
+                        key={pm.method}
+                        className={`flex items-center justify-between gap-2 ${
+                          isEasyMode ? 'py-2.5 text-base' : 'py-2 text-[13.5px]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[var(--pb-text-primary)]">
+                            {getPaymentMethodLabel(pm.method, lang)}
+                          </span>
+                          {pm.refundAmount > 0 ? (
+                            <span className="ml-1.5 text-[10.5px] text-[var(--pb-text-secondary)] tabular-nums">
+                              Gross {formatMoneyClean(pm.grossAmount, currency)} − {formatMoneyClean(pm.refundAmount, currency)}
+                            </span>
+                          ) : null}
+                        </div>
+                        <span
+                          className={`shrink-0 whitespace-nowrap font-bold tabular-nums ${
+                            isCredit ? 'text-[#087F5B] dark:text-emerald-300' : ''
+                          }`}
+                        >
+                          {isCredit
+                            ? `−${formatMoneyClean(Math.abs(pm.netAmount), currency)}`
+                            : formatMoneyClean(pm.netAmount, currency)}
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
+                {report.paymentMethodTotals.length > 0 ? (
+                  <div className="border-t border-[var(--pb-border)] pt-1.5 text-[11px] text-[var(--pb-text-secondary)] tabular-nums">
+                    Net total: {formatMoneyClean(report.netExpenses, currency)}
+                    {report.refundsTotal > 0
+                      ? ` (Gross ${formatMoneyClean(report.grossExpenses, currency)} − Refunds ${formatMoneyClean(report.refundsTotal, currency)})`
+                      : ''}
+                  </div>
+                ) : null}
               </section>
             </div>
           )
@@ -1275,9 +1517,22 @@ export const ReportsPage: React.FC = () => {
                 <ul className="divide-y divide-[var(--pb-border)] pb-list-text">
                   {memberTotals.map((m) => (
                     <li key={m.name} className="flex items-center justify-between gap-2 py-2.5">
-                      <span className="min-w-0 truncate font-semibold">{m.name}</span>
-                      <span className="shrink-0 whitespace-nowrap font-extrabold tabular-nums">
-                        {formatMoneyClean(m.amount, currency)}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-semibold">{m.name}</div>
+                        {m.refundAmount > 0 ? (
+                          <div className="text-[10.5px] text-[var(--pb-text-secondary)] tabular-nums">
+                            Gross {formatMoneyClean(m.grossAmount, currency)} − {formatMoneyClean(m.refundAmount, currency)}
+                          </div>
+                        ) : null}
+                      </div>
+                      <span
+                        className={`shrink-0 whitespace-nowrap font-extrabold tabular-nums ${
+                          m.netAmount < 0 ? 'text-[#087F5B] dark:text-emerald-300' : ''
+                        }`}
+                      >
+                        {m.netAmount < 0
+                          ? `−${formatMoneyClean(Math.abs(m.netAmount), currency)}`
+                          : formatMoneyClean(m.netAmount, currency)}
                       </span>
                     </li>
                   ))}
@@ -1294,9 +1549,22 @@ export const ReportsPage: React.FC = () => {
                 <ul className="divide-y divide-[var(--pb-border)] pb-list-text">
                   {merchantTotals.map((m) => (
                     <li key={m.name} className="flex items-center justify-between gap-2 py-2.5">
-                      <span className="min-w-0 flex-1 truncate font-semibold">{m.name}</span>
-                      <span className="shrink-0 whitespace-nowrap font-extrabold tabular-nums">
-                        {formatMoneyClean(m.amount, currency)}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-semibold">{m.name}</div>
+                        {m.refundAmount > 0 ? (
+                          <div className="text-[10.5px] text-[var(--pb-text-secondary)] tabular-nums">
+                            Gross {formatMoneyClean(m.grossAmount, currency)} − {formatMoneyClean(m.refundAmount, currency)}
+                          </div>
+                        ) : null}
+                      </div>
+                      <span
+                        className={`shrink-0 whitespace-nowrap font-extrabold tabular-nums ${
+                          m.netAmount < 0 ? 'text-[#087F5B] dark:text-emerald-300' : ''
+                        }`}
+                      >
+                        {m.netAmount < 0
+                          ? `−${formatMoneyClean(Math.abs(m.netAmount), currency)}`
+                          : formatMoneyClean(m.netAmount, currency)}
                       </span>
                     </li>
                   ))}
@@ -1328,25 +1596,49 @@ export const ReportsPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--pb-border)]">
-                  {dailyCalendar.map((day) => (
-                    <tr key={day.date}>
-                      <td
-                        className={`pr-2 font-medium tabular-nums text-[var(--pb-text-primary)] ${
-                          isEasyMode ? 'py-3 text-base' : 'py-2 text-[13.5px]'
-                        }`}
-                      >
-                        {formatIndianDate(day.date, tz)}
-                      </td>
-                      <td
-                        className={`pl-2 text-right whitespace-nowrap font-bold tabular-nums text-[#C2413B] dark:text-red-300 ${
-                          isEasyMode ? 'py-3 text-base' : 'py-2 text-[13.5px]'
-                        }`}
-                      >
-                        {formatMoneyClean(day.amount, currency)}
-                      </td>
-                    </tr>
-                  ))}
+                  {dailyCalendar.map((day) => {
+                    const isCredit = day.netAmount < 0;
+                    return (
+                      <tr key={day.date}>
+                        <td
+                          className={`pr-2 font-medium tabular-nums text-[var(--pb-text-primary)] ${
+                            isEasyMode ? 'py-3 text-base' : 'py-2 text-[13.5px]'
+                          }`}
+                        >
+                          <div>{formatIndianDate(day.date, tz)}</div>
+                          {day.refundAmount > 0 ? (
+                            <div className="text-[10.5px] text-[var(--pb-text-secondary)]">
+                              {isCredit
+                                ? `Refund credit`
+                                : `Gross ${formatMoneyClean(day.grossAmount, currency)} − ${formatMoneyClean(day.refundAmount, currency)}`}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td
+                          className={`pl-2 text-right whitespace-nowrap font-bold tabular-nums ${
+                            isCredit
+                              ? 'text-[#087F5B] dark:text-emerald-300'
+                              : day.netAmount === 0
+                                ? 'text-[var(--pb-text-secondary)]'
+                                : 'text-[#C2413B] dark:text-red-300'
+                          } ${isEasyMode ? 'py-3 text-base' : 'py-2 text-[13.5px]'}`}
+                        >
+                          {isCredit
+                            ? `−${formatMoneyClean(Math.abs(day.netAmount), currency)}`
+                            : formatMoneyClean(day.netAmount, currency)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
+                <tfoot>
+                  <tr className="border-t border-[var(--pb-border)] text-xs font-bold">
+                    <td className="py-2 pr-2 text-[var(--pb-text-secondary)]">Net Total</td>
+                    <td className="py-2 pl-2 text-right tabular-nums text-[var(--pb-text-primary)]">
+                      {formatMoneyClean(report.netExpenses, currency)}
+                    </td>
+                  </tr>
+                </tfoot>
               </table>
             )}
           </section>
@@ -1377,7 +1669,9 @@ export const ReportsPage: React.FC = () => {
                     ? 'खर्च बदलें'
                     : lang === 'hg'
                       ? 'Expense Edit Karein'
-                      : 'Edit Expense'
+                      : lang === 'gu'
+                        ? 'ખર્ચ બદલો'
+                        : 'Edit Expense'
                   : t(lang, 'addExpenseAction')}
               </h2>
               <button
@@ -1425,7 +1719,9 @@ export const ReportsPage: React.FC = () => {
             ? 'यह एंट्री हटाएं?'
             : lang === 'hg'
               ? 'Ye transaction delete karein?'
-              : 'Delete transaction?'
+              : lang === 'gu'
+                ? 'આ એન્ટ્રી કાઢી નાખો?'
+                : 'Delete transaction?'
         }
         description={
           pendingDeleteExpense
@@ -1433,7 +1729,9 @@ export const ReportsPage: React.FC = () => {
               ? `"${pendingDeleteExpense.description}" (${formatMoney(pendingDeleteExpense.amount, currency)}) हट जाएगा। हटाने के तुरंत बाद Undo कर सकते हैं।`
               : lang === 'hg'
                 ? `"${pendingDeleteExpense.description}" (${formatMoney(pendingDeleteExpense.amount, currency)}) delete ho jayega. Baad mein Undo kar sakte hain.`
-                : `Delete "${pendingDeleteExpense.description}" (${formatMoney(pendingDeleteExpense.amount, currency)})? You can undo right after deleting.`
+                : lang === 'gu'
+                  ? `"${pendingDeleteExpense.description}" (${formatMoney(pendingDeleteExpense.amount, currency)}) કાઢી નખાશે. તરત જ Undo કરી શકો છો.`
+                  : `Delete "${pendingDeleteExpense.description}" (${formatMoney(pendingDeleteExpense.amount, currency)})? You can undo right after deleting.`
             : ''
         }
         confirmLabel={t(lang, 'deleteBtn')}

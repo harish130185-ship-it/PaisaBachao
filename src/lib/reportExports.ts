@@ -30,6 +30,8 @@ export interface ReconciledExportRow {
 export interface ReconciledReportExport {
   headers: string[];
   rows: ReconciledExportRow[];
+  filteredMode: boolean;
+  filterLabel: string | null;
   summary: {
     totalIncome: number;
     grossExpenses: number;
@@ -44,6 +46,7 @@ export interface ReconciledReportExport {
     goalContributionsTotal: number;
     budgetAmount: number | null;
     budgetVariance: number | null;
+    recordCount: number;
   };
   csvText: string;
   xlsxRows: XlsxCell[][];
@@ -86,11 +89,46 @@ export function buildReconciledReportExport(params: {
   goals?: SavingsGoal[];
   budgetAmount?: number | null;
   timeZone?: string;
+  categoryFilter?: string | null;
+  filteredMode?: boolean;
+  filterLabel?: string | null;
 }): ReconciledReportExport {
-  const { startDate, endDate, expenses, incomes, goals = [], budgetAmount = null, timeZone } = params;
-  const calc = computeDateRangeSummary({ startDate, endDate, expenses, incomes, goals, timeZone });
+  const {
+    startDate,
+    endDate,
+    expenses,
+    incomes,
+    goals = [],
+    budgetAmount = null,
+    timeZone,
+    categoryFilter = null,
+    filterLabel = null,
+  } = params;
+  const activeCategoryFilter =
+    categoryFilter && categoryFilter !== 'ALL' ? categoryFilter.trim() : null;
+  const filteredMode = Boolean(params.filteredMode || activeCategoryFilter);
+  const resolvedFilterLabel =
+    filterLabel?.trim() || (activeCategoryFilter ? `Category: ${activeCategoryFilter}` : null);
 
-  const matchingIncomes = incomes
+  const scopedExpenses = activeCategoryFilter
+    ? expenses.filter(
+        (e) => e.category.trim().toLowerCase() === activeCategoryFilter.toLowerCase(),
+      )
+    : expenses;
+  const scopedIncomes = filteredMode ? [] : incomes;
+  const scopedGoals = filteredMode ? [] : goals;
+  const scopedBudget = filteredMode ? null : budgetAmount;
+
+  const calc = computeDateRangeSummary({
+    startDate,
+    endDate,
+    expenses: scopedExpenses,
+    incomes: scopedIncomes,
+    goals: scopedGoals,
+    timeZone,
+  });
+
+  const matchingIncomes = scopedIncomes
     .filter((i) => i.receivedDate >= startDate && i.receivedDate <= endDate)
     .sort((a, b) => b.receivedDate.localeCompare(a.receivedDate));
 
@@ -159,40 +197,52 @@ export function buildReconciledReportExport(params: {
   rows.sort((a, b) => b.date.localeCompare(a.date));
 
   const budgetVariance =
-    budgetAmount !== null ? fromPaise(toPaise(budgetAmount) - toPaise(calc.netExpenses)) : null;
+    scopedBudget !== null ? fromPaise(toPaise(scopedBudget) - toPaise(calc.netExpenses)) : null;
 
   const summary = {
     totalIncome: calc.totalIncome,
     grossExpenses: calc.grossExpenses,
     refundsTotal: calc.refundsTotal,
     netExpenses: calc.netExpenses,
-    netSavings: calc.netBalance,
+    netSavings: filteredMode ? 0 : calc.netBalance,
     transfersTotal: calc.transfersTotal,
     ccPaymentsTotal: calc.ccPaymentsTotal,
     loansGivenTotal: calc.loansGivenTotal,
     loansReceivedTotal: calc.loansReceivedTotal,
     loanRepaymentsTotal: calc.loanRepaymentsTotal,
     goalContributionsTotal: calc.goalContributionsTotal,
-    budgetAmount,
+    budgetAmount: scopedBudget,
     budgetVariance,
+    recordCount: rows.length,
   };
 
-  const summaryPairs: Array<[string, number, string]> = [
-    ['Summary: Total Income', summary.totalIncome, 'Inflow from income rows'],
-    ['Summary: Gross Expenses', summary.grossExpenses, 'Outflow before refunds'],
-    ['Summary: Refunds', summary.refundsTotal, 'Reduces spending'],
-    ['Summary: Net Spending', summary.netExpenses, 'Gross Expenses minus Refunds'],
-    ['Summary: Net Savings', summary.netSavings, 'Total Income minus Net Spending'],
-    ['Summary: Transfers Excluded', summary.transfersTotal, 'Not counted as spending'],
-    ['Summary: CC Bill Payments Excluded', summary.ccPaymentsTotal, 'Not counted as spending'],
-    ['Summary: Udhar Given Excluded', summary.loansGivenTotal, 'Not counted as spending'],
-    ['Summary: Udhar Received Excluded', summary.loansReceivedTotal, 'Not counted as income/spending'],
-    ['Summary: Udhar Repayments Excluded', summary.loanRepaymentsTotal, 'Not counted as spending'],
-  ];
-  if (budgetAmount !== null && budgetVariance !== null) {
+  const summaryPairs: Array<[string, number, string]> = filteredMode
+    ? [
+        [
+          'Summary: Filtered Records',
+          summary.recordCount,
+          `${resolvedFilterLabel || 'Filtered export'} — income and unrelated categories excluded`,
+        ],
+        ['Summary: Filtered Gross Expenses', summary.grossExpenses, 'Outflow before refunds'],
+        ['Summary: Filtered Refunds', summary.refundsTotal, 'Reduces spending'],
+        ['Summary: Filtered Net Spending', summary.netExpenses, 'Gross Expenses minus Refunds'],
+      ]
+    : [
+        ['Summary: Total Income', summary.totalIncome, 'Inflow from income rows'],
+        ['Summary: Gross Expenses', summary.grossExpenses, 'Outflow before refunds'],
+        ['Summary: Refunds', summary.refundsTotal, 'Reduces spending'],
+        ['Summary: Net Spending', summary.netExpenses, 'Gross Expenses minus Refunds'],
+        ['Summary: Net Savings', summary.netSavings, 'Total Income minus Net Spending'],
+        ['Summary: Transfers Excluded', summary.transfersTotal, 'Not counted as spending'],
+        ['Summary: CC Bill Payments Excluded', summary.ccPaymentsTotal, 'Not counted as spending'],
+        ['Summary: Udhar Given Excluded', summary.loansGivenTotal, 'Not counted as spending'],
+        ['Summary: Udhar Received Excluded', summary.loansReceivedTotal, 'Not counted as income/spending'],
+        ['Summary: Udhar Repayments Excluded', summary.loanRepaymentsTotal, 'Not counted as spending'],
+      ];
+  if (!filteredMode && scopedBudget !== null && budgetVariance !== null) {
     summaryPairs.push([
       'Summary: Budget',
-      budgetAmount,
+      scopedBudget,
       budgetVariance < 0 ? `Over budget by ${Math.abs(budgetVariance).toFixed(2)}` : `Remaining ${budgetVariance.toFixed(2)}`,
     ]);
   }
@@ -246,6 +296,8 @@ export function buildReconciledReportExport(params: {
   return {
     headers: EXPORT_HEADERS,
     rows,
+    filteredMode,
+    filterLabel: resolvedFilterLabel,
     summary,
     csvText: csvLines.join('\n'),
     xlsxRows,

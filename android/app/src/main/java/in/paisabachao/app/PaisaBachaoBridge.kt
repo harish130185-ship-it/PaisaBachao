@@ -18,8 +18,9 @@ class PaisaBachaoBridge(
     private val context: Context,
     private val store: SuggestionStore,
     private val isVoiceAvailable: () -> Boolean = { false },
-    private val onStartVoice: (String) -> Boolean = { false },
+    private val onStartVoice: (String, String?) -> Boolean = { _, _ -> false },
     private val onStopVoice: () -> Unit = {},
+    private val onGetVoiceDiagnostics: () -> String = { "{}" },
     private val onSpeakText: (String, String) -> Boolean = { _, _ -> false },
     private val onStopSpeaking: () -> Unit = {},
     private val onRequestNotificationPermission: () -> Boolean = { false },
@@ -32,7 +33,31 @@ class PaisaBachaoBridge(
 
     @JavascriptInterface
     fun startVoiceRecognition(localeTag: String?): Boolean =
-        onStartVoice(localeTag?.trim().orEmpty().ifEmpty { "en-IN" })
+        onStartVoice(localeTag?.trim().orEmpty().ifEmpty { "en-IN" }, null)
+
+    @JavascriptInterface
+    fun startVoiceRecognitionSession(localeTag: String?, clientSessionId: String?): Boolean =
+        onStartVoice(
+            localeTag?.trim().orEmpty().ifEmpty { "en-IN" },
+            clientSessionId?.trim()?.takeIf { it.isNotEmpty() },
+        )
+
+    @JavascriptInterface
+    fun getVoiceDiagnostics(): String = onGetVoiceDiagnostics()
+
+    @JavascriptInterface
+    fun openAppDetailsSettings(): Boolean {
+        return try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     @JavascriptInterface
     fun stopVoiceRecognition(): Boolean {

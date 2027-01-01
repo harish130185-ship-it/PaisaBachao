@@ -353,6 +353,13 @@ export async function flushExpenseOutbox(params: {
           bill_hash: exp.billHash ?? null,
           client_mutation_id: item.clientMutationId,
           entry_time: exp.time ?? null,
+          account_id: exp.accountId ?? null,
+          to_account_id: exp.toAccountId ?? null,
+          merchant: exp.merchant ?? null,
+          person_name: exp.personName ?? null,
+          entry_source: exp.entrySource ?? 'manual',
+          confidence_score: exp.confidenceScore ?? null,
+          udhar_entry_id: exp.udharEntryId ?? null,
         });
 
         if (res.error || !res.id) {
@@ -380,6 +387,13 @@ export async function flushExpenseOutbox(params: {
           ...(item.patch.transactionType !== undefined ? { transaction_type: item.patch.transactionType } : {}),
           ...(item.patch.notes !== undefined ? { notes: item.patch.notes } : {}),
           ...('time' in item.patch ? { entry_time: item.patch.time || null } : {}),
+          ...('accountId' in item.patch ? { account_id: item.patch.accountId ?? null } : {}),
+          ...('toAccountId' in item.patch ? { to_account_id: item.patch.toAccountId ?? null } : {}),
+          ...('merchant' in item.patch ? { merchant: item.patch.merchant ?? null } : {}),
+          ...('personName' in item.patch ? { person_name: item.patch.personName ?? null } : {}),
+          ...('entrySource' in item.patch ? { entry_source: item.patch.entrySource ?? 'manual' } : {}),
+          ...('confidenceScore' in item.patch ? { confidence_score: item.patch.confidenceScore ?? null } : {}),
+          ...('udharEntryId' in item.patch ? { udhar_entry_id: item.patch.udharEntryId ?? null } : {}),
           updated_at: new Date().toISOString(),
         });
         if (res.error || !res.updated) {

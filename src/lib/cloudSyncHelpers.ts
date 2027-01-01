@@ -299,7 +299,13 @@ export function isV4LocalImportKey(userId: string): string {
 export interface GenericSyncOutboxItem {
   id: string;
   table: 'finance_accounts' | 'udhar_entries' | 'recurring_rules' | 'bill_reminders';
-  op: 'upsert' | 'delete' | 'pay_bill_atomic';
+  op:
+    | 'upsert'
+    | 'delete'
+    | 'pay_bill_atomic'
+    | 'create_udhar_atomic'
+    | 'repay_udhar_atomic'
+    | 'delete_udhar_atomic';
   targetId: string;
   clientMutationId: string;
   payload?: Record<string, unknown>;
@@ -344,10 +350,19 @@ export function enqueueV4Outbox(
   storage: Storage | null = typeof window !== 'undefined' ? window.localStorage : null,
 ): void {
   const prev = readV4Outbox(userId, storage);
-  // Dedupe repeated updates to the same targetId + op by keeping latest payload
-  const filtered = prev.filter(
-    (x) => !(x.table === item.table && x.targetId === item.targetId && x.op === item.op),
-  );
+  // Dedupe repeated updates to the same targetId + op + clientMutationId by keeping latest payload
+  // (repay_udhar_atomic may have multiple distinct partial repayments for the same targetId!)
+  const filtered = prev.filter((x) => {
+    if (item.op === 'repay_udhar_atomic') {
+      return !(
+        x.table === item.table &&
+        x.targetId === item.targetId &&
+        x.op === item.op &&
+        x.clientMutationId === item.clientMutationId
+      );
+    }
+    return !(x.table === item.table && x.targetId === item.targetId && x.op === item.op);
+  });
   writeV4Outbox(userId, [...filtered, item], storage);
 }
 
@@ -452,8 +467,16 @@ export function mergePendingV4RecordsIntoCloud<T extends { id: string; syncStatu
   const tableOps = v4Outbox.filter((item) => item.table === table);
   if (tableOps.length === 0) return cloudRecords;
 
-  const deletedIds = new Set(tableOps.filter((x) => x.op === 'delete').map((x) => x.targetId));
-  const upsertedIds = new Set(tableOps.filter((x) => x.op === 'upsert').map((x) => x.targetId));
+  const deletedIds = new Set(
+    tableOps
+      .filter((x) => x.op === 'delete' || x.op === 'delete_udhar_atomic')
+      .map((x) => x.targetId),
+  );
+  const upsertedIds = new Set(
+    tableOps
+      .filter((x) => x.op === 'upsert' || x.op === 'create_udhar_atomic' || x.op === 'repay_udhar_atomic')
+      .map((x) => x.targetId),
+  );
   const localById = new Map(localFallbackRecords.map((r) => [r.id, r]));
 
   const mergedCloud = cloudRecords
@@ -466,11 +489,18 @@ export function mergePendingV4RecordsIntoCloud<T extends { id: string; syncStatu
     });
 
   const cloudIdSet = new Set(cloudRecords.map((r) => r.id));
+  const seenPendingAddIds = new Set<string>();
   const pendingAdds: T[] = [];
   for (const op of tableOps) {
-    if (op.op === 'upsert' && !deletedIds.has(op.targetId) && !cloudIdSet.has(op.targetId)) {
+    if (
+      (op.op === 'upsert' || op.op === 'create_udhar_atomic') &&
+      !deletedIds.has(op.targetId) &&
+      !cloudIdSet.has(op.targetId) &&
+      !seenPendingAddIds.has(op.targetId)
+    ) {
       const localRec = localById.get(op.targetId);
       if (localRec) {
+        seenPendingAddIds.add(op.targetId);
         pendingAdds.push({ ...localRec, syncStatus: 'pending' as const });
       }
     }

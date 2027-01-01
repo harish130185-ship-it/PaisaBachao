@@ -3,6 +3,7 @@ package `in`.paisabachao.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.ApplicationInfo
@@ -12,10 +13,15 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -31,6 +37,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -142,17 +149,61 @@ class MainActivity : AppCompatActivity() {
         )
     }
     private var pendingVoiceLocale: String = "en-IN"
+    private var pendingVoiceClientSessionId: String? = null
+    private var activeVoiceClientSessionId: String? = null
     @Volatile private var voiceSessionId: Int = 0
+    @Volatile private var isVoiceListeningOrStarting: Boolean = false
+    @Volatile private var awaitingMicPermission: Boolean = false
+    @Volatile private var lastVoiceStartElapsedMs: Long = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingVoiceStartRunnable: Runnable? = null
     private var tts: TextToSpeech? = null
     private var ttsReady: Boolean = false
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        val stillAwaiting = awaitingMicPermission
+        awaitingMicPermission = false
+        if (!stillAwaiting) {
+            return@registerForActivityResult
+        }
+        val expectedToken = voiceSessionId
+        val clientSession = pendingVoiceClientSessionId
         if (granted) {
-            beginSpeechRecognitionOnUiThread(pendingVoiceLocale)
+            Log.i(VOICE_LOG_TAG, "RECORD_AUDIO granted for session=$expectedToken")
+            scheduleSpeechRecognitionOnMainThread(
+                localeTag = pendingVoiceLocale,
+                sessionToken = expectedToken,
+                clientSessionId = clientSession,
+                preferOffline = shouldPreferOfflineSpeech(),
+                allowOnlineFallback = true,
+                allowLocaleFallback = true,
+                delayMs = 0L,
+            )
         } else {
-            dispatchVoiceResult(ok = false, transcript = null, error = "Microphone permission denied. You can type your entry below.")
+            val permanentlyDenied = !ActivityCompat.shouldShowRequestPermissionRationale(
+                this,
+                Manifest.permission.RECORD_AUDIO,
+            )
+            Log.w(VOICE_LOG_TAG, "RECORD_AUDIO denied (permanent=$permanentlyDenied) session=$expectedToken")
+            isVoiceListeningOrStarting = false
+            activeVoiceClientSessionId = null
+            pendingVoiceClientSessionId = null
+            dispatchVoiceResult(
+                ok = false,
+                transcript = null,
+                error = if (permanentlyDenied) {
+                    "Microphone permission denied permanently. Open App Settings to allow Microphone, or type below."
+                } else {
+                    "Microphone permission denied. Allow mic access or type your entry below."
+                },
+                errorCode = SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
+                errorCodeName = if (permanentlyDenied) "PERMISSION_PERMANENTLY_DENIED" else "ERROR_INSUFFICIENT_PERMISSIONS",
+                retryable = !permanentlyDenied,
+                permanentlyDenied = permanentlyDenied,
+                clientSessionId = clientSession,
+            )
         }
     }
 
@@ -296,9 +347,12 @@ class MainActivity : AppCompatActivity() {
             PaisaBachaoBridge(
                 this,
                 store,
-                isVoiceAvailable = { SpeechRecognizer.isRecognitionAvailable(this) },
-                onStartVoice = { localeTag -> requestAndStartVoice(localeTag) },
+                isVoiceAvailable = { isSpeechRecognitionAvailableInternal() },
+                onStartVoice = { localeTag, clientSessionId ->
+                    requestAndStartVoice(localeTag, clientSessionId)
+                },
                 onStopVoice = { stopSpeechRecognition() },
+                onGetVoiceDiagnostics = { buildVoiceDiagnosticsJson() },
                 onSpeakText = { text, localeTag -> speakConfirmationText(text, localeTag) },
                 onStopSpeaking = { stopSpeakingInternal() },
                 onRequestNotificationPermission = { requestNotificationPermissionFromBridge() },
@@ -444,6 +498,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        // Stop active recognition when app backgrounds, but NEVER abort while the system
+        // microphone permission dialog or config change temporarily pauses MainActivity.
+        if (!isChangingConfigurations && !awaitingMicPermission && isVoiceListeningOrStarting) {
+            Log.i(VOICE_LOG_TAG, "onPause: stopping active voice session=$voiceSessionId")
+            stopSpeechRecognition()
+        }
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
         refreshDownloadedUpdateStateIfPlayInstall()
@@ -536,52 +600,366 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    private fun requestAndStartVoice(localeTag: String): Boolean {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return false
-        pendingVoiceLocale = localeTag.ifBlank { "en-IN" }
+    private fun listRecognitionServicePackages(): List<String> {
+        return try {
+            val intent = Intent(RecognitionService.SERVICE_INTERFACE)
+            val services = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.queryIntentServices(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.queryIntentServices(intent, 0)
+            }
+            services.mapNotNull { it.serviceInfo?.packageName?.trim()?.takeIf { pkg -> pkg.isNotEmpty() } }
+                .distinct()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun resolveRecognitionServiceComponent(): ComponentName? {
+        return try {
+            val intent = Intent(RecognitionService.SERVICE_INTERFACE)
+            val services = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.queryIntentServices(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.queryIntentServices(intent, 0)
+            }
+            val availablePkgs = services.mapNotNull { it.serviceInfo?.packageName }
+            val preferredPkg = VoiceSpeechHelper.selectPreferredProvider(availablePkgs) ?: return null
+            val match = services.firstOrNull { it.serviceInfo?.packageName == preferredPkg }?.serviceInfo
+                ?: return null
+            ComponentName(match.packageName, match.name)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isSpeechRecognitionAvailableInternal(): Boolean {
+        return SpeechRecognizer.isRecognitionAvailable(this) ||
+            listRecognitionServicePackages().isNotEmpty()
+    }
+
+    private fun shouldPreferOfflineSpeech(): Boolean {
+        // Only hint offline when Android confirms on-device recognition is installed.
+        // Blindly forcing EXTRA_PREFER_OFFLINE=true causes immediate ERROR_LANGUAGE_UNAVAILABLE (13)
+        // on phones lacking the Hindi/Hinglish/Gujarati offline pack.
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    private fun buildVoiceDiagnosticsJson(): String {
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        val providers = listRecognitionServicePackages()
+        val preferred = VoiceSpeechHelper.selectPreferredProvider(providers)
+        return JSONObject().apply {
+            put("available", isSpeechRecognitionAvailableInternal())
+            put("onDeviceAvailable", shouldPreferOfflineSpeech())
+            put("permissionGranted", granted)
+            put("providerPackage", preferred ?: JSONObject.NULL)
+            put("providers", JSONArray(providers))
+        }.toString()
+    }
+
+    private fun requestAndStartVoice(localeTag: String, clientSessionId: String? = null): Boolean {
+        if (!isSpeechRecognitionAvailableInternal()) {
+            Log.w(VOICE_LOG_TAG, "No RecognitionService available on device")
+            dispatchVoiceResult(
+                ok = false,
+                transcript = null,
+                error = "No speech recognition service found on this phone. Install/enable Google Speech Services or type below.",
+                errorCode = -1,
+                errorCodeName = "SERVICE_UNAVAILABLE",
+                retryable = false,
+                clientSessionId = clientSessionId,
+            )
+            return false
+        }
+        val normalizedLocale = VoiceSpeechHelper.normalizeLocale(localeTag)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (
+            VoiceSpeechHelper.shouldIgnoreDuplicateStart(
+                isListeningOrStarting = isVoiceListeningOrStarting,
+                elapsedSinceLastStartMs = nowElapsed - lastVoiceStartElapsedMs,
+                requestedClientSessionId = clientSessionId,
+                activeClientSessionId = activeVoiceClientSessionId,
+            )
+        ) {
+            Log.i(VOICE_LOG_TAG, "Ignoring duplicate startVoiceRecognition (client=$clientSessionId)")
+            return true
+        }
+
+        lastVoiceStartElapsedMs = nowElapsed
+        pendingVoiceLocale = normalizedLocale
+        pendingVoiceClientSessionId = clientSessionId
+        activeVoiceClientSessionId = clientSessionId
+        val sessionToken = ++voiceSessionId
+        isVoiceListeningOrStarting = true
         stopSpeakingInternal()
-        runOnUiThread {
+
+        mainHandler.post {
+            if (sessionToken != voiceSessionId || isDestroyed || isFinishing) {
+                return@post
+            }
             val granted = ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.RECORD_AUDIO,
             ) == PackageManager.PERMISSION_GRANTED
             if (granted) {
-                beginSpeechRecognitionOnUiThread(pendingVoiceLocale)
+                awaitingMicPermission = false
+                val hadExistingRecognizer = speechRecognizer != null
+                cancelPendingStartAndDestroyRecognizer()
+                scheduleSpeechRecognitionOnMainThread(
+                    localeTag = normalizedLocale,
+                    sessionToken = sessionToken,
+                    clientSessionId = clientSessionId,
+                    preferOffline = shouldPreferOfflineSpeech(),
+                    allowOnlineFallback = true,
+                    allowLocaleFallback = true,
+                    // Give remote RecognitionService binder time to release when replacing a live instance
+                    delayMs = if (hadExistingRecognizer) 150L else 0L,
+                )
             } else {
+                awaitingMicPermission = true
+                dispatchVoiceState(
+                    state = "requesting_permission",
+                    locale = normalizedLocale,
+                    clientSessionId = clientSessionId,
+                )
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
         return true
     }
 
-    private fun beginSpeechRecognitionOnUiThread(localeTag: String) {
+    private fun scheduleSpeechRecognitionOnMainThread(
+        localeTag: String,
+        sessionToken: Int,
+        clientSessionId: String?,
+        preferOffline: Boolean,
+        allowOnlineFallback: Boolean,
+        allowLocaleFallback: Boolean,
+        delayMs: Long,
+        useExplicitComponent: Boolean = false,
+    ) {
+        pendingVoiceStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            pendingVoiceStartRunnable = null
+            if (sessionToken != voiceSessionId || isDestroyed || isFinishing) return@Runnable
+            beginSpeechRecognitionOnUiThread(
+                localeTag = localeTag,
+                sessionToken = sessionToken,
+                clientSessionId = clientSessionId,
+                preferOffline = preferOffline,
+                allowOnlineFallback = allowOnlineFallback,
+                allowLocaleFallback = allowLocaleFallback,
+                useExplicitComponent = useExplicitComponent,
+            )
+        }
+        pendingVoiceStartRunnable = task
+        if (delayMs > 0L) {
+            mainHandler.postDelayed(task, delayMs)
+        } else {
+            mainHandler.post(task)
+        }
+    }
+
+    private fun beginSpeechRecognitionOnUiThread(
+        localeTag: String,
+        sessionToken: Int,
+        clientSessionId: String?,
+        preferOffline: Boolean,
+        allowOnlineFallback: Boolean,
+        allowLocaleFallback: Boolean,
+        useExplicitComponent: Boolean = false,
+    ) {
+        if (sessionToken != voiceSessionId || isDestroyed || isFinishing) return
         stopSpeakingInternal()
-        stopSpeechRecognition()
-        val sessionToken = ++voiceSessionId
+        destroyRecognizerOnly()
+
+        val explicitComponent = if (useExplicitComponent) resolveRecognitionServiceComponent() else null
+        val providerPkg = explicitComponent?.packageName
+            ?: VoiceSpeechHelper.selectPreferredProvider(listRecognitionServicePackages())
+        Log.i(
+            VOICE_LOG_TAG,
+            "Starting SpeechRecognizer session=$sessionToken locale=$localeTag preferOffline=$preferOffline provider=${providerPkg ?: "default"}",
+        )
+        dispatchVoiceState(
+            state = "initializing",
+            locale = localeTag,
+            preferOffline = preferOffline,
+            provider = providerPkg,
+            clientSessionId = clientSessionId,
+        )
+
+        var sawTerminalCallback = false
+        var lastPartialText = ""
         try {
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            val recognizer = if (explicitComponent != null) {
+                SpeechRecognizer.createSpeechRecognizer(this, explicitComponent)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(this)
+            }
             speechRecognizer = recognizer
             recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
+                override fun onReadyForSpeech(params: Bundle?) {
+                    if (sessionToken != voiceSessionId) return
+                    Log.i(VOICE_LOG_TAG, "onReadyForSpeech session=$sessionToken locale=$localeTag")
+                    dispatchVoiceState(
+                        state = "ready",
+                        locale = localeTag,
+                        preferOffline = preferOffline,
+                        provider = providerPkg,
+                        clientSessionId = clientSessionId,
+                    )
+                }
+
+                override fun onBeginningOfSpeech() {
+                    if (sessionToken != voiceSessionId) return
+                    dispatchVoiceState(
+                        state = "speaking",
+                        locale = localeTag,
+                        preferOffline = preferOffline,
+                        provider = providerPkg,
+                        clientSessionId = clientSessionId,
+                    )
+                }
+
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onError(error: Int) {
+
+                override fun onEndOfSpeech() {
                     if (sessionToken != voiceSessionId) return
-                    val msg = when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                        -> "No speech detected. Please tap and speak clearly."
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
-                        else -> "Speech recognition error. Try typing below."
+                    dispatchVoiceState(
+                        state = "processing",
+                        locale = localeTag,
+                        preferOffline = preferOffline,
+                        provider = providerPkg,
+                        clientSessionId = clientSessionId,
+                    )
+                }
+
+                override fun onError(error: Int) {
+                    if (sessionToken != voiceSessionId || sawTerminalCallback) return
+                    sawTerminalCallback = true
+                    val fallbackLocale = if (allowLocaleFallback) {
+                        VoiceSpeechHelper.fallbackLocaleFor(localeTag)
+                    } else {
+                        null
                     }
-                    dispatchVoiceResult(ok = false, transcript = null, error = msg)
-                    destroyRecognizerIfCurrent(sessionToken)
+                    val info = VoiceSpeechHelper.mapError(
+                        errorCode = error,
+                        usedPreferOffline = preferOffline,
+                        canFallbackLocale = fallbackLocale != null,
+                    )
+                    Log.w(
+                        VOICE_LOG_TAG,
+                        "onError session=$sessionToken code=${info.codeName}($error) locale=$localeTag preferOffline=$preferOffline provider=${providerPkg ?: "default"}",
+                    )
+
+                    // Destroy cleanly without calling stopListening()+cancel() inside onError
+                    destroyRecognizerIfCurrent(sessionToken, cancelFirst = false)
+
+                    // One-time automatic fallback from offline preference to default/online provider
+                    if (info.shouldRetryWithoutOffline && allowOnlineFallback) {
+                        Log.i(VOICE_LOG_TAG, "Retrying session=$sessionToken without EXTRA_PREFER_OFFLINE")
+                        dispatchVoiceState(
+                            state = "retrying_online",
+                            locale = localeTag,
+                            preferOffline = false,
+                            provider = providerPkg,
+                            clientSessionId = clientSessionId,
+                        )
+                        scheduleSpeechRecognitionOnMainThread(
+                            localeTag = localeTag,
+                            sessionToken = sessionToken,
+                            clientSessionId = clientSessionId,
+                            preferOffline = false,
+                            allowOnlineFallback = false,
+                            allowLocaleFallback = allowLocaleFallback,
+                            delayMs = 200L,
+                            useExplicitComponent = useExplicitComponent,
+                        )
+                        return
+                    }
+
+                    // One-time fallback if a device rejects the exact locale (e.g. gu-IN -> hi-IN -> en-IN)
+                    if (info.shouldTryFallbackLocale && fallbackLocale != null) {
+                        Log.i(VOICE_LOG_TAG, "Retrying session=$sessionToken with fallback locale=$fallbackLocale")
+                        dispatchVoiceState(
+                            state = "retrying_online",
+                            locale = fallbackLocale,
+                            preferOffline = false,
+                            provider = providerPkg,
+                            clientSessionId = clientSessionId,
+                        )
+                        scheduleSpeechRecognitionOnMainThread(
+                            localeTag = fallbackLocale,
+                            sessionToken = sessionToken,
+                            clientSessionId = clientSessionId,
+                            preferOffline = false,
+                            allowOnlineFallback = false,
+                            allowLocaleFallback = false,
+                            delayMs = 200L,
+                            useExplicitComponent = useExplicitComponent,
+                        )
+                        return
+                    }
+
+                    // One-time explicit component retry if default binding failed with CLIENT/SERVER_DISCONNECTED
+                    if (
+                        !useExplicitComponent &&
+                        (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED) &&
+                        resolveRecognitionServiceComponent() != null
+                    ) {
+                        Log.i(VOICE_LOG_TAG, "Retrying session=$sessionToken with explicit RecognitionService component")
+                        scheduleSpeechRecognitionOnMainThread(
+                            localeTag = localeTag,
+                            sessionToken = sessionToken,
+                            clientSessionId = clientSessionId,
+                            preferOffline = false,
+                            allowOnlineFallback = false,
+                            allowLocaleFallback = false,
+                            delayMs = 250L,
+                            useExplicitComponent = true,
+                        )
+                        return
+                    }
+
+                    isVoiceListeningOrStarting = false
+                    activeVoiceClientSessionId = null
+                    pendingVoiceClientSessionId = null
+                    dispatchVoiceResult(
+                        ok = false,
+                        transcript = null,
+                        error = info.message,
+                        errorCode = info.errorCode,
+                        errorCodeName = info.codeName,
+                        retryable = info.retryable,
+                        provider = providerPkg,
+                        clientSessionId = clientSessionId,
+                    )
                 }
 
                 override fun onResults(results: Bundle?) {
-                    if (sessionToken != voiceSessionId) return
+                    if (sessionToken != voiceSessionId || sawTerminalCallback) return
+                    sawTerminalCallback = true
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val cleanMatches = matches
                         ?.map { it.trim() }
@@ -589,57 +967,170 @@ class MainActivity : AppCompatActivity() {
                         ?.distinct()
                         ?.take(5)
                         .orEmpty()
-                    val top = cleanMatches.firstOrNull().orEmpty()
+                    val top = cleanMatches.firstOrNull().orEmpty().ifEmpty { lastPartialText.trim() }
+                    Log.i(
+                        VOICE_LOG_TAG,
+                        "onResults session=$sessionToken hasText=${top.isNotEmpty()} count=${cleanMatches.size}",
+                    )
+                    destroyRecognizerIfCurrent(sessionToken, cancelFirst = false)
+                    isVoiceListeningOrStarting = false
+                    activeVoiceClientSessionId = null
+                    pendingVoiceClientSessionId = null
                     if (top.isNotEmpty()) {
-                        dispatchVoiceResult(ok = true, transcript = top, error = null, alternatives = cleanMatches)
+                        dispatchVoiceResult(
+                            ok = true,
+                            transcript = top,
+                            error = null,
+                            alternatives = if (cleanMatches.isNotEmpty()) cleanMatches else listOf(top),
+                            provider = providerPkg,
+                            clientSessionId = clientSessionId,
+                        )
                     } else {
-                        dispatchVoiceResult(ok = false, transcript = null, error = "No speech detected.")
+                        val info = VoiceSpeechHelper.mapError(SpeechRecognizer.ERROR_NO_MATCH)
+                        dispatchVoiceResult(
+                            ok = false,
+                            transcript = null,
+                            error = info.message,
+                            errorCode = info.errorCode,
+                            errorCodeName = info.codeName,
+                            retryable = true,
+                            provider = providerPkg,
+                            clientSessionId = clientSessionId,
+                        )
                     }
-                    destroyRecognizerIfCurrent(sessionToken)
                 }
 
-                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (sessionToken != voiceSessionId) return
+                    val partial = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (partial.isNotEmpty()) {
+                        lastPartialText = partial
+                        dispatchVoiceState(
+                            state = "partial",
+                            partial = partial,
+                            locale = localeTag,
+                            preferOffline = preferOffline,
+                            provider = providerPkg,
+                            clientSessionId = clientSessionId,
+                        )
+                    }
+                }
+
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
 
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                    VoiceSpeechHelper.MIN_SPEECH_LENGTH_MS,
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    VoiceSpeechHelper.COMPLETE_SILENCE_MS,
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    VoiceSpeechHelper.POSSIBLY_COMPLETE_SILENCE_MS,
+                )
+                if (preferOffline) {
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                }
             }
             recognizer.startListening(intent)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(VOICE_LOG_TAG, "startListening exception session=$sessionToken type=${e.javaClass.simpleName}")
             if (sessionToken == voiceSessionId) {
-                dispatchVoiceResult(ok = false, transcript = null, error = "Could not start voice recognition.")
+                destroyRecognizerIfCurrent(sessionToken, cancelFirst = false)
+                isVoiceListeningOrStarting = false
+                activeVoiceClientSessionId = null
+                pendingVoiceClientSessionId = null
+                dispatchVoiceResult(
+                    ok = false,
+                    transcript = null,
+                    error = "Could not start voice recognition (${e.javaClass.simpleName}). Please tap Retry or type below.",
+                    errorCode = -2,
+                    errorCodeName = "START_EXCEPTION",
+                    retryable = true,
+                    provider = providerPkg,
+                    clientSessionId = clientSessionId,
+                )
             }
         }
     }
 
-    private fun destroyRecognizerIfCurrent(sessionToken: Int) {
-        if (sessionToken != voiceSessionId) return
-        voiceSessionId += 1
-        try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {
-            // ignore cleanup errors
-        }
+    private fun cancelPendingStartAndDestroyRecognizer() {
+        pendingVoiceStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingVoiceStartRunnable = null
+        destroyRecognizerOnly(cancelFirst = true)
+    }
+
+    private fun destroyRecognizerOnly(cancelFirst: Boolean = true) {
+        val current = speechRecognizer
         speechRecognizer = null
+        if (current != null) {
+            try {
+                if (cancelFirst) {
+                    current.cancel()
+                }
+            } catch (_: Exception) {
+                // ignore cancel errors
+            }
+            try {
+                current.destroy()
+            } catch (_: Exception) {
+                // ignore destroy errors
+            }
+        }
+    }
+
+    private fun destroyRecognizerIfCurrent(sessionToken: Int, cancelFirst: Boolean = false) {
+        if (sessionToken != voiceSessionId) return
+        destroyRecognizerOnly(cancelFirst = cancelFirst)
     }
 
     private fun stopSpeechRecognition() {
         voiceSessionId += 1
-        runOnUiThread {
-            try {
-                speechRecognizer?.stopListening()
-                speechRecognizer?.cancel()
-                speechRecognizer?.destroy()
-            } catch (_: Exception) {
-                // ignore cleanup errors
-            }
-            speechRecognizer = null
+        awaitingMicPermission = false
+        isVoiceListeningOrStarting = false
+        activeVoiceClientSessionId = null
+        pendingVoiceClientSessionId = null
+        mainHandler.post {
+            cancelPendingStartAndDestroyRecognizer()
+        }
+    }
+
+    private fun dispatchVoiceState(
+        state: String,
+        partial: String? = null,
+        locale: String? = null,
+        preferOffline: Boolean? = null,
+        provider: String? = null,
+        clientSessionId: String? = null,
+    ) {
+        if (!::webView.isInitialized || isDestroyed || isFinishing) return
+        val payload = JSONObject().apply {
+            put("state", state)
+            if (partial != null) put("partial", partial)
+            if (locale != null) put("locale", locale)
+            if (preferOffline != null) put("preferOffline", preferOffline)
+            if (provider != null) put("provider", provider)
+            if (clientSessionId != null) put("clientSessionId", clientSessionId)
+        }.toString()
+        webView.post {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('paisabachao-android-voice-state', { detail: $payload }));",
+                null,
+            )
         }
     }
 
@@ -648,13 +1139,25 @@ class MainActivity : AppCompatActivity() {
         transcript: String?,
         error: String?,
         alternatives: List<String> = emptyList(),
+        errorCode: Int? = null,
+        errorCodeName: String? = null,
+        retryable: Boolean? = null,
+        permanentlyDenied: Boolean? = null,
+        provider: String? = null,
+        clientSessionId: String? = null,
     ) {
-        if (!::webView.isInitialized) return
+        if (!::webView.isInitialized || isDestroyed || isFinishing) return
         val payload = JSONObject().apply {
             put("ok", ok)
             if (transcript != null) put("transcript", transcript)
             if (alternatives.isNotEmpty()) put("alternatives", JSONArray(alternatives))
             if (error != null) put("error", error)
+            if (errorCode != null) put("errorCode", errorCode)
+            if (errorCodeName != null) put("errorCodeName", errorCodeName)
+            if (retryable != null) put("retryable", retryable)
+            if (permanentlyDenied != null) put("permanentlyDenied", permanentlyDenied)
+            if (provider != null) put("provider", provider)
+            if (clientSessionId != null) put("clientSessionId", clientSessionId)
         }.toString()
         webView.post {
             webView.evaluateJavascript(
@@ -1510,5 +2013,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val APP_HOST = LocalAssetRouter.APP_HOST
+        private const val VOICE_LOG_TAG = "PaisaBachaoVoice"
     }
 }

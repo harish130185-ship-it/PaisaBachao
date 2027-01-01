@@ -23,6 +23,7 @@ interface EasyModeHomeProps {
   timezone: string;
   hideAmounts: boolean;
   summary: PeriodFinancialSummary;
+  showSuggestedDailySpend?: boolean;
   onToggleHide: () => void;
   onExitEasyMode: () => void;
   onOpenAddExpense: () => void;
@@ -36,6 +37,7 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
   timezone,
   hideAmounts,
   summary,
+  showSuggestedDailySpend = false,
   onToggleHide,
   onExitEasyMode,
   onOpenAddExpense,
@@ -51,11 +53,13 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
     const text =
       lang === 'hi'
         ? `नमस्ते। इस महीने आपका ${Math.round(summary.netExpenses)} रुपये खर्च हुआ है और बजट में ${Math.round(Math.max(0, summary.remainingBudget))} रुपये बाकी हैं।`
-        : lang === 'hg'
-          ? `Namaste. Is mahine aapka ${Math.round(summary.netExpenses)} rupaye kharch hua hai aur budget mein ${Math.round(Math.max(0, summary.remainingBudget))} rupaye baaki hain.`
-          : `Hello. You have spent ${Math.round(summary.netExpenses)} rupees this month and have ${Math.round(Math.max(0, summary.remainingBudget))} rupees remaining in your budget.`;
+        : lang === 'gu'
+          ? `નમસ્તે. આ મહિને તમારો ${Math.round(summary.netExpenses)} રૂપિયા ખર્ચ થયો છે અને બજેટમાં ${Math.round(Math.max(0, summary.remainingBudget))} રૂપિયા બાકી છે.`
+          : lang === 'hg'
+            ? `Namaste. Is mahine aapka ${Math.round(summary.netExpenses)} rupaye kharch hua hai aur budget mein ${Math.round(Math.max(0, summary.remainingBudget))} rupaye baaki hain.`
+            : `Hello. You have spent ${Math.round(summary.netExpenses)} rupees this month and have ${Math.round(Math.max(0, summary.remainingBudget))} rupees remaining in your budget.`;
     const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = lang === 'hi' ? 'hi-IN' : 'en-IN';
+    utter.lang = lang === 'hi' ? 'hi-IN' : lang === 'gu' ? 'gu-IN' : 'en-IN';
     window.speechSynthesis.speak(utter);
   };
 
@@ -79,7 +83,7 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
                 className="pb-btn-secondary px-4"
               >
                 <Volume2 className="h-5 w-5 text-[#087F5B]" />
-                <span>{lang === 'hi' ? 'सुनें' : lang === 'hg' ? 'Sunein' : 'Listen'}</span>
+                <span>{lang === 'hi' ? 'सुनें' : lang === 'gu' ? 'સાંભળો' : lang === 'hg' ? 'Sunein' : 'Listen'}</span>
               </button>
             ) : null}
             <button
@@ -87,7 +91,7 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
               onClick={onExitEasyMode}
               className="pb-btn-secondary px-4"
             >
-              {lang === 'hi' ? 'सामान्य मोड' : lang === 'hg' ? 'Normal Mode' : 'Standard View'}
+              {lang === 'hi' ? 'सामान्य मोड' : lang === 'gu' ? 'સામાન્ય મોડ' : lang === 'hg' ? 'Normal Mode' : 'Standard View'}
             </button>
           </div>
         </div>
@@ -124,7 +128,9 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
             : `${formatMoneyClean(summary.netExpenses, currency)} ${t(lang, 'totalExpenses')} / ${formatMoneyClean(summary.budgetAmount, currency)} ${t(lang, 'monthlyBudget')}`}
         </p>
 
-        {summary.suggestedDailyLimit !== null && summary.monthState === 'current' ? (
+        {showSuggestedDailySpend &&
+        summary.suggestedDailyLimit !== null &&
+        summary.monthState === 'current' ? (
           <div className="rounded-2xl bg-[#E8F8F0] p-4 text-base font-bold text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-200">
             {t(lang, 'dailyBudgetLimit')}:{' '}
             {hideAmounts ? masked : formatMoneyClean(summary.suggestedDailyLimit, currency)}

@@ -114,7 +114,11 @@ export const AccountsUdharPage: React.FC = () => {
   const [udharAmount, setUdharAmount] = useState('');
   const [udharDue, setUdharDue] = useState('');
   const [udharNotes, setUdharNotes] = useState('');
+  const [udharAccountId, setUdharAccountId] = useState('');
+  const [udharHistorical, setUdharHistorical] = useState(false);
   const [repayAmounts, setRepayAmounts] = useState<Record<string, string>>({});
+  const [repayAccountIds, setRepayAccountIds] = useState<Record<string, string>>({});
+  const [repayErrors, setRepayErrors] = useState<Record<string, string>>({});
 
   // Recurring form
   const [recDesc, setRecDesc] = useState('');
@@ -124,12 +128,24 @@ export const AccountsUdharPage: React.FC = () => {
   const [recDay, setRecDay] = useState('5');
 
   const accounts = data.accounts ?? [];
+  const activeAccounts = useMemo(
+    () => accounts.filter((a) => !a.isArchived && a.kind !== 'credit_card' && a.kind !== 'liability'),
+    [accounts],
+  );
+  const defaultAssetAccountId = useMemo(
+    () =>
+      activeAccounts.find((a) => a.isDefault && (a.kind === 'savings' || a.kind === 'current'))?.id ??
+      activeAccounts.find((a) => a.kind === 'savings' || a.kind === 'current')?.id ??
+      activeAccounts[0]?.id ??
+      '',
+    [activeAccounts],
+  );
   const udharEntries = data.udharEntries ?? [];
   const recurringRules = data.recurringRules ?? [];
 
   const balances = useMemo(
-    () => computeAccountBalances(accounts, data.expenses, data.incomes),
-    [accounts, data.expenses, data.incomes],
+    () => computeAccountBalances(accounts, data.expenses, data.incomes, udharEntries),
+    [accounts, data.expenses, data.incomes, udharEntries],
   );
   const udharSummary = useMemo(() => computeUdharSummary(udharEntries), [udharEntries]);
   const netWorth = useMemo(
@@ -223,12 +239,23 @@ export const AccountsUdharPage: React.FC = () => {
       pushToast('Enter person name and valid amount.', 'error');
       return;
     }
+    const chosenAccountId = udharHistorical ? null : (udharAccountId || defaultAssetAccountId || null);
+    const chosenAccount = chosenAccountId ? activeAccounts.find((a) => a.id === chosenAccountId) : null;
+    const derivedMethod: PaymentMethod =
+      chosenAccount?.kind === 'cash'
+        ? 'cash'
+        : chosenAccount?.kind === 'wallet'
+          ? 'wallet'
+          : 'upi';
     const res = await addUdharEntry({
       personName: udharPerson.trim(),
       direction: udharDir,
       principalAmount: amt,
       entryDate: today,
       dueDate: udharDue || null,
+      accountId: chosenAccountId,
+      paymentMethod: derivedMethod,
+      isHistorical: udharHistorical,
       notes: udharNotes.trim() || undefined,
     });
     if (res.ok) {
@@ -236,13 +263,26 @@ export const AccountsUdharPage: React.FC = () => {
       setUdharAmount('');
       setUdharDue('');
       setUdharNotes('');
+      setUdharHistorical(false);
       if (res.savedOffline) {
         pushToast('Udhar saved offline — pending sync.', 'info');
       } else if (res.savedLocalOnly) {
-        pushToast('Udhar saved on this device only (excluded from monthly expenses).', 'info');
+        pushToast(
+          udharHistorical
+            ? 'Historical Udhar saved locally (account balance unchanged).'
+            : 'Udhar saved on this device only (account balance updated, excluded from expenses).',
+          'info',
+        );
       } else {
-        pushToast('Udhar entry synced to cloud (excluded from monthly expenses).', 'success');
+        pushToast(
+          udharHistorical
+            ? 'Historical Udhar synced (account balance unchanged, net worth updated).'
+            : 'Udhar entry synced (account balance updated, excluded from monthly expenses).',
+          'success',
+        );
       }
+    } else if (res.error) {
+      pushToast(res.error, 'error');
     }
   };
 
@@ -480,6 +520,7 @@ export const AccountsUdharPage: React.FC = () => {
                   type="number"
                   min="1"
                   step="0.01"
+                  aria-label="Transfer amount"
                   placeholder="Amount (₹)"
                   value={txAmount}
                   onChange={(e) => setTxAmount(e.target.value)}
@@ -528,6 +569,7 @@ export const AccountsUdharPage: React.FC = () => {
                   type="number"
                   min="0"
                   step="0.01"
+                  aria-label={accKind === 'credit_card' ? 'Opening owed amount' : 'Opening balance amount'}
                   placeholder={accKind === 'credit_card' ? 'Opening owed (₹)' : 'Opening balance (₹)'}
                   value={accBalance}
                   onChange={(e) => setAccBalance(e.target.value)}
@@ -537,6 +579,7 @@ export const AccountsUdharPage: React.FC = () => {
                   <input
                     type="number"
                     min="0"
+                    aria-label="Credit limit amount"
                     placeholder="Credit limit (₹)"
                     value={accCreditLimit}
                     onChange={(e) => setAccCreditLimit(e.target.value)}
@@ -569,9 +612,10 @@ export const AccountsUdharPage: React.FC = () => {
               <p className="text-xs text-[var(--pb-text-secondary)]">
                 Loan principal given or received is tracked separately and never inflates your monthly expenses or income.
               </p>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <input
                   type="text"
+                  aria-label="Person name"
                   placeholder="Person name (e.g., Ramesh)"
                   value={udharPerson}
                   onChange={(e) => setUdharPerson(e.target.value)}
@@ -588,13 +632,29 @@ export const AccountsUdharPage: React.FC = () => {
                 </select>
                 <input
                   type="number"
-                  min="1"
+                  min="0.01"
                   step="0.01"
+                  aria-label="Udhar amount"
                   placeholder="Amount (₹)"
                   value={udharAmount}
                   onChange={(e) => setUdharAmount(e.target.value)}
                   className="pb-input text-sm"
                 />
+                <select
+                  value={udharAccountId || defaultAssetAccountId}
+                  disabled={udharHistorical}
+                  onChange={(e) => setUdharAccountId(e.target.value)}
+                  className="pb-input text-sm disabled:opacity-50"
+                  aria-label={udharDir === 'given' ? 'From account' : 'Into account'}
+                >
+                  <option value="">{udharDir === 'given' ? 'From account...' : 'Into account...'}</option>
+                  {activeAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {udharDir === 'given' ? 'From: ' : 'Into: '}
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
                 <input
                   type="date"
                   value={udharDue}
@@ -603,6 +663,15 @@ export const AccountsUdharPage: React.FC = () => {
                   className="pb-input text-sm"
                 />
               </div>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--pb-text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={udharHistorical}
+                  onChange={(e) => setUdharHistorical(e.target.checked)}
+                  className="h-4 w-4 accent-[#087F5B]"
+                />
+                Historical / opening Udhar (track outstanding balance without changing current account balance)
+              </label>
               <div className="flex flex-wrap gap-2">
                 <input
                   type="text"
@@ -677,6 +746,11 @@ export const AccountsUdharPage: React.FC = () => {
                                   ? 'Given'
                                   : 'Received'}
                             </span>
+                            {u.isHistorical ? (
+                              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                Historical
+                              </span>
+                            ) : null}
                             <SyncBadge status={u.syncStatus} isGuest={isGuest} lang={lang} />
                           </div>
                           <div className="text-xs text-[var(--pb-text-secondary)]">
@@ -695,26 +769,84 @@ export const AccountsUdharPage: React.FC = () => {
                         </div>
                       </div>
                       {u.status !== 'settled' ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            type="number"
-                            min="0.01"
-                            step="0.01"
-                            placeholder="Repayment ₹"
-                            aria-label={`Repayment amount for ${u.personName}`}
-                            value={repayAmounts[u.id] ?? ''}
-                            onChange={(e) =>
-                              setRepayAmounts((prev) => ({ ...prev, [u.id]: e.target.value }))
-                            }
-                            className="pb-input min-h-[44px] max-w-[150px] text-sm"
-                          />
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const val = Number(repayAmounts[u.id]);
-                              if (Number.isFinite(val) && val > 0) {
-                                const res = await recordUdharRepayment(u.id, val, 'Partial repayment');
-                                if (!res.ok) return;
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              placeholder="Repayment ₹"
+                              aria-label={`Repayment amount for ${u.personName}`}
+                              value={repayAmounts[u.id] ?? ''}
+                              onChange={(e) => {
+                                setRepayAmounts((prev) => ({ ...prev, [u.id]: e.target.value }));
+                                if (repayErrors[u.id]) {
+                                  setRepayErrors((prev) => {
+                                    const next = { ...prev };
+                                    delete next[u.id];
+                                    return next;
+                                  });
+                                }
+                              }}
+                              className="pb-input min-h-[44px] max-w-[140px] text-sm"
+                            />
+                            <select
+                              value={repayAccountIds[u.id] ?? u.accountId ?? defaultAssetAccountId}
+                              onChange={(e) =>
+                                setRepayAccountIds((prev) => ({ ...prev, [u.id]: e.target.value }))
+                              }
+                              aria-label={
+                                u.direction === 'given'
+                                  ? `Receiving account for ${u.personName}`
+                                  : `Paying account for ${u.personName}`
+                              }
+                              className="pb-input min-h-[44px] max-w-[170px] text-xs"
+                            >
+                              {activeAccounts.map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {u.direction === 'given' ? 'Into: ' : 'From: '}
+                                  {a.name}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const val = Number(repayAmounts[u.id]);
+                                if (!Number.isFinite(val) || val <= 0) {
+                                  setRepayErrors((prev) => ({
+                                    ...prev,
+                                    [u.id]: 'Enter a repayment amount greater than zero.',
+                                  }));
+                                  return;
+                                }
+                                const chosenId = repayAccountIds[u.id] ?? u.accountId ?? (defaultAssetAccountId || null);
+                                const chosenAcc = chosenId ? activeAccounts.find((a) => a.id === chosenId) : null;
+                                const pm: PaymentMethod =
+                                  chosenAcc?.kind === 'cash'
+                                    ? 'cash'
+                                    : chosenAcc?.kind === 'wallet'
+                                      ? 'wallet'
+                                      : (u.paymentMethod ?? 'upi');
+                                const res = await recordUdharRepayment(
+                                  u.id,
+                                  val,
+                                  'Partial repayment',
+                                  undefined,
+                                  { accountId: chosenId, paymentMethod: pm },
+                                );
+                                if (!res.ok) {
+                                  setRepayErrors((prev) => ({
+                                    ...prev,
+                                    [u.id]: res.error || 'Repayment rejected.',
+                                  }));
+                                  return;
+                                }
+                                setRepayErrors((prev) => {
+                                  const next = { ...prev };
+                                  delete next[u.id];
+                                  return next;
+                                });
                                 setRepayAmounts((prev) => ({ ...prev, [u.id]: '' }));
                                 pushToast(
                                   res.savedOffline
@@ -724,49 +856,76 @@ export const AccountsUdharPage: React.FC = () => {
                                       : `Repayment of ${formatMoneyClean(val, currency)} synced to cloud.`,
                                   res.savedOffline || res.savedLocalOnly ? 'info' : 'success',
                                 );
-                              }
-                            }}
-                            className="pb-btn-secondary min-h-[44px] px-3 text-xs"
-                          >
-                            Record Repayment
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const res = await settleUdharEntry(u.id);
-                              if (!res.ok) return;
-                              pushToast(
-                                res.savedOffline
-                                  ? `${u.personName} marked settled offline — pending sync.`
-                                  : res.savedLocalOnly
-                                    ? `${u.personName} marked settled on this device only.`
-                                    : `${u.personName} settled and synced to cloud.`,
-                                res.savedOffline || res.savedLocalOnly ? 'info' : 'success',
-                              );
-                            }}
-                            className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-[#087F5B] px-3 text-xs font-bold text-white"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Settle Full
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const res = await deleteUdharEntry(u.id);
-                              if (!res.ok) {
-                                pushToast(res.error || 'Could not delete Udhar entry.', 'error');
-                              } else if (res.savedOffline) {
-                                pushToast('Udhar deleted offline — pending sync.', 'info');
-                              } else if (res.savedLocalOnly) {
-                                pushToast('Udhar removed on this device only.', 'info');
-                              } else {
-                                pushToast('Udhar deleted and synced.', 'success');
-                              }
-                            }}
-                            aria-label={`Delete Udhar for ${u.personName}`}
-                            className="flex h-11 w-11 items-center justify-center rounded-xl text-[var(--pb-text-secondary)] hover:text-rose-600"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                              }}
+                              className="pb-btn-secondary min-h-[44px] px-3 text-xs"
+                            >
+                              Record Repayment
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const chosenId = repayAccountIds[u.id] ?? u.accountId ?? (defaultAssetAccountId || null);
+                                const chosenAcc = chosenId ? activeAccounts.find((a) => a.id === chosenId) : null;
+                                const pm: PaymentMethod =
+                                  chosenAcc?.kind === 'cash'
+                                    ? 'cash'
+                                    : chosenAcc?.kind === 'wallet'
+                                      ? 'wallet'
+                                      : (u.paymentMethod ?? 'upi');
+                                const res = await settleUdharEntry(u.id, {
+                                  accountId: chosenId,
+                                  paymentMethod: pm,
+                                });
+                                if (!res.ok) {
+                                  setRepayErrors((prev) => ({
+                                    ...prev,
+                                    [u.id]: res.error || 'Could not settle entry.',
+                                  }));
+                                  return;
+                                }
+                                setRepayErrors((prev) => {
+                                  const next = { ...prev };
+                                  delete next[u.id];
+                                  return next;
+                                });
+                                pushToast(
+                                  res.savedOffline
+                                    ? `${u.personName} marked settled offline — pending sync.`
+                                    : res.savedLocalOnly
+                                      ? `${u.personName} marked settled on this device only.`
+                                      : `${u.personName} settled and synced to cloud.`,
+                                  res.savedOffline || res.savedLocalOnly ? 'info' : 'success',
+                                );
+                              }}
+                              className="inline-flex min-h-[44px] items-center gap-1 rounded-xl bg-[#087F5B] px-3 text-xs font-bold text-white"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" /> Settle Full
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await deleteUdharEntry(u.id);
+                                if (!res.ok) {
+                                  pushToast(res.error || 'Could not delete Udhar entry.', 'error');
+                                } else if (res.savedOffline) {
+                                  pushToast('Udhar deleted offline — pending sync.', 'info');
+                                } else if (res.savedLocalOnly) {
+                                  pushToast('Udhar removed on this device only.', 'info');
+                                } else {
+                                  pushToast('Udhar deleted and synced.', 'success');
+                                }
+                              }}
+                              aria-label={`Delete Udhar for ${u.personName}`}
+                              className="flex h-11 w-11 items-center justify-center rounded-xl text-[var(--pb-text-secondary)] hover:text-rose-600"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                          {repayErrors[u.id] ? (
+                            <p role="alert" className="text-xs font-semibold text-rose-600">
+                              {repayErrors[u.id]}
+                            </p>
+                          ) : null}
                         </div>
                       ) : (
                         <div className="flex justify-end">
@@ -814,6 +973,7 @@ export const AccountsUdharPage: React.FC = () => {
                   type="number"
                   min="1"
                   step="0.01"
+                  aria-label="Recurring amount"
                   placeholder="Amount (₹)"
                   value={recAmount}
                   onChange={(e) => setRecAmount(e.target.value)}

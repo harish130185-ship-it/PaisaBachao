@@ -1357,37 +1357,30 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             ))}
 
             <div className="space-y-3 border-t border-[var(--pb-border)] pt-3 text-xs text-[var(--pb-text-secondary)]">
-              <div className="flex flex-wrap items-center gap-2">
-                {(['en', 'hi', 'hg', 'gu'] as const).map((code) => (
-                  <button
-                    key={code}
-                    type="button"
-                    onClick={() => void updateProfile({ preferredLanguage: code })}
-                    className={`min-h-[48px] rounded-xl border px-3.5 text-xs font-bold ${
-                      lang === code
-                        ? 'border-[var(--pb-primary)] bg-[var(--pb-primary)] text-[var(--pb-on-primary)]'
-                        : 'border-[var(--pb-border)]'
-                    }`}
-                  >
-                    {code === 'en' ? 'English' : code === 'hi' ? 'हिंदी' : code === 'gu' ? 'ગુજરાતી' : 'Hinglish'}
-                  </button>
-                ))}
-              </div>
               <div className="flex items-center justify-between gap-2">
                 <span>{syncLabel}</span>
-                {canInstall ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMoreOpen(false);
-                      void promptInstall();
-                    }}
-                    className="pb-btn-secondary min-h-[48px] px-3 text-xs"
+                <div className="flex items-center gap-2">
+                  <NavLink
+                    to="/app/settings"
+                    onClick={() => setMobileMoreOpen(false)}
+                    className="inline-flex min-h-[40px] items-center rounded-xl border border-[var(--pb-border)] px-3 text-xs font-bold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
                   >
-                    <Download className="h-4 w-4" />
-                    {t(lang, 'installApp')}
-                  </button>
-                ) : null}
+                    {t(lang, 'languageSetting')}
+                  </NavLink>
+                  {canInstall ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMoreOpen(false);
+                        void promptInstall();
+                      }}
+                      className="pb-btn-secondary min-h-[40px] px-3 text-xs"
+                    >
+                      <Download className="h-4 w-4" />
+                      {t(lang, 'installApp')}
+                    </button>
+                  ) : null}
+                </div>
               </div>
               <PoweredByBadge brand={brand} />
             </div>

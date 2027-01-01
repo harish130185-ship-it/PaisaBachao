@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="in.paisabachao.app.PaymentNotificationParserTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-31T13:01:12" hostname="TESTER-LAPTOP" time="0.145">
+<testsuite name="in.paisabachao.app.PaymentNotificationParserTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2027-01-01T05:50:58" hostname="TESTER-LAPTOP" time="1.419">
   <properties/>
-  <testcase name="keepsDistinctVerifiedReferencesSeparate" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.051"/>
-  <testcase name="extractsExplicitTransactionDateAndFlagsYearlessOlderDate" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.024"/>
-  <testcase name="keepsSameSecondUnreferencedAlertsSeparateAndFlagged" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.01"/>
-  <testcase name="ignoresOtpChatsUnselectedAndNonOutgoingAlerts" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.003"/>
-  <testcase name="scrubsUpiIdsAccountCardAndRawText" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.043"/>
-  <testcase name="mergesOnVerifiedRefAndFlagsPossibleDuplicateWithoutRef" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.009"/>
+  <testcase name="keepsDistinctVerifiedReferencesSeparate" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.42"/>
+  <testcase name="extractsExplicitTransactionDateAndFlagsYearlessOlderDate" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.458"/>
+  <testcase name="keepsSameSecondUnreferencedAlertsSeparateAndFlagged" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.044"/>
+  <testcase name="ignoresOtpChatsUnselectedAndNonOutgoingAlerts" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.099"/>
+  <testcase name="scrubsUpiIdsAccountCardAndRawText" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.137"/>
+  <testcase name="mergesOnVerifiedRefAndFlagsPossibleDuplicateWithoutRef" classname="in.paisabachao.app.PaymentNotificationParserTest" time="0.084"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

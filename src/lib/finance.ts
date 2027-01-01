@@ -35,6 +35,80 @@ export function subtractMoney(a: number, b: number): number {
   return fromPaise(toPaise(a) - toPaise(b));
 }
 
+export const UDHAR_REPAY_OUT_MARKER = '[udhar:repay_out]';
+export const UDHAR_REPAY_IN_MARKER = '[udhar:repay_in]';
+
+/**
+ * Determines whether a `loan_repayment` ledger entry represents money leaving the user's
+ * account (repaying someone you borrowed from) vs entering the user's account (receiving
+ * repayment from someone who owed you).
+ * Preserves full backward compatibility with historical rows without rewriting them.
+ */
+export function isOutgoingLoanRepayment(
+  expense: Pick<ExpenseEntry, 'transactionType' | 'udharEntryId' | 'notes'>,
+  udharEntries?: UdharEntry[],
+): boolean {
+  if ((expense.transactionType ?? 'expense') !== 'loan_repayment') return false;
+  if (expense.notes?.includes(UDHAR_REPAY_OUT_MARKER)) return true;
+  if (expense.notes?.includes(UDHAR_REPAY_IN_MARKER)) return false;
+  if (expense.udharEntryId && udharEntries && udharEntries.length > 0) {
+    const linked = udharEntries.find((u) => u.id === expense.udharEntryId);
+    if (linked) {
+      return linked.direction === 'received';
+    }
+  }
+  return false;
+}
+
+/**
+ * Largest Remainder (Hamilton) method so rounded integer percentages sum to
+ * exactly 100 whenever the total is positive (never 99% or 103%).
+ */
+export function allocateRoundedPercentages(values: number[]): number[] {
+  const clean = values.map((v) => (Number.isFinite(v) && v > 0 ? v : 0));
+  const total = clean.reduce((sum, v) => sum + v, 0);
+  if (total <= 0) return clean.map(() => 0);
+
+  const raw = clean.map((v) => (v / total) * 100);
+  const floors = raw.map((r) => Math.floor(r));
+  let remainderPoints = 100 - floors.reduce((sum, f) => sum + f, 0);
+
+  const order = raw
+    .map((r, idx) => ({ idx, frac: r - floors[idx]!, val: clean[idx]! }))
+    .filter((item) => item.val > 0)
+    .sort((a, b) => (b.frac !== a.frac ? b.frac - a.frac : b.val !== a.val ? b.val - a.val : a.idx - b.idx));
+
+  for (let i = 0; i < order.length && remainderPoints > 0; i++) {
+    floors[order[i]!.idx] = (floors[order[i]!.idx] ?? 0) + 1;
+    remainderPoints -= 1;
+  }
+  return floors;
+}
+
+export interface CategoryBreakdownItem {
+  category: string;
+  /** Non-negative net spend for charts/backward compatibility (0 for refund-only credits). */
+  amount: number;
+  grossAmount: number;
+  refundAmount: number;
+  /** Signed net spend (negative when refunds exceed gross spending in this category). */
+  netAmount: number;
+  /** Integer share (0–100) across positive net categories; sums to exactly 100 when >0. */
+  pct: number;
+}
+
+export interface PaymentMethodBreakdownItem {
+  method: PaymentMethod;
+  /** Non-negative net spend for charts/backward compatibility (0 for refund-only credits). */
+  amount: number;
+  grossAmount: number;
+  refundAmount: number;
+  /** Signed net spend (negative when refunds exceed gross spending on this method). */
+  netAmount: number;
+  /** Integer share (0–100) across positive net methods; sums to exactly 100 when >0. */
+  pct: number;
+}
+
 export function getDaysInMonth(monthPrefix: string): number {
   const [yStr, mStr] = monthPrefix.split('-');
   const y = Number(yStr);
@@ -116,8 +190,102 @@ export interface PeriodFinancialSummary {
   daysRemaining: number;
   monthState: 'past' | 'current' | 'future';
   suggestedDailyLimit: number | null;
-  categoryTotals: Array<{ category: string; amount: number }>;
-  paymentMethodTotals: Array<{ method: PaymentMethod; amount: number }>;
+  categoryTotals: CategoryBreakdownItem[];
+  paymentMethodTotals: PaymentMethodBreakdownItem[];
+  positiveCategoryNetTotal: number;
+  refundOnlyCategoryCreditsTotal: number;
+  positiveMethodNetTotal: number;
+  refundOnlyMethodCreditsTotal: number;
+}
+
+function buildCategoryBreakdown(
+  grossMap: Map<string, number>,
+  refundMap: Map<string, number>,
+): {
+  items: CategoryBreakdownItem[];
+  positiveNetTotal: number;
+  refundOnlyCreditsTotal: number;
+} {
+  const keys = new Set<string>([...grossMap.keys(), ...refundMap.keys()]);
+  const rows = Array.from(keys)
+    .map((category) => {
+      const grossP = grossMap.get(category) ?? 0;
+      const refundP = refundMap.get(category) ?? 0;
+      const netP = grossP - refundP;
+      return { category, grossP, refundP, netP };
+    })
+    .filter((r) => r.grossP > 0 || r.refundP > 0)
+    .sort((a, b) => {
+      if (a.netP !== b.netP) return b.netP - a.netP;
+      return b.refundP - a.refundP;
+    });
+
+  const positivePaise = rows.map((r) => (r.netP > 0 ? r.netP : 0));
+  const pcts = allocateRoundedPercentages(positivePaise);
+  let posSumP = 0;
+  let negCreditsP = 0;
+  const items: CategoryBreakdownItem[] = rows.map((r, i) => {
+    if (r.netP > 0) posSumP += r.netP;
+    else if (r.netP < 0) negCreditsP += Math.abs(r.netP);
+    return {
+      category: r.category,
+      amount: fromPaise(Math.max(0, r.netP)),
+      grossAmount: fromPaise(r.grossP),
+      refundAmount: fromPaise(r.refundP),
+      netAmount: fromPaise(r.netP),
+      pct: pcts[i] ?? 0,
+    };
+  });
+  return {
+    items,
+    positiveNetTotal: fromPaise(posSumP),
+    refundOnlyCreditsTotal: fromPaise(negCreditsP),
+  };
+}
+
+function buildPaymentMethodBreakdown(
+  grossMap: Map<PaymentMethod, number>,
+  refundMap: Map<PaymentMethod, number>,
+): {
+  items: PaymentMethodBreakdownItem[];
+  positiveNetTotal: number;
+  refundOnlyCreditsTotal: number;
+} {
+  const keys = new Set<PaymentMethod>([...grossMap.keys(), ...refundMap.keys()]);
+  const rows = Array.from(keys)
+    .map((method) => {
+      const grossP = grossMap.get(method) ?? 0;
+      const refundP = refundMap.get(method) ?? 0;
+      const netP = grossP - refundP;
+      return { method, grossP, refundP, netP };
+    })
+    .filter((r) => r.grossP > 0 || r.refundP > 0)
+    .sort((a, b) => {
+      if (a.netP !== b.netP) return b.netP - a.netP;
+      return b.refundP - a.refundP;
+    });
+
+  const positivePaise = rows.map((r) => (r.netP > 0 ? r.netP : 0));
+  const pcts = allocateRoundedPercentages(positivePaise);
+  let posSumP = 0;
+  let negCreditsP = 0;
+  const items: PaymentMethodBreakdownItem[] = rows.map((r, i) => {
+    if (r.netP > 0) posSumP += r.netP;
+    else if (r.netP < 0) negCreditsP += Math.abs(r.netP);
+    return {
+      method: r.method,
+      amount: fromPaise(Math.max(0, r.netP)),
+      grossAmount: fromPaise(r.grossP),
+      refundAmount: fromPaise(r.refundP),
+      netAmount: fromPaise(r.netP),
+      pct: pcts[i] ?? 0,
+    };
+  });
+  return {
+    items,
+    positiveNetTotal: fromPaise(posSumP),
+    refundOnlyCreditsTotal: fromPaise(negCreditsP),
+  };
 }
 
 /**
@@ -147,8 +315,10 @@ export function computeMonthlyFinancialSummary(params: {
   let ccPaymentsPaise = 0;
   let dealSavingsPaise = 0;
 
-  const categoryPaise = new Map<string, number>();
-  const methodPaise = new Map<PaymentMethod, number>();
+  const categoryGrossPaise = new Map<string, number>();
+  const categoryRefundPaise = new Map<string, number>();
+  const methodGrossPaise = new Map<PaymentMethod, number>();
+  const methodRefundPaise = new Map<PaymentMethod, number>();
 
   for (const exp of expenses) {
     if (!exp.date.startsWith(monthPrefix)) continue;
@@ -183,14 +353,16 @@ export function computeMonthlyFinancialSummary(params: {
     }
     if (txType === 'refund') {
       refundsPaise += amtPaise;
-      categoryPaise.set(exp.category, (categoryPaise.get(exp.category) ?? 0) - amtPaise);
+      categoryRefundPaise.set(exp.category, (categoryRefundPaise.get(exp.category) ?? 0) + amtPaise);
+      const pm: PaymentMethod = exp.paymentMethod ?? 'other';
+      methodRefundPaise.set(pm, (methodRefundPaise.get(pm) ?? 0) + amtPaise);
       continue;
     }
 
     grossExpensesPaise += amtPaise;
-    categoryPaise.set(exp.category, (categoryPaise.get(exp.category) ?? 0) + amtPaise);
+    categoryGrossPaise.set(exp.category, (categoryGrossPaise.get(exp.category) ?? 0) + amtPaise);
     const pm: PaymentMethod = exp.paymentMethod ?? 'other';
-    methodPaise.set(pm, (methodPaise.get(pm) ?? 0) + amtPaise);
+    methodGrossPaise.set(pm, (methodGrossPaise.get(pm) ?? 0) + amtPaise);
   }
 
   const netExpensesPaise = Math.max(0, grossExpensesPaise - refundsPaise);
@@ -261,15 +433,8 @@ export function computeMonthlyFinancialSummary(params: {
     }
   }
 
-  const categoryTotals = Array.from(categoryPaise.entries())
-    .map(([category, paise]) => ({ category, amount: fromPaise(Math.max(0, paise)) }))
-    .filter((c) => c.amount > 0)
-    .sort((a, b) => b.amount - a.amount);
-
-  const paymentMethodTotals = Array.from(methodPaise.entries())
-    .map(([method, paise]) => ({ method, amount: fromPaise(Math.max(0, paise)) }))
-    .filter((m) => m.amount > 0)
-    .sort((a, b) => b.amount - a.amount);
+  const catBreakdown = buildCategoryBreakdown(categoryGrossPaise, categoryRefundPaise);
+  const methodBreakdown = buildPaymentMethodBreakdown(methodGrossPaise, methodRefundPaise);
 
   return {
     totalIncome: fromPaise(totalIncomePaise),
@@ -292,8 +457,12 @@ export function computeMonthlyFinancialSummary(params: {
     netCashBalance,
     ...dayMeta,
     suggestedDailyLimit,
-    categoryTotals,
-    paymentMethodTotals,
+    categoryTotals: catBreakdown.items,
+    paymentMethodTotals: methodBreakdown.items,
+    positiveCategoryNetTotal: catBreakdown.positiveNetTotal,
+    refundOnlyCategoryCreditsTotal: catBreakdown.refundOnlyCreditsTotal,
+    positiveMethodNetTotal: methodBreakdown.positiveNetTotal,
+    refundOnlyMethodCreditsTotal: methodBreakdown.refundOnlyCreditsTotal,
   };
 }
 
@@ -321,8 +490,12 @@ export function computeDateRangeSummary(params: {
   ccPaymentsTotal: number;
   actualDealSavings: number;
   netBalance: number;
-  categoryTotals: Array<{ category: string; amount: number }>;
-  paymentMethodTotals: Array<{ method: PaymentMethod; amount: number }>;
+  categoryTotals: CategoryBreakdownItem[];
+  paymentMethodTotals: PaymentMethodBreakdownItem[];
+  positiveCategoryNetTotal: number;
+  refundOnlyCategoryCreditsTotal: number;
+  positiveMethodNetTotal: number;
+  refundOnlyMethodCreditsTotal: number;
   filteredExpenses: ExpenseEntry[];
 } {
   const { startDate, endDate, expenses, incomes, goals, timeZone = DEFAULT_TIMEZONE } = params;
@@ -339,8 +512,10 @@ export function computeDateRangeSummary(params: {
   let loanRepaymentsPaise = 0;
   let ccPaymentsPaise = 0;
   let dealPaise = 0;
-  const catMap = new Map<string, number>();
-  const pmMap = new Map<PaymentMethod, number>();
+  const catGrossMap = new Map<string, number>();
+  const catRefundMap = new Map<string, number>();
+  const pmGrossMap = new Map<PaymentMethod, number>();
+  const pmRefundMap = new Map<PaymentMethod, number>();
 
   for (const e of filteredExpenses) {
     const amt = Math.max(0, toPaise(e.amount));
@@ -373,13 +548,15 @@ export function computeDateRangeSummary(params: {
     }
     if (txType === 'refund') {
       refundPaise += amt;
-      catMap.set(e.category, (catMap.get(e.category) ?? 0) - amt);
+      catRefundMap.set(e.category, (catRefundMap.get(e.category) ?? 0) + amt);
+      const pm = e.paymentMethod ?? 'other';
+      pmRefundMap.set(pm, (pmRefundMap.get(pm) ?? 0) + amt);
       continue;
     }
     grossPaise += amt;
-    catMap.set(e.category, (catMap.get(e.category) ?? 0) + amt);
+    catGrossMap.set(e.category, (catGrossMap.get(e.category) ?? 0) + amt);
     const pm = e.paymentMethod ?? 'other';
-    pmMap.set(pm, (pmMap.get(pm) ?? 0) + amt);
+    pmGrossMap.set(pm, (pmGrossMap.get(pm) ?? 0) + amt);
   }
 
   let incomePaise = 0;
@@ -399,6 +576,8 @@ export function computeDateRangeSummary(params: {
   }
 
   const netExpensesPaise = Math.max(0, grossPaise - refundPaise);
+  const catBreakdown = buildCategoryBreakdown(catGrossMap, catRefundMap);
+  const methodBreakdown = buildPaymentMethodBreakdown(pmGrossMap, pmRefundMap);
 
   return {
     totalIncome: fromPaise(incomePaise),
@@ -413,14 +592,12 @@ export function computeDateRangeSummary(params: {
     ccPaymentsTotal: fromPaise(ccPaymentsPaise),
     actualDealSavings: fromPaise(dealPaise),
     netBalance: fromPaise(incomePaise - netExpensesPaise),
-    categoryTotals: Array.from(catMap.entries())
-      .map(([category, p]) => ({ category, amount: fromPaise(Math.max(0, p)) }))
-      .filter((c) => c.amount > 0)
-      .sort((a, b) => b.amount - a.amount),
-    paymentMethodTotals: Array.from(pmMap.entries())
-      .map(([method, p]) => ({ method, amount: fromPaise(Math.max(0, p)) }))
-      .filter((m) => m.amount > 0)
-      .sort((a, b) => b.amount - a.amount),
+    categoryTotals: catBreakdown.items,
+    paymentMethodTotals: methodBreakdown.items,
+    positiveCategoryNetTotal: catBreakdown.positiveNetTotal,
+    refundOnlyCategoryCreditsTotal: catBreakdown.refundOnlyCreditsTotal,
+    positiveMethodNetTotal: methodBreakdown.positiveNetTotal,
+    refundOnlyMethodCreditsTotal: methodBreakdown.refundOnlyCreditsTotal,
     filteredExpenses,
   };
 }
@@ -461,6 +638,7 @@ export function computeAccountBalances(
   accounts: FinanceAccount[],
   expenses: ExpenseEntry[],
   incomes: IncomeEntry[],
+  udharEntries: UdharEntry[] = [],
 ): AccountBalanceItem[] {
   const active = accounts.filter((a) => !a.isArchived);
   const paiseMap = new Map<string, number>();
@@ -516,7 +694,13 @@ export function computeAccountBalances(
     if (!srcId) continue;
     const srcKind = kindMap.get(srcId);
     const isLiab = srcKind === 'credit_card' || srcKind === 'liability';
-    if (tx === 'expense' || tx === 'interest' || tx === 'loan_given' || tx === 'goal_contribution') {
+    if (
+      tx === 'expense' ||
+      tx === 'interest' ||
+      tx === 'loan_given' ||
+      tx === 'goal_contribution' ||
+      (tx === 'loan_repayment' && isOutgoingLoanRepayment(e, udharEntries))
+    ) {
       paiseMap.set(srcId, (paiseMap.get(srcId) ?? 0) + (isLiab ? amt : -amt));
     } else if (tx === 'refund' || tx === 'loan_received' || tx === 'loan_repayment') {
       paiseMap.set(srcId, (paiseMap.get(srcId) ?? 0) + (isLiab ? -amt : amt));
@@ -598,7 +782,12 @@ export function computeNetWorth(params: {
   udharPayable: number;
   netWorth: number;
 } {
-  const balances = computeAccountBalances(params.accounts, params.expenses, params.incomes);
+  const balances = computeAccountBalances(
+    params.accounts,
+    params.expenses,
+    params.incomes,
+    params.udharEntries,
+  );
   let assetsP = 0;
   let liabilitiesP = 0;
   for (const b of balances) {
