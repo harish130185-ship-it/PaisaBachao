@@ -6,6 +6,109 @@ export interface ScopeToken {
   readonly epoch: number;
 }
 
+export interface SessionScopeState {
+  readonly scopeId: string;
+  readonly generation: number;
+  readonly signingOut: boolean;
+}
+
+/**
+ * Coordinates the active authenticated/guest scope and a monotonically increasing
+ * generation across AuthContext, DataContext, Realtime/polling, and storage writes.
+ * Synchronously blocks stale in-flight cache/outbox writes during sign-out or
+ * account switching, and supports safe rollback if async sign-out fails.
+ */
+export class SessionGenerationController {
+  private activeScopeId = 'guest';
+  private generation = 0;
+  private signingOut = false;
+  private listeners = new Set<() => void>();
+
+  get state(): SessionScopeState {
+    return {
+      scopeId: this.activeScopeId,
+      generation: this.generation,
+      signingOut: this.signingOut,
+    };
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    for (const listener of Array.from(this.listeners)) {
+      listener();
+    }
+  }
+
+  setScope(nextScopeId: string): SessionScopeState {
+    const normalized = nextScopeId || 'guest';
+    if (normalized !== this.activeScopeId || this.signingOut) {
+      this.activeScopeId = normalized;
+      this.generation += 1;
+      this.signingOut = false;
+      this.emit();
+    }
+    return this.state;
+  }
+
+  beginSignOut(outgoingUserId: string | null): SessionScopeState {
+    this.generation += 1;
+    this.signingOut = true;
+    if (outgoingUserId && outgoingUserId !== 'guest') {
+      this.activeScopeId = outgoingUserId;
+    }
+    this.emit();
+    return this.state;
+  }
+
+  cancelSignOut(restoredUserId: string | null): SessionScopeState {
+    this.generation += 1;
+    this.signingOut = false;
+    this.activeScopeId = restoredUserId || 'guest';
+    this.emit();
+    return this.state;
+  }
+
+  completeSignOut(): SessionScopeState {
+    this.generation += 1;
+    this.signingOut = false;
+    this.activeScopeId = 'guest';
+    this.emit();
+    return this.state;
+  }
+
+  capture(): SessionScopeState {
+    return this.state;
+  }
+
+  canWriteCacheForUser(userId: string, token?: SessionScopeState): boolean {
+    if (!userId || userId === 'guest') return false;
+    if (this.signingOut) return false;
+    if (token) {
+      return (
+        !token.signingOut &&
+        token.scopeId === userId &&
+        this.activeScopeId === userId &&
+        token.generation === this.generation
+      );
+    }
+    return this.activeScopeId === userId;
+  }
+
+  canWritePrefsForScope(scopeId: string, token?: SessionScopeState): boolean {
+    if (!scopeId) return false;
+    if (scopeId === 'guest') return true;
+    return this.canWriteCacheForUser(scopeId, token);
+  }
+}
+
+export const activeSessionGuard = new SessionGenerationController();
+
 /**
  * Tracks the currently active profile scope ('guest' or Supabase user.id) and
  * a monotonically increasing epoch so any late async response started before

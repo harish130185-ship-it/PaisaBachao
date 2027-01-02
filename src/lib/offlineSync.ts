@@ -1,4 +1,5 @@
 import type { AppDataState, ExpenseEntry } from '@/types/domain';
+import { activeSessionGuard, type SessionScopeState } from './accountIsolation';
 import type { ExpenseCloudAdapter } from './expenseSync';
 import { DEFAULT_TIMEZONE, sortExpensesLatestFirst } from './format';
 
@@ -148,8 +149,14 @@ export function saveUserScopedCache(
   userId: string,
   state: AppDataState,
   storage: Pick<Storage, 'setItem'> | null = getSafeLocalStorage(),
+  sessionToken?: SessionScopeState,
 ): void {
-  if (!storage) return;
+  if (!storage || !userId || userId === 'guest') return;
+  if (sessionToken) {
+    if (!activeSessionGuard.canWriteCacheForUser(userId, sessionToken)) return;
+  } else if (activeSessionGuard.state.signingOut) {
+    return;
+  }
   try {
     storage.setItem(getUserCacheKey(userId), JSON.stringify(state));
   } catch {
@@ -193,14 +200,63 @@ export function saveScopedUiPrefs(
   scopeId: string,
   prefs: Partial<LocalUiPrefs>,
   storage: Pick<Storage, 'setItem' | 'getItem'> | null = getSafeLocalStorage(),
+  sessionToken?: SessionScopeState,
 ): void {
   if (!storage) return;
+  if (sessionToken) {
+    if (!activeSessionGuard.canWritePrefsForScope(scopeId, sessionToken)) return;
+  } else if (scopeId !== 'guest' && activeSessionGuard.state.signingOut) {
+    return;
+  }
   try {
     const prev = loadScopedUiPrefs(scopeId, storage);
     storage.setItem(getUiPrefsKey(scopeId), JSON.stringify({ ...prev, ...prefs }));
   } catch {
     // ignore
   }
+}
+
+/**
+ * Counts unsynced outbox operations and device-only/failed financial records for
+ * a signed-in user before sign-out so the UI can warn and allow cancelling while
+ * preserving strict cross-account cache scrubbing if the user confirms.
+ */
+export function countUnsyncedRecordsForSignOut(params: {
+  userId: string;
+  state?: Partial<Pick<AppDataState, 'expenses' | 'udharEntries' | 'accounts' | 'billReminders' | 'recurringRules'>>;
+  storage?: Pick<Storage, 'getItem'> | null;
+}): {
+  expenseOutboxCount: number;
+  v4OutboxCount: number;
+  deviceOnlyRecordCount: number;
+  totalUnsyncedCount: number;
+} {
+  const { userId, state, storage = getSafeLocalStorage() } = params;
+  if (!userId || userId === 'guest') {
+    return { expenseOutboxCount: 0, v4OutboxCount: 0, deviceOnlyRecordCount: 0, totalUnsyncedCount: 0 };
+  }
+  const expenseOutboxCount = readOutbox(userId, storage).length;
+  let v4OutboxCount = 0;
+  try {
+    const rawV4 = storage?.getItem(`paisabachao-v4-sync-outbox:${userId}`);
+    if (rawV4) {
+      const parsed = JSON.parse(rawV4);
+      if (Array.isArray(parsed)) v4OutboxCount = parsed.length;
+    }
+  } catch {
+    // ignore malformed storage
+  }
+  const unsyncedStatuses = new Set(['pending', 'saved_device', 'failed']);
+  const countLocal = (items?: Array<{ syncStatus?: string }>): number =>
+    Array.isArray(items) ? items.filter((item) => Boolean(item.syncStatus && unsyncedStatuses.has(item.syncStatus))).length : 0;
+  const deviceOnlyRecordCount =
+    countLocal(state?.expenses) +
+    countLocal(state?.udharEntries) +
+    countLocal(state?.accounts) +
+    countLocal(state?.billReminders) +
+    countLocal(state?.recurringRules);
+  const totalUnsyncedCount = Math.max(expenseOutboxCount + v4OutboxCount, deviceOnlyRecordCount);
+  return { expenseOutboxCount, v4OutboxCount, deviceOnlyRecordCount, totalUnsyncedCount };
 }
 
 /**
@@ -305,8 +361,9 @@ export async function flushExpenseOutbox(params: {
   cloud: ExpenseCloudAdapter;
   storage?: Storage | null;
   existingExpenses?: ExpenseEntry[];
+  canPersist?: () => boolean;
 }): Promise<FlushOutboxResult> {
-  const { userId, cloud, storage = getSafeLocalStorage(), existingExpenses = [] } = params;
+  const { userId, cloud, storage = getSafeLocalStorage(), existingExpenses = [], canPersist } = params;
   const queue = readOutbox(userId, storage);
   if (queue.length === 0) {
     return { syncedCount: 0, failedCount: 0, remainingQueue: [], idMappings: [] };
@@ -319,6 +376,9 @@ export async function flushExpenseOutbox(params: {
   let failedCount = 0;
 
   for (const item of queue) {
+    if (canPersist && !canPersist()) {
+      return { syncedCount, failedCount, remainingQueue: [], idMappings };
+    }
     try {
       if (item.kind === 'add_expense' && item.expense) {
         const exp = item.expense;
@@ -430,6 +490,8 @@ export async function flushExpenseOutbox(params: {
     }
   }
 
-  writeOutbox(userId, remaining, storage);
+  if (!canPersist || canPersist()) {
+    writeOutbox(userId, remaining, storage);
+  }
   return { syncedCount, failedCount, remainingQueue: remaining, idMappings };
 }

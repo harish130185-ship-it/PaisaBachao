@@ -26,6 +26,7 @@ import {
 import { toPaise } from './finance';
 import { createDefaultAppState, migrateV1ObjectToV2 } from './migrationV1';
 import { sha256HexPrefix } from './paymentNotificationParser';
+import { isLinkedUdharExpense } from './udharAccounting';
 
 export type CloudRestoreTable =
   | 'expense_categories'
@@ -59,6 +60,9 @@ export interface CloudRestoreDbAdapter {
     table: CloudRestoreTable,
     payload: Record<string, unknown>,
     onConflict: string,
+  ) => Promise<{ data: Record<string, unknown> | null; error: { message: string; code?: string } | null }>;
+  restoreUdharBundle?: (
+    rpcParams: Record<string, unknown>,
   ) => Promise<{ data: Record<string, unknown> | null; error: { message: string; code?: string } | null }>;
 }
 
@@ -654,8 +658,25 @@ export async function executeCloudMergeRestore(params: {
     }
   }
 
-  // 3. Expenses (restore BEFORE bills so linkedExpenseId resolves)
+  // 3. Expenses (restore ordinary expenses BEFORE bills so linkedExpenseId resolves;
+  //    hold linked Udhar movements to restore atomically with their parent Udhar entry in step 5)
   const expenseIdMap = new Map<string, string>();
+  const linkedExpensesByUdharKey = new Map<string, ExpenseEntry[]>();
+  const orphanLinkedExpenses: ExpenseEntry[] = [];
+  const incomingUdharIdSet = new Set((incoming.udharEntries ?? []).map((u) => u.id));
+  const useAtomicUdharRestore = typeof adapter.restoreUdharBundle === 'function';
+
+  const resolveLinkedUdharKey = (e: ExpenseEntry): string | null => {
+    if (e.udharEntryId && e.udharEntryId.trim()) return e.udharEntryId.trim();
+    if (typeof e.notes === 'string') {
+      const m = e.notes.match(/\[udhar:([^\]\s]+)\]/i);
+      if (m && m[1] && m[1].toLowerCase() !== 'repay_in' && m[1].toLowerCase() !== 'repay_out') {
+        return m[1].trim();
+      }
+    }
+    return null;
+  };
+
   if ((incoming.expenses ?? []).length > 0) {
     const existingExp = await readTable('expenses');
     if (existingExp !== null) {
@@ -669,6 +690,24 @@ export async function executeCloudMergeRestore(params: {
         if (!byFp.has(fp)) byFp.set(fp, rid);
       }
       for (const e of incoming.expenses ?? []) {
+        if (useAtomicUdharRestore && isLinkedUdharExpense(e)) {
+          const udharKey = resolveLinkedUdharKey(e);
+          if (udharKey && incomingUdharIdSet.has(udharKey)) {
+            const group = linkedExpensesByUdharKey.get(udharKey) ?? [];
+            group.push(e);
+            linkedExpensesByUdharKey.set(udharKey, group);
+            continue;
+          }
+          const fp = fpExpense(e);
+          const mut = e.clientMutationId || stableMut('expenses', e.id, fp);
+          if (byId.has(e.id) || byMut.has(mut) || byFp.has(fp)) {
+            const matchId = byId.has(e.id) ? e.id : byMut.get(mut) ?? byFp.get(fp);
+            if (matchId) expenseIdMap.set(e.id, matchId);
+            continue;
+          }
+          orphanLinkedExpenses.push(e);
+          continue;
+        }
         const fp = fpExpense(e);
         const mut = e.clientMutationId || stableMut('expenses', e.id, fp);
         const matchId = byId.has(e.id) ? e.id : byMut.get(mut) ?? byFp.get(fp);
@@ -796,28 +835,173 @@ export async function executeCloudMergeRestore(params: {
           continue;
         }
         const targetId = isValidUuid(u.id) ? u.id : deterministicRestoreUuid(userId, 'udhar_entries', mut);
-        const ins = await insertWithRetry('udhar_entries', {
-          id: targetId,
-          user_id: userId,
-          person_name: u.personName,
-          direction: u.direction,
-          principal_amount: u.principalAmount,
-          repaid_amount: u.repaidAmount,
-          interest_amount: u.interestAmount ?? 0,
-          entry_date: u.entryDate,
-          due_date: u.dueDate ?? null,
-          status: u.status,
-          account_id: u.accountId ? (accountIdMap.get(u.accountId) ?? u.accountId) : null,
-          payment_method: u.paymentMethod ?? 'upi',
-          is_historical: Boolean(u.isHistorical),
-          notes: u.notes ?? null,
-          repayments: u.repayments ?? [],
-          client_mutation_id: mut,
-        });
-        if (ins.ok && !ins.duplicate) {
-          recordExpected('udhar_entries', { id: ins.id, mut, fpKey: fp });
+        const mappedAccountId = u.accountId ? (accountIdMap.get(u.accountId) ?? u.accountId) : null;
+        const groupedExpenses = linkedExpensesByUdharKey.get(u.id) ?? [];
+
+        const toExpPayload = (e: ExpenseEntry) => {
+          const eFp = fpExpense(e);
+          const eMut = e.clientMutationId || stableMut('expenses', e.id, eFp);
+          const eTargetId = isValidUuid(e.id) ? e.id : deterministicRestoreUuid(userId, 'expenses', eMut);
+          return {
+            id: eTargetId,
+            description: e.description,
+            amount: e.amount,
+            category: e.category,
+            member_label: e.memberLabel || 'Me',
+            expense_date: e.date,
+            payment_method: e.paymentMethod ?? 'upi',
+            transaction_type: e.transactionType ?? 'expense',
+            account_id: e.accountId ? (accountIdMap.get(e.accountId) ?? e.accountId) : null,
+            entry_source: e.entrySource ?? 'import',
+            entry_time: e.time ?? null,
+            notes: e.notes ?? null,
+            client_mutation_id: eMut,
+          };
+        };
+
+        const principalExp = groupedExpenses.find(
+          (e) => e.transactionType === 'loan_given' || e.transactionType === 'loan_received',
+        );
+        const repaymentExps = groupedExpenses.filter((e) => e.transactionType === 'loan_repayment');
+        const unhandledExps = groupedExpenses.filter(
+          (e) => e !== principalExp && !repaymentExps.includes(e),
+        );
+
+        let restoredViaBundle = false;
+        let bundleFallbackNeeded = false;
+
+        if (useAtomicUdharRestore && adapter.restoreUdharBundle) {
+          const rpcRes = await adapter.restoreUdharBundle({
+            p_id: targetId,
+            p_person_name: u.personName,
+            p_direction: u.direction,
+            p_principal_amount: u.principalAmount,
+            p_repaid_amount: u.repaidAmount,
+            p_interest_amount: u.interestAmount ?? 0,
+            p_entry_date: u.entryDate,
+            p_due_date: u.dueDate ?? null,
+            p_status: u.status,
+            p_account_id: mappedAccountId,
+            p_payment_method: u.paymentMethod ?? 'upi',
+            p_is_historical: Boolean(u.isHistorical),
+            p_notes: u.notes ?? null,
+            p_repayments: u.repayments ?? [],
+            p_client_mutation_id: mut,
+            p_principal_expense: principalExp ? toExpPayload(principalExp) : null,
+            p_repayment_expenses: repaymentExps.map(toExpPayload),
+          });
+          if (rpcRes.error) {
+            const isMissingBundleRpc =
+              rpcRes.error.code === 'PGRST202' ||
+              rpcRes.error.code === '42883' ||
+              /could not find the function|function .* does not exist/i.test(rpcRes.error.message);
+            if (isMissingBundleRpc) {
+              bundleFallbackNeeded = true;
+            } else {
+              errors.push(`udhar_entries: ${rpcRes.error.message}`);
+              failedCount += 1;
+              continue;
+            }
+          } else {
+            restoredViaBundle = true;
+            const status = String(rpcRes.data?.status ?? '');
+            const restoredUdharId =
+              typeof rpcRes.data?.udhar_id === 'string' ? rpcRes.data.udhar_id : targetId;
+            if (status !== 'already_exists') {
+              recordExpected('udhar_entries', { id: restoredUdharId, mut, fpKey: fp });
+            }
+            const expIds = Array.isArray(rpcRes.data?.expense_ids)
+              ? (rpcRes.data?.expense_ids as string[])
+              : [];
+            for (const eid of expIds) {
+              if (typeof eid === 'string') {
+                recordExpected('expenses', { id: eid });
+              }
+            }
+            for (const extra of unhandledExps) {
+              errors.push(`expenses: Unmatched linked Udhar expense (${extra.id}) was not restored.`);
+              failedCount += 1;
+            }
+          }
+        } else {
+          bundleFallbackNeeded = !useAtomicUdharRestore;
+        }
+
+        if (!restoredViaBundle && bundleFallbackNeeded) {
+          const ins = await insertWithRetry('udhar_entries', {
+            id: targetId,
+            user_id: userId,
+            person_name: u.personName,
+            direction: u.direction,
+            principal_amount: u.principalAmount,
+            repaid_amount: u.repaidAmount,
+            interest_amount: u.interestAmount ?? 0,
+            entry_date: u.entryDate,
+            due_date: u.dueDate ?? null,
+            status: u.status,
+            account_id: mappedAccountId,
+            payment_method: u.paymentMethod ?? 'upi',
+            is_historical: Boolean(u.isHistorical),
+            notes: u.notes ?? null,
+            repayments: u.repayments ?? [],
+            client_mutation_id: mut,
+          });
+          if (ins.ok && !ins.duplicate) {
+            recordExpected('udhar_entries', { id: ins.id, mut, fpKey: fp });
+          }
+          // Pre-0015 legacy fallback: insert grouped linked expenses directly with remapped udhar_entry_id
+          if (ins.ok && ins.id && groupedExpenses.length > 0) {
+            for (const e of groupedExpenses) {
+              const eFp = fpExpense(e);
+              const eMut = e.clientMutationId || stableMut('expenses', e.id, eFp);
+              const eTargetId = isValidUuid(e.id) ? e.id : deterministicRestoreUuid(userId, 'expenses', eMut);
+              const expIns = await insertWithRetry('expenses', {
+                id: eTargetId,
+                user_id: userId,
+                family_id: null,
+                visibility: 'private',
+                description: e.description,
+                amount: e.amount,
+                category: e.category,
+                member_label: e.memberLabel || 'Me',
+                expense_date: e.date,
+                is_recurring: Boolean(e.isRecurring),
+                recurrence_interval: e.recurrenceInterval ?? null,
+                next_due_date: e.nextDueDate ?? null,
+                bill_storage_path: null,
+                notes: e.notes ?? null,
+                payment_method: e.paymentMethod ?? 'other',
+                transaction_type: e.transactionType ?? 'expense',
+                deal_saved_amount: e.dealSavedAmount ?? 0,
+                bill_hash: e.billHash ?? null,
+                account_id: e.accountId ? (accountIdMap.get(e.accountId) ?? e.accountId) : null,
+                to_account_id: e.toAccountId ? (accountIdMap.get(e.toAccountId) ?? e.toAccountId) : null,
+                merchant: e.merchant ?? null,
+                person_name: e.personName ?? null,
+                entry_source: e.entrySource ?? 'import',
+                confidence_score: e.confidenceScore ?? null,
+                udhar_entry_id: ins.id,
+                entry_time: e.time ?? null,
+                client_mutation_id: eMut,
+              });
+              if (expIns.ok && expIns.id && !expIns.duplicate) {
+                expenseIdMap.set(e.id, expIns.id);
+                recordExpected('expenses', { id: expIns.id, mut: eMut, fpKey: eFp });
+              }
+            }
+          }
         }
       }
+    }
+  }
+
+  // Flag any standalone orphan linked Udhar expenses that lacked a matching Udhar entry
+  if (orphanLinkedExpenses.length > 0) {
+    for (const orphan of orphanLinkedExpenses) {
+      errors.push(
+        `expenses: Linked Udhar transaction "${orphan.description}" lacks a matching Udhar entry and was skipped (backup kept intact).`,
+      );
+      failedCount += 1;
     }
   }
 

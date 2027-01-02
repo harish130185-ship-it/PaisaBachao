@@ -45,6 +45,7 @@ import { useBranding } from '@/context/BrandingContext';
 import { useData } from '@/context/DataContext';
 import { useTheme } from '@/context/ThemeContext';
 import { BrandLogo, PoweredByBadge } from '@/components/common/BrandLogo';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { UserAvatar } from '@/components/common/UserAvatar';
 import { isDefaultPersonalBrand } from '@/config/branding';
 import { QuickExpenseSheet } from '@/components/expenses/QuickExpenseSheet';
@@ -56,6 +57,7 @@ import {
 } from '@/lib/viewportDialog';
 import { computeInAppAlerts } from '@/lib/alerts';
 import { syncDeviceNotifications } from '@/lib/deviceNotifications';
+import { countUnsyncedRecordsForSignOut } from '@/lib/offlineSync';
 import { loadReviewDrafts } from '@/lib/reviewTransactionsStore';
 import { formatMoney } from '@/lib/format';
 import { getHtmlLangTag, t, type TranslationKey } from '@/lib/i18n';
@@ -128,6 +130,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     migrateV1Now,
     dismissV1Migration,
     updateProfile,
+    pushToast,
   } = useData();
   const { resolvedTheme, toggleTheme } = useTheme();
   const { canInstall, promptInstall } = usePwaInstall();
@@ -147,6 +150,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   } | null>(null);
   const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
   const [quickSheetMode, setQuickSheetMode] = useState<'expense' | 'income' | 'nl' | 'transfer' | null>(null);
+  const [signOutConfirmCount, setSignOutConfirmCount] = useState<number | null>(null);
   const [pendingReviewCount, setPendingReviewCount] = useState(0);
   const headerAddBtnRef = useRef<HTMLButtonElement | null>(null);
   const fabAddBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -730,8 +734,28 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     type="button"
                     onClick={async () => {
                       setProfileOpen(false);
-                      await signOut();
-                      navigate('/');
+                      if (user) {
+                        const unsynced = countUnsyncedRecordsForSignOut({
+                          userId: user.id,
+                          state: data,
+                        });
+                        const total = Math.max(unsynced.totalUnsyncedCount, pendingSyncCount);
+                        if (total > 0 || offlineSyncState !== 'synced') {
+                          setSignOutConfirmCount(Math.max(1, total));
+                          return;
+                        }
+                      }
+                      try {
+                        await signOut();
+                        navigate('/');
+                      } catch (err) {
+                        pushToast(
+                          err instanceof Error && err.message
+                            ? `Sign out failed: ${err.message}. Your data is still safe on this device.`
+                            : 'Sign out failed. Your data is still safe on this device.',
+                          'error',
+                        );
+                      }
                     }}
                     className="flex min-h-[48px] w-full items-center gap-2.5 rounded-xl px-3 text-left font-semibold text-[#C2413B] hover:bg-red-50 dark:hover:bg-red-950/40"
                   >
@@ -1409,6 +1433,29 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         open={voiceSheetOpen}
         autoStartListening
         onClose={() => setVoiceSheetOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={signOutConfirmCount !== null}
+        title="Unsynced changes on this device"
+        description={`You have ${signOutConfirmCount ?? 0} pending or device-only record(s) not yet acknowledged by the server. Signing out clears local account caches and outbox queues from this device to protect cross-account privacy. Stay signed in to retry sync or export a backup first.`}
+        cancelLabel="Cancel (Keep Data)"
+        confirmLabel="Sign Out Anyway"
+        destructive
+        onCancel={() => setSignOutConfirmCount(null)}
+        onConfirm={() => {
+          setSignOutConfirmCount(null);
+          void signOut()
+            .then(() => navigate('/'))
+            .catch((err) => {
+              pushToast(
+                err instanceof Error && err.message
+                  ? `Sign out failed: ${err.message}. Your data is still safe on this device.`
+                  : 'Sign out failed. Your data is still safe on this device.',
+                'error',
+              );
+            });
+        }}
       />
     </div>
   );

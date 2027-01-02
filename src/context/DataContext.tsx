@@ -41,12 +41,15 @@ import {
 import {
   buildPartialProfilePayload,
   buildV4LocalImportPreview,
+  deriveEffectiveOfflineSyncState,
   enqueueV4Outbox,
   isMissingRpcError,
   isValidUuid,
   isV4LocalImportKey,
   mergePendingV4RecordsIntoCloud,
   readV4Outbox,
+  remapQueuedUdharParentId,
+  shouldRunPeriodicSyncPoll,
   writeV4Outbox,
   type V4LocalImportPreview,
 } from '@/lib/cloudSyncHelpers';
@@ -61,6 +64,7 @@ import { buildSanitizedBackupPayload, mergeBackupIntoState } from '@/lib/backupS
 import { stripSecretsFromJson } from '@/lib/reportExports';
 import { executeV4LocalImport } from '@/lib/v4LocalImport';
 import {
+  activeSessionGuard,
   buildCloudLoadFallbackState,
   createBlankAccountState,
   RequestScopeGuard,
@@ -298,6 +302,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const payingBillIdsRef = useRef<Set<string>>(new Set());
   const [pendingPayBillIds, setPendingPayBillIds] = useState<string[]>([]);
   const refreshingRef = useRef<boolean>(false);
+  const lastRefreshAtRef = useRef<number>(0);
+  const lastBroadcastAtRef = useRef<number>(0);
+  const userSubscribedRef = useRef<boolean>(false);
+  const familySubscribedRef = useRef<boolean>(false);
+  const syncTeardownsRef = useRef<Set<() => void>>(new Set());
+  const wasSigningOutRef = useRef<boolean>(activeSessionGuard.state.signingOut);
+  const [syncRecoverySeq, setSyncRecoverySeq] = useState<number>(0);
 
   const scopeId = user?.id ?? 'guest';
   const scopeGuardRef = useRef<RequestScopeGuard>(new RequestScopeGuard(scopeId));
@@ -309,6 +320,36 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     verifiedAccountIdRef.current = null;
     cloudLoadErrorRef.current = null;
   }
+
+  // Synchronously stop Realtime channels, debounce timers, polling, and invalidate
+  // in-flight requests the instant AuthContext starts sign-out or switches sessions.
+  useEffect(() => {
+    const unsubscribe = activeSessionGuard.subscribe(() => {
+      const snap = activeSessionGuard.state;
+      if (snap.signingOut) {
+        wasSigningOutRef.current = true;
+        scopeGuardRef.current.invalidate();
+        refreshingRef.current = false;
+        userSubscribedRef.current = false;
+        familySubscribedRef.current = false;
+        for (const teardown of Array.from(syncTeardownsRef.current)) {
+          syncTeardownsRef.current.delete(teardown);
+          try {
+            teardown();
+          } catch {
+            // ignore teardown errors
+          }
+        }
+      } else if (wasSigningOutRef.current) {
+        wasSigningOutRef.current = false;
+        if (user && snap.scopeId === user.id) {
+          // Sign-out failed and the original session remained active: re-establish sync.
+          setSyncRecoverySeq((v) => v + 1);
+        }
+      }
+    });
+    return unsubscribe;
+  }, [user]);
 
   // Expose blank loading state synchronously during scope transitions so zero frames leak across accounts
   const userMetaForView = user?.user_metadata as
@@ -354,6 +395,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (next.profile.id !== scopeGuardRef.current.scopeId) {
         return;
       }
+      const sessionToken = activeSessionGuard.capture();
+      if (user && !activeSessionGuard.canWriteCacheForUser(user.id, sessionToken)) {
+        return;
+      }
       if (user && cloudLoadErrorRef.current && verifiedAccountIdRef.current !== user.id) {
         return;
       }
@@ -383,9 +428,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         billHistory: next.billHistory,
         savedComparisons: next.savedComparisons,
         priceHistory: next.priceHistory,
-      });
+      }, undefined, sessionToken);
       if (user) {
-        saveUserScopedCache(user.id, next);
+        saveUserScopedCache(user.id, next, undefined, sessionToken);
       } else {
         saveGuestState(next);
       }
@@ -510,323 +555,539 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [user]);
 
-  const flushV4Outbox = useCallback(async (userId: string) => {
-    if (!supabase) return { synced: 0, failed: 0, remaining: 0, missingTable: false };
-    const queue = readV4Outbox(userId);
-    if (queue.length === 0) return { synced: 0, failed: 0, remaining: 0, missingTable: false };
-    const remaining: typeof queue = [];
-    let synced = 0;
-    let failed = 0;
-    let missingTable = false;
-    for (const item of queue) {
-      try {
-        if (item.op === 'delete') {
-          if (!isValidUuid(item.targetId)) {
-            synced += 1;
-            continue;
-          }
-          const { error } = await supabase
-            .from(item.table)
-            .delete()
-            .eq('id', item.targetId)
-            .eq('user_id', userId);
-          if (error) {
-            if (isMissingTableError(error.message)) {
-              missingTable = true;
-              remaining.push({ ...item, lastError: 'Table not migrated yet' });
-            } else {
-              failed += 1;
-              remaining.push({ ...item, attempts: item.attempts + 1, lastError: error.message });
-            }
-          } else {
-            synced += 1;
-          }
-        } else if (item.op === 'pay_bill_atomic' && item.table === 'bill_reminders' && item.payload) {
-          const rpcRes = await supabase.rpc('mark_bill_reminder_paid_atomic', item.payload);
-          if (rpcRes.error) {
-            if (isMissingRpcError(rpcRes.error.message)) {
-              missingTable = true;
-              failed += 1;
-              remaining.push({
-                ...item,
-                attempts: item.attempts + 1,
-                lastError: 'Migration 0009 required for safe atomic bill payment.',
-              });
-            } else {
-              failed += 1;
-              remaining.push({ ...item, attempts: item.attempts + 1, lastError: rpcRes.error.message });
-            }
-          } else {
-            const payload =
-              rpcRes.data && typeof rpcRes.data === 'object'
-                ? (rpcRes.data as Record<string, unknown>)
-                : {};
-            if (payload.status === 'paid') {
+  const hasUnsyncedLocalRecords = useCallback((state: AppDataState): boolean => {
+    const check = (items?: Array<{ syncStatus?: string }>) =>
+      Array.isArray(items) &&
+      items.some(
+        (it) =>
+          it.syncStatus === 'saved_device' ||
+          it.syncStatus === 'pending' ||
+          it.syncStatus === 'failed',
+      );
+    return (
+      check(state.expenses) ||
+      check(state.udharEntries) ||
+      check(state.accounts) ||
+      check(state.billReminders) ||
+      check(state.recurringRules)
+    );
+  }, []);
+
+  const flushV4Outbox = useCallback(
+    async (userId: string, opts?: { includeConflicts?: boolean }) => {
+      if (!supabase) return { synced: 0, failed: 0, remaining: 0, missingTable: false, remainingQueue: [] as ReturnType<typeof readV4Outbox> };
+      const sessionToken = activeSessionGuard.capture();
+      if (!activeSessionGuard.canWriteCacheForUser(userId, sessionToken)) {
+        return { synced: 0, failed: 0, remaining: 0, missingTable: false, remainingQueue: [] as ReturnType<typeof readV4Outbox> };
+      }
+      const includeConflicts = opts?.includeConflicts ?? false;
+      let queue = readV4Outbox(userId);
+      if (queue.length === 0) return { synced: 0, failed: 0, remaining: 0, missingTable: false, remainingQueue: queue };
+      const remaining: typeof queue = [];
+      const blockedUdharIds = new Set<string>();
+      let synced = 0;
+      let failed = 0;
+      let missingTable = false;
+
+      for (let i = 0; i < queue.length; i += 1) {
+        if (!activeSessionGuard.canWriteCacheForUser(userId, sessionToken)) {
+          return { synced, failed, remaining: 0, missingTable, remainingQueue: [] as ReturnType<typeof readV4Outbox> };
+        }
+        const item = queue[i]!;
+
+        // Preserve strict parent-child FIFO ordering for Udhar entries: never send a dependent op
+        // when an earlier mutation on the same Udhar entry is pending, missing RPC, or in conflict.
+        if (item.table === 'udhar_entries' && blockedUdharIds.has(item.targetId)) {
+          remaining.push({
+            ...item,
+            reason: item.conflict ? 'conflict' : (item.reason === 'missing_rpc' ? 'missing_rpc' : 'dependency_pending'),
+          });
+          continue;
+        }
+
+        // Do not auto-spin on genuine domain conflicts during background polls; allow explicit retry.
+        if (item.conflict && !includeConflicts) {
+          if (item.table === 'udhar_entries') blockedUdharIds.add(item.targetId);
+          remaining.push(item);
+          continue;
+        }
+
+        try {
+          if (item.op === 'delete') {
+            if (!isValidUuid(item.targetId)) {
               synced += 1;
+              continue;
             }
-          }
-        } else if (item.op === 'create_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
-          const rpcRes = await supabase.rpc('create_udhar_entry_atomic', item.payload);
-          if (rpcRes.error) {
-            if (isMissingRpcError(rpcRes.error.message)) {
-              missingTable = true;
-              failed += 1;
-              remaining.push({
-                ...item,
-                attempts: item.attempts + 1,
-                lastError: 'Migration 0012 required for atomic Udhar sync.',
-              });
-            } else {
-              failed += 1;
-              remaining.push({ ...item, attempts: item.attempts + 1, lastError: rpcRes.error.message });
-            }
-          } else {
-            const payload =
-              rpcRes.data && typeof rpcRes.data === 'object'
-                ? (rpcRes.data as Record<string, unknown>)
-                : {};
-            if (payload.status === 'created' || payload.status === 'already_exists') {
-              synced += 1;
-            } else {
-              failed += 1;
-              remaining.push({
-                ...item,
-                attempts: item.attempts + 1,
-                lastError: String(payload.message ?? payload.status ?? 'Unexpected Udhar response'),
-              });
-            }
-          }
-        } else if (item.op === 'repay_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
-          const rpcRes = await supabase.rpc('record_udhar_repayment_atomic', item.payload);
-          if (rpcRes.error) {
-            if (isMissingRpcError(rpcRes.error.message)) {
-              missingTable = true;
-              failed += 1;
-              remaining.push({
-                ...item,
-                attempts: item.attempts + 1,
-                lastError: 'Migration 0012 required for atomic Udhar repayment sync.',
-              });
-            } else {
-              failed += 1;
-              remaining.push({ ...item, attempts: item.attempts + 1, lastError: rpcRes.error.message });
-            }
-          } else {
-            const payload =
-              rpcRes.data && typeof rpcRes.data === 'object'
-                ? (rpcRes.data as Record<string, unknown>)
-                : {};
-            if (payload.status === 'recorded' || payload.status === 'already_recorded') {
-              synced += 1;
-            } else if (
-              payload.status === 'exceeds_outstanding' ||
-              payload.status === 'already_settled' ||
-              payload.status === 'invalid_amount' ||
-              payload.status === 'invalid_mutation_id' ||
-              payload.status === 'not_found'
-            ) {
-              // Terminal domain rejection: drop poisoned retry so it cannot loop indefinitely
-              failed += 1;
-              if (payload.status !== 'not_found') {
-                pushToast(
-                  String(payload.message ?? 'Offline Udhar repayment could not be applied and was discarded.'),
-                  'error',
-                );
+            const { error } = await supabase
+              .from(item.table)
+              .delete()
+              .eq('id', item.targetId)
+              .eq('user_id', userId);
+            if (error) {
+              if (isMissingTableError(error.message)) {
+                missingTable = true;
+                remaining.push({ ...item, lastError: 'Table not migrated yet', reason: 'missing_table' });
+              } else {
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: error.message,
+                  reason: isNetworkLikelyError(error.message) ? 'network' : 'error',
+                });
               }
             } else {
-              failed += 1;
-              remaining.push({
-                ...item,
-                attempts: item.attempts + 1,
-                lastError: String(payload.message ?? payload.status ?? 'Unexpected repayment response'),
-              });
-            }
-          }
-        } else if (item.op === 'reverse_repayment_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
-          const rpcRes = await supabase.rpc('reverse_udhar_repayment_atomic', item.payload);
-          if (rpcRes.error) {
-            if (isMissingRpcError(rpcRes.error.message)) {
-              missingTable = true;
-              failed += 1;
-              remaining.push({
-                ...item,
-                attempts: item.attempts + 1,
-                lastError: 'Migration 0014 required for atomic Udhar repayment reversal.',
-              });
-            } else {
-              failed += 1;
-              remaining.push({ ...item, attempts: item.attempts + 1, lastError: rpcRes.error.message });
-            }
-          } else {
-            const payload =
-              rpcRes.data && typeof rpcRes.data === 'object'
-                ? (rpcRes.data as Record<string, unknown>)
-                : {};
-            if (
-              payload.status === 'reversed' ||
-              payload.status === 'already_reversed' ||
-              payload.status === 'not_found'
-            ) {
               synced += 1;
+            }
+          } else if (item.op === 'pay_bill_atomic' && item.table === 'bill_reminders' && item.payload) {
+            const rpcRes = await supabase.rpc('mark_bill_reminder_paid_atomic', item.payload);
+            if (rpcRes.error) {
+              if (isMissingRpcError(rpcRes.error.message)) {
+                missingTable = true;
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: 'Migration 0009 required for safe atomic bill payment.',
+                  reason: 'missing_rpc',
+                });
+              } else {
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: rpcRes.error.message,
+                  reason: isNetworkLikelyError(rpcRes.error.message) ? 'network' : 'error',
+                });
+              }
             } else {
-              failed += 1;
-              remaining.push({
-                ...item,
-                attempts: item.attempts + 1,
-                lastError: String(payload.message ?? payload.status ?? 'Unexpected reversal response'),
-              });
+              const payload =
+                rpcRes.data && typeof rpcRes.data === 'object'
+                  ? (rpcRes.data as Record<string, unknown>)
+                  : {};
+              if (payload.status === 'paid' || payload.status === 'already_paid') {
+                synced += 1;
+              } else {
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: String(payload.message ?? payload.status ?? 'Bill payment pending'),
+                  reason: 'error',
+                });
+                failed += 1;
+              }
+            }
+          } else if (item.op === 'create_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
+            const rpcRes = await supabase.rpc('create_udhar_entry_atomic', item.payload);
+            if (rpcRes.error) {
+              blockedUdharIds.add(item.targetId);
+              if (isMissingRpcError(rpcRes.error.message)) {
+                missingTable = true;
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: 'Migration 0012 required for atomic Udhar sync.',
+                  reason: 'missing_rpc',
+                });
+              } else {
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: rpcRes.error.message,
+                  reason: isNetworkLikelyError(rpcRes.error.message) ? 'network' : 'error',
+                });
+              }
+            } else {
+              const payload =
+                rpcRes.data && typeof rpcRes.data === 'object'
+                  ? (rpcRes.data as Record<string, unknown>)
+                  : {};
+              if (payload.status === 'created' || payload.status === 'already_exists') {
+                synced += 1;
+                const serverUdharId =
+                  typeof payload.udhar_id === 'string' && payload.udhar_id.trim()
+                    ? payload.udhar_id.trim()
+                    : item.targetId;
+                if (serverUdharId !== item.targetId) {
+                  queue = remapQueuedUdharParentId(queue, item.targetId, serverUdharId);
+                }
+              } else {
+                blockedUdharIds.add(item.targetId);
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: String(payload.message ?? payload.status ?? 'Unexpected Udhar response'),
+                  reason: 'error',
+                });
+              }
+            }
+          } else if (item.op === 'repay_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
+            const rpcRes = await supabase.rpc('record_udhar_repayment_atomic', item.payload);
+            if (rpcRes.error) {
+              blockedUdharIds.add(item.targetId);
+              if (isMissingRpcError(rpcRes.error.message)) {
+                missingTable = true;
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: 'Migration 0012 required for atomic Udhar repayment sync.',
+                  reason: 'missing_rpc',
+                });
+              } else {
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: rpcRes.error.message,
+                  reason: isNetworkLikelyError(rpcRes.error.message) ? 'network' : 'error',
+                });
+              }
+            } else {
+              const payload =
+                rpcRes.data && typeof rpcRes.data === 'object'
+                  ? (rpcRes.data as Record<string, unknown>)
+                  : {};
+              if (payload.status === 'recorded' || payload.status === 'already_recorded') {
+                synced += 1;
+              } else if (payload.status === 'not_found') {
+                // Never discard a child repayment just because its parent is not yet on the server!
+                blockedUdharIds.add(item.targetId);
+                failed += 1;
+                if (item.attempts === 0) {
+                  pushToast(
+                    'Pending Udhar repayment kept safely on this device until its parent entry syncs.',
+                    'info',
+                  );
+                }
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: 'Waiting for parent Udhar entry on server before replaying repayment.',
+                  reason: 'dependency_pending',
+                });
+              } else if (
+                payload.status === 'exceeds_outstanding' ||
+                payload.status === 'already_settled' ||
+                payload.status === 'invalid_amount' ||
+                payload.status === 'invalid_mutation_id'
+              ) {
+                // Keep genuine conflict in durable outbox (never silently drop financial mutations)
+                // and pause auto-retry until the user reviews or taps Retry.
+                blockedUdharIds.add(item.targetId);
+                failed += 1;
+                const msg = String(
+                  payload.message ?? 'Offline Udhar repayment conflicts with server balance. Kept for review/retry.',
+                );
+                if (!item.conflict) {
+                  pushToast(msg, 'error');
+                }
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: msg,
+                  reason: 'conflict',
+                  conflict: true,
+                });
+              } else {
+                blockedUdharIds.add(item.targetId);
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: String(payload.message ?? payload.status ?? 'Unexpected repayment response'),
+                  reason: 'error',
+                });
+              }
+            }
+          } else if (item.op === 'reverse_repayment_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
+            const rpcRes = await supabase.rpc('reverse_udhar_repayment_atomic', item.payload);
+            if (rpcRes.error) {
+              blockedUdharIds.add(item.targetId);
+              if (isMissingRpcError(rpcRes.error.message)) {
+                missingTable = true;
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: 'Migration 0014 required for atomic Udhar repayment reversal.',
+                  reason: 'missing_rpc',
+                });
+              } else {
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: rpcRes.error.message,
+                  reason: isNetworkLikelyError(rpcRes.error.message) ? 'network' : 'error',
+                });
+              }
+            } else {
+              const payload =
+                rpcRes.data && typeof rpcRes.data === 'object'
+                  ? (rpcRes.data as Record<string, unknown>)
+                  : {};
+              if (payload.status === 'reversed' || payload.status === 'already_reversed') {
+                synced += 1;
+              } else if (payload.status === 'not_found') {
+                blockedUdharIds.add(item.targetId);
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: 'Waiting for parent Udhar entry on server before replaying reversal.',
+                  reason: 'dependency_pending',
+                });
+              } else {
+                blockedUdharIds.add(item.targetId);
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: String(payload.message ?? payload.status ?? 'Unexpected reversal response'),
+                  reason: 'error',
+                });
+              }
+            }
+          } else if (item.op === 'update_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
+            const rpcRes = await supabase.rpc('update_udhar_entry_atomic', item.payload);
+            if (rpcRes.error) {
+              blockedUdharIds.add(item.targetId);
+              if (isMissingRpcError(rpcRes.error.message)) {
+                missingTable = true;
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: 'Migration 0014 required for atomic Udhar update.',
+                  reason: 'missing_rpc',
+                });
+              } else {
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: rpcRes.error.message,
+                  reason: isNetworkLikelyError(rpcRes.error.message) ? 'network' : 'error',
+                });
+              }
+            } else {
+              const payload =
+                rpcRes.data && typeof rpcRes.data === 'object'
+                  ? (rpcRes.data as Record<string, unknown>)
+                  : {};
+              if (payload.status === 'updated') {
+                synced += 1;
+              } else if (payload.status === 'not_found') {
+                blockedUdharIds.add(item.targetId);
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: 'Waiting for parent Udhar entry on server before applying update.',
+                  reason: 'dependency_pending',
+                });
+              } else {
+                blockedUdharIds.add(item.targetId);
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: String(payload.message ?? payload.status ?? 'Unexpected update response'),
+                  reason: 'conflict',
+                  conflict: true,
+                });
+              }
+            }
+          } else if (item.op === 'delete_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
+            const rpcRes = await supabase.rpc('delete_udhar_entry_atomic', item.payload);
+            if (rpcRes.error) {
+              blockedUdharIds.add(item.targetId);
+              if (isMissingRpcError(rpcRes.error.message)) {
+                missingTable = true;
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: 'Migration 0012 required for atomic Udhar deletion.',
+                  reason: 'missing_rpc',
+                });
+              } else {
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: rpcRes.error.message,
+                  reason: isNetworkLikelyError(rpcRes.error.message) ? 'network' : 'error',
+                });
+              }
+            } else {
+              synced += 1;
+            }
+          } else if (item.payload) {
+            const payload = { ...item.payload, user_id: userId };
+            const { error } = await supabase
+              .from(item.table)
+              .upsert(payload, { onConflict: 'id' });
+            if (error) {
+              if (isMissingTableError(error.message)) {
+                missingTable = true;
+                remaining.push({ ...item, lastError: 'Table not migrated yet', reason: 'missing_table' });
+              } else {
+                failed += 1;
+                remaining.push({
+                  ...item,
+                  attempts: item.attempts + 1,
+                  lastError: error.message,
+                  reason: isNetworkLikelyError(error.message) ? 'network' : 'error',
+                });
+              }
+            } else {
+              synced += 1;
             }
           }
-        } else if (item.op === 'update_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
-          const rpcRes = await supabase.rpc('update_udhar_entry_atomic', item.payload);
-          if (rpcRes.error) {
-            if (isMissingRpcError(rpcRes.error.message)) {
-              missingTable = true;
-              failed += 1;
-              remaining.push({
-                ...item,
-                attempts: item.attempts + 1,
-                lastError: 'Migration 0014 required for atomic Udhar update.',
-              });
-            } else {
-              failed += 1;
-              remaining.push({ ...item, attempts: item.attempts + 1, lastError: rpcRes.error.message });
-            }
-          } else {
-            synced += 1;
-          }
-        } else if (item.op === 'delete_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
-          const rpcRes = await supabase.rpc('delete_udhar_entry_atomic', item.payload);
-          if (rpcRes.error) {
-            if (isMissingRpcError(rpcRes.error.message)) {
-              missingTable = true;
-              failed += 1;
-              remaining.push({
-                ...item,
-                attempts: item.attempts + 1,
-                lastError: 'Migration 0012 required for atomic Udhar deletion.',
-              });
-            } else {
-              failed += 1;
-              remaining.push({ ...item, attempts: item.attempts + 1, lastError: rpcRes.error.message });
-            }
-          } else {
-            synced += 1;
-          }
-        } else if (item.payload) {
-          const payload = { ...item.payload, user_id: userId };
-          const { error } = await supabase
-            .from(item.table)
-            .upsert(payload, { onConflict: 'id' });
-          if (error) {
-            if (isMissingTableError(error.message)) {
-              missingTable = true;
-              remaining.push({ ...item, lastError: 'Table not migrated yet' });
-            } else {
-              failed += 1;
-              remaining.push({ ...item, attempts: item.attempts + 1, lastError: error.message });
-            }
-          } else {
-            synced += 1;
-          }
+        } catch (err) {
+          if (item.table === 'udhar_entries') blockedUdharIds.add(item.targetId);
+          failed += 1;
+          const msg = err instanceof Error ? err.message : 'Network error';
+          remaining.push({
+            ...item,
+            attempts: item.attempts + 1,
+            lastError: msg,
+            reason: isNetworkLikelyError(msg) ? 'network' : 'error',
+          });
         }
-      } catch (err) {
-        failed += 1;
-        remaining.push({
-          ...item,
-          attempts: item.attempts + 1,
-          lastError: err instanceof Error ? err.message : 'Network error',
-        });
       }
-    }
-    writeV4Outbox(userId, remaining);
-    setPendingPayBillIds(getPendingPayBillIds(remaining));
-    return { synced, failed, remaining: remaining.length, missingTable };
-  }, [pushToast]);
+      if (!activeSessionGuard.canWriteCacheForUser(userId, sessionToken)) {
+        return { synced, failed, remaining: 0, missingTable, remainingQueue: [] as ReturnType<typeof readV4Outbox> };
+      }
+      writeV4Outbox(userId, remaining);
+      setPendingPayBillIds(getPendingPayBillIds(remaining));
+      return { synced, failed, remaining: remaining.length, missingTable, remainingQueue: remaining };
+    },
+    [pushToast],
+  );
 
-  const retryOfflineSync = useCallback(async () => {
-    if (!user || !supabase) {
-      setPendingSyncCount(0);
-      setOfflineSyncState('synced');
-      return;
-    }
-    const cloud = buildExpenseCloudAdapter();
-    if (!cloud) return;
-    const expQueue = readOutbox(user.id);
-    const v4Queue = readV4Outbox(user.id);
-    const totalPending = expQueue.length + v4Queue.length;
-    if (totalPending === 0) {
-      setPendingSyncCount(0);
-      setOfflineSyncState('synced');
-      return;
-    }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      setPendingSyncCount(totalPending);
-      setOfflineSyncState('waiting_internet');
-      return;
-    }
-
-    const token = scopeGuardRef.current.capture();
-    const res = await flushExpenseOutbox({
-      userId: user.id,
-      cloud,
-      existingExpenses: dataRef.current.expenses,
-    });
-    const v4Res = await flushV4Outbox(user.id);
-    if (!scopeGuardRef.current.isCurrent(token)) {
-      return;
-    }
-    const remainingTotal = res.remainingQueue.length + v4Res.remaining;
-    setPendingSyncCount(remainingTotal);
-
-    if (res.syncedCount > 0) {
-      commitState((prev) => ({
-        ...prev,
-        expenses: prev.expenses.map((exp) => {
-          const mapping = res.idMappings.find((m) => m.tempId === exp.id);
-          if (mapping) return { ...exp, id: mapping.realId, syncStatus: 'synced' as const };
-          if (exp.syncStatus === 'pending' && res.remainingQueue.length === 0) {
-            return { ...exp, syncStatus: 'synced' as const };
-          }
-          return exp;
-        }),
-      }));
-    }
-
-    if (v4Res.missingTable) {
-      setOfflineSyncState('device_only');
-    } else if (res.failedCount > 0 || v4Res.failed > 0) {
-      setOfflineSyncState('sync_failed');
-    } else if (remainingTotal > 0) {
-      setOfflineSyncState('waiting_internet');
-    } else {
-      setOfflineSyncState('synced');
-      if (res.syncedCount > 0 || v4Res.synced > 0) {
-        pushToast(
-          t(dataRef.current.profile.preferredLanguage, 'syncedSuccess'),
-          'success',
+  const retryOfflineSync = useCallback(
+    async (opts?: { includeConflicts?: boolean }) => {
+      if (!user || !supabase) {
+        setPendingSyncCount(0);
+        setOfflineSyncState('synced');
+        return;
+      }
+      const sessionToken = activeSessionGuard.capture();
+      if (!activeSessionGuard.canWriteCacheForUser(user.id, sessionToken)) {
+        return;
+      }
+      const cloud = buildExpenseCloudAdapter();
+      if (!cloud) return;
+      const expQueue = readOutbox(user.id);
+      const v4Queue = readV4Outbox(user.id);
+      const totalPending = expQueue.length + v4Queue.length;
+      if (totalPending === 0) {
+        setPendingSyncCount(0);
+        setOfflineSyncState(
+          deriveEffectiveOfflineSyncState({
+            expenseOutboxCount: 0,
+            v4Outbox: [],
+            hasDeviceOnlyRecords: hasUnsyncedLocalRecords(dataRef.current),
+            isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+          }),
         );
+        return;
       }
-    }
-  }, [buildExpenseCloudAdapter, commitState, flushV4Outbox, pushToast, user]);
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setPendingSyncCount(totalPending);
+        setOfflineSyncState('waiting_internet');
+        return;
+      }
+
+      const token = scopeGuardRef.current.capture();
+      const canPersistOutbox = () =>
+        scopeGuardRef.current.isCurrent(token) &&
+        activeSessionGuard.canWriteCacheForUser(user.id, sessionToken);
+      const res = await flushExpenseOutbox({
+        userId: user.id,
+        cloud,
+        existingExpenses: dataRef.current.expenses,
+        canPersist: canPersistOutbox,
+      });
+      if (!canPersistOutbox()) {
+        return;
+      }
+      const v4Res = await flushV4Outbox(user.id, { includeConflicts: opts?.includeConflicts ?? true });
+      if (!canPersistOutbox()) {
+        return;
+      }
+      const remainingTotal = res.remainingQueue.length + v4Res.remaining;
+      setPendingSyncCount(remainingTotal);
+
+      if (res.syncedCount > 0) {
+        commitState((prev) => ({
+          ...prev,
+          expenses: prev.expenses.map((exp) => {
+            const mapping = res.idMappings.find((m) => m.tempId === exp.id);
+            if (mapping) return { ...exp, id: mapping.realId, syncStatus: 'synced' as const };
+            if (exp.syncStatus === 'pending' && res.remainingQueue.length === 0) {
+              return { ...exp, syncStatus: 'synced' as const };
+            }
+            return exp;
+          }),
+        }));
+      }
+
+      if (v4Res.missingTable) {
+        setOfflineSyncState('device_only');
+      } else if (res.failedCount > 0 || v4Res.failed > 0) {
+        setOfflineSyncState('sync_failed');
+      } else {
+        setOfflineSyncState(
+          deriveEffectiveOfflineSyncState({
+            expenseOutboxCount: res.remainingQueue.length,
+            v4Outbox: v4Res.remainingQueue,
+            hasDeviceOnlyRecords: hasUnsyncedLocalRecords(dataRef.current),
+            isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+          }),
+        );
+        if (res.syncedCount > 0 || v4Res.synced > 0) {
+          pushToast(
+            t(dataRef.current.profile.preferredLanguage, 'syncedSuccess'),
+            'success',
+          );
+        }
+      }
+    },
+    [buildExpenseCloudAdapter, commitState, flushV4Outbox, hasUnsyncedLocalRecords, pushToast, user],
+  );
 
   const refreshCloudData = useCallback(async () => {
     if (!user || !supabase || refreshingRef.current) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const sessionToken = activeSessionGuard.capture();
+    if (!activeSessionGuard.canWriteCacheForUser(user.id, sessionToken)) return;
     refreshingRef.current = true;
     const token = scopeGuardRef.current.capture();
     try {
-      await retryOfflineSync();
+      await retryOfflineSync({ includeConflicts: false });
+      if (!scopeGuardRef.current.isCurrent(token) || !activeSessionGuard.canWriteCacheForUser(user.id, sessionToken)) return;
       const userMeta = user.user_metadata as
         | { full_name?: string; name?: string; avatar_url?: string; picture?: string }
         | undefined;
-      const cloudState = await loadSupabaseState(user.id, user.email ?? '', {
-        fullName: userMeta?.full_name,
-        name: userMeta?.name,
-        avatarUrl: userMeta?.avatar_url,
-        picture: userMeta?.picture,
-      });
-      if (!scopeGuardRef.current.isCurrent(token)) return;
+      const cloudState = await loadSupabaseState(
+        user.id,
+        user.email ?? '',
+        {
+          fullName: userMeta?.full_name,
+          name: userMeta?.name,
+          avatarUrl: userMeta?.avatar_url,
+          picture: userMeta?.picture,
+        },
+        { skipCacheSave: true },
+      );
+      if (!scopeGuardRef.current.isCurrent(token) || !activeSessionGuard.canWriteCacheForUser(user.id, sessionToken)) return;
 
       // Preserve ALL pending offline mutations (adds, updates, deletes) across expenses & V4 tables
       const pendingExp = readOutbox(user.id);
@@ -865,39 +1126,53 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ),
       };
 
+      if (!scopeGuardRef.current.isCurrent(token) || !activeSessionGuard.canWriteCacheForUser(user.id, sessionToken)) return;
       dataRef.current = merged;
       setData(merged);
+      saveUserScopedCache(user.id, merged, undefined, sessionToken);
       if (merged.profile.themeMode) {
         applyRemoteTheme(merged.profile.themeMode);
       }
       const pendingTotal = pendingExp.length + pendingV4.length;
       setPendingSyncCount(pendingTotal);
-      if (pendingTotal === 0) setOfflineSyncState('synced');
+      setOfflineSyncState(
+        deriveEffectiveOfflineSyncState({
+          expenseOutboxCount: pendingExp.length,
+          v4Outbox: pendingV4,
+          hasDeviceOnlyRecords: hasUnsyncedLocalRecords(merged),
+          isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+        }),
+      );
+      lastRefreshAtRef.current = Date.now();
     } catch {
       // Keep current verified view intact during transient silent background refreshes
     } finally {
-      refreshingRef.current = false;
+      if (scopeGuardRef.current.isCurrent(token)) {
+        refreshingRef.current = false;
+      }
     }
-  }, [applyRemoteTheme, retryOfflineSync, user]);
+  }, [applyRemoteTheme, hasUnsyncedLocalRecords, retryOfflineSync, user]);
 
   useEffect(() => {
     const onOnline = () => {
       setIsOnline(true);
-      void refreshCloudData();
+      if (user && !activeSessionGuard.state.signingOut) {
+        void refreshCloudData();
+      }
     };
     const onOffline = () => {
       setIsOnline(false);
-      if (user && (readOutbox(user.id).length > 0 || readV4Outbox(user.id).length > 0)) {
+      if (user && !activeSessionGuard.state.signingOut && (readOutbox(user.id).length > 0 || readV4Outbox(user.id).length > 0)) {
         setOfflineSyncState('waiting_internet');
       }
     };
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && user) {
+      if (document.visibilityState === 'visible' && user && !activeSessionGuard.state.signingOut) {
         void refreshCloudData();
       }
     };
     const onAndroidResume = () => {
-      if (user) {
+      if (user && !activeSessionGuard.state.signingOut) {
         void refreshCloudData();
       }
     };
@@ -915,60 +1190,99 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Live server-enforced PRIVATE Realtime Broadcast sync for owner-scoped data
   // (replaces unfiltered postgres_changes to prevent cross-user DELETE UUID metadata leaks)
+  const activeFamilyGroupId = data.familyGroup?.id ?? null;
   useEffect(() => {
-    if (!user || !supabase) return;
+    if (!user || !supabase || activeSessionGuard.state.signingOut) {
+      userSubscribedRef.current = false;
+      familySubscribedRef.current = false;
+      return;
+    }
     const sb = supabase;
+    const effectToken = activeSessionGuard.capture();
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let channel: ReturnType<typeof sb.channel> | null = null;
+    userSubscribedRef.current = false;
+    const teardown = () => {
+      if (cancelled) return;
+      cancelled = true;
+      userSubscribedRef.current = false;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (channel) {
+        const ch = channel;
+        channel = null;
+        void sb.removeChannel(ch);
+      }
+    };
+    syncTeardownsRef.current.add(teardown);
     const schedulePull = () => {
+      if (cancelled || !activeSessionGuard.canWriteCacheForUser(user.id, effectToken)) return;
+      lastBroadcastAtRef.current = Date.now();
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
+        if (cancelled || !activeSessionGuard.canWriteCacheForUser(user.id, effectToken)) return;
         void refreshCloudData();
       }, 450);
     };
     const topic = `pb-user:${user.id.toLowerCase()}`;
-    let isSubscribed = false;
-    // Safe refresh/polling fallback when private Realtime Broadcast is unavailable or disconnected
-    const fallbackInterval = setInterval(() => {
-      if (cancelled || isSubscribed) return;
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      void refreshCloudData();
-    }, 45_000);
     void (async () => {
       try {
         await sb.realtime.setAuth();
       } catch {
         // Proceed; server-side RLS on realtime.messages strictly enforces JWT ownership
       }
-      if (cancelled) return;
+      if (cancelled || !activeSessionGuard.canWriteCacheForUser(user.id, effectToken)) return;
       channel = sb
         .channel(topic, { config: { private: true } })
         .on('broadcast', { event: 'pb_sync' }, schedulePull)
         .subscribe((status) => {
-          isSubscribed = status === 'SUBSCRIBED';
+          if (!cancelled && activeSessionGuard.canWriteCacheForUser(user.id, effectToken)) {
+            userSubscribedRef.current = status === 'SUBSCRIBED';
+          }
         });
     })();
     return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-      clearInterval(fallbackInterval);
-      if (channel) void sb.removeChannel(channel);
+      syncTeardownsRef.current.delete(teardown);
+      teardown();
     };
-  }, [refreshCloudData, user]);
+  }, [refreshCloudData, user, syncRecoverySeq]);
 
   // Separate private Realtime Broadcast subscription for shared family events (authorized server-side)
-  const activeFamilyGroupId = data.familyGroup?.id ?? null;
   useEffect(() => {
-    if (!user || !supabase || !activeFamilyGroupId) return;
+    if (!user || !supabase || !activeFamilyGroupId || activeSessionGuard.state.signingOut) {
+      familySubscribedRef.current = false;
+      return;
+    }
     const sb = supabase;
+    const effectToken = activeSessionGuard.capture();
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let channel: ReturnType<typeof sb.channel> | null = null;
+    familySubscribedRef.current = false;
+    const teardown = () => {
+      if (cancelled) return;
+      cancelled = true;
+      familySubscribedRef.current = false;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (channel) {
+        const ch = channel;
+        channel = null;
+        void sb.removeChannel(ch);
+      }
+    };
+    syncTeardownsRef.current.add(teardown);
     const schedulePull = () => {
+      if (cancelled || !activeSessionGuard.canWriteCacheForUser(user.id, effectToken)) return;
+      lastBroadcastAtRef.current = Date.now();
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
+        if (cancelled || !activeSessionGuard.canWriteCacheForUser(user.id, effectToken)) return;
         void refreshCloudData();
       }, 450);
     };
@@ -979,21 +1293,63 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch {
         // Server RLS on realtime.messages strictly enforces family ownership/membership
       }
-      if (cancelled) return;
+      if (cancelled || !activeSessionGuard.canWriteCacheForUser(user.id, effectToken)) return;
       channel = sb
         .channel(topic, { config: { private: true } })
         .on('broadcast', { event: 'pb_sync' }, schedulePull)
-        .subscribe();
+        .subscribe((status) => {
+          if (!cancelled && activeSessionGuard.canWriteCacheForUser(user.id, effectToken)) {
+            familySubscribedRef.current = status === 'SUBSCRIBED';
+          }
+        });
     })();
     return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-      if (channel) void sb.removeChannel(channel);
+      syncTeardownsRef.current.delete(teardown);
+      teardown();
     };
-  }, [refreshCloudData, user, activeFamilyGroupId]);
+  }, [refreshCloudData, user, activeFamilyGroupId, syncRecoverySeq]);
+
+  // Single bounded, visibility/online-aware periodic refresh coordinator covering both personal
+  // and family channels — runs even if Broadcast reports SUBSCRIBED but delivers zero events.
+  useEffect(() => {
+    if (!user || !supabase || activeSessionGuard.state.signingOut) return;
+    const effectToken = activeSessionGuard.capture();
+    let stopped = false;
+    const pollTimer = setInterval(() => {
+      if (stopped || !activeSessionGuard.canWriteCacheForUser(user.id, effectToken)) return;
+      const shouldPoll = shouldRunPeriodicSyncPoll({
+        nowMs: Date.now(),
+        lastRefreshAtMs: lastRefreshAtRef.current,
+        lastBroadcastAtMs: lastBroadcastAtRef.current,
+        isVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+        isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+        isRefreshing: refreshingRef.current,
+        userSubscribed: userSubscribedRef.current,
+        hasActiveFamily: Boolean(activeFamilyGroupId),
+        familySubscribed: familySubscribedRef.current,
+      });
+      if (shouldPoll) {
+        void refreshCloudData();
+      }
+    }, 30_000);
+    const teardown = () => {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(pollTimer);
+    };
+    syncTeardownsRef.current.add(teardown);
+    return () => {
+      syncTeardownsRef.current.delete(teardown);
+      teardown();
+    };
+  }, [refreshCloudData, user, activeFamilyGroupId, syncRecoverySeq]);
 
   const hydrate = useCallback(async () => {
     const token = scopeGuardRef.current.invalidate();
+    const sessionToken = activeSessionGuard.capture();
+    if (user && !activeSessionGuard.canWriteCacheForUser(user.id, sessionToken)) {
+      return;
+    }
     setLoading(true);
     cloudLoadErrorRef.current = null;
     setCloudLoadError(null);
@@ -1039,13 +1395,18 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       try {
-        const cloudState = await loadSupabaseState(user.id, user.email ?? '', {
-          fullName: userMeta?.full_name,
-          name: userMeta?.name,
-          avatarUrl: userMeta?.avatar_url,
-          picture: userMeta?.picture,
-        });
-        if (!scopeGuardRef.current.isCurrent(token)) {
+        const cloudState = await loadSupabaseState(
+          user.id,
+          user.email ?? '',
+          {
+            fullName: userMeta?.full_name,
+            name: userMeta?.name,
+            avatarUrl: userMeta?.avatar_url,
+            picture: userMeta?.picture,
+          },
+          { skipCacheSave: true },
+        );
+        if (!scopeGuardRef.current.isCurrent(token) || !activeSessionGuard.canWriteCacheForUser(user.id, sessionToken)) {
           return;
         }
         const pendingQ = readOutbox(user.id);
@@ -1126,20 +1487,26 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ),
         };
 
+        if (!scopeGuardRef.current.isCurrent(token) || !activeSessionGuard.canWriteCacheForUser(user.id, sessionToken)) {
+          return;
+        }
         verifiedAccountIdRef.current = user.id;
         cloudLoadErrorRef.current = null;
         dataRef.current = mergedState;
         setData(mergedState);
+        saveUserScopedCache(user.id, mergedState, undefined, sessionToken);
+        lastRefreshAtRef.current = Date.now();
         if (mergedState.profile.themeMode) {
           applyRemoteTheme(mergedState.profile.themeMode);
         }
         setPendingPayBillIds(getPendingPayBillIds(pendingV4));
         setOfflineSyncState(
-          pendingQ.length + pendingV4.length > 0
-            ? navigator.onLine
-              ? 'saved_device'
-              : 'waiting_internet'
-            : 'synced',
+          deriveEffectiveOfflineSyncState({
+            expenseOutboxCount: pendingQ.length,
+            v4Outbox: pendingV4,
+            hasDeviceOnlyRecords: hasUnsyncedLocalRecords(mergedState),
+            isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+          }),
         );
 
         // Detect safe Guest-to-Account migration preview
@@ -1155,11 +1522,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setGuestMigrationPreview(null);
         }
 
-        if (pendingQ.length > 0 && navigator.onLine) {
-          void retryOfflineSync();
+        if (pendingQ.length + pendingV4.length > 0 && navigator.onLine && activeSessionGuard.canWriteCacheForUser(user.id, sessionToken)) {
+          void retryOfflineSync({ includeConflicts: false });
         }
       } catch (err) {
-        if (!scopeGuardRef.current.isCurrent(token)) {
+        if (!scopeGuardRef.current.isCurrent(token) || !activeSessionGuard.canWriteCacheForUser(user.id, sessionToken)) {
           return;
         }
         const fallbackState = buildCloudLoadFallbackState({
@@ -1200,7 +1567,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (scopeGuardRef.current.isCurrent(token)) {
       setLoading(false);
     }
-  }, [user, isGuest, pushToast, retryOfflineSync]);
+  }, [applyRemoteTheme, hasUnsyncedLocalRecords, user, isGuest, pushToast, retryOfflineSync]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -1812,7 +2179,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       dataRef.current = next;
       setData(next);
       if (user && verifiedAccountIdRef.current === user.id) {
-        saveUserScopedCache(user.id, next);
+        saveUserScopedCache(user.id, next, undefined, activeSessionGuard.capture());
       }
     },
     [user],
@@ -3587,6 +3954,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             error: error ? { message: error.message, code: error.code } : null,
           };
         },
+        restoreUdharBundle: async (rpcParams: Record<string, unknown>) => {
+          const { data: rpcData, error } = await sb.rpc(
+            'restore_udhar_entry_with_movements_atomic',
+            rpcParams,
+          );
+          return {
+            data: (rpcData as Record<string, unknown> | null) ?? null,
+            error: error ? { message: error.message, code: error.code } : null,
+          };
+        },
       };
 
       const result = await executeCloudMergeRestore({
@@ -3974,6 +4351,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           payload: rpcParams,
           createdAt: nowIso,
           attempts: 0,
+          reason: 'offline',
         });
         setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
         setOfflineSyncState('waiting_internet');
@@ -3985,9 +4363,22 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (rpcRes.error) {
           if (isMissingRpcError(rpcRes.error.message)) {
             markUdharPairStatus('saved_device');
+            enqueueV4Outbox(user.id, {
+              id: uid(),
+              table: 'udhar_entries',
+              op: 'create_udhar_atomic',
+              targetId: id,
+              clientMutationId: mutationId,
+              payload: rpcParams,
+              createdAt: nowIso,
+              attempts: 1,
+              lastError: 'Migration 0012 required for atomic cloud Udhar sync.',
+              reason: 'missing_rpc',
+            });
+            setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
             setOfflineSyncState('device_only');
             pushToast(
-              'Saved on this device only — run Supabase migration 0012 for atomic Udhar sync.',
+              'Saved on this device only — queued safely until Supabase migration 0012 is applied.',
               'info',
             );
             return {
@@ -4008,6 +4399,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               createdAt: nowIso,
               attempts: 1,
               lastError: rpcRes.error.message,
+              reason: 'network',
             });
             setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
             setOfflineSyncState('waiting_internet');
@@ -4182,6 +4574,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           payload: rpcParams,
           createdAt: nowIso,
           attempts: 0,
+          reason: 'offline',
         });
         setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
         setOfflineSyncState('waiting_internet');
@@ -4193,9 +4586,22 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (rpcRes.error) {
           if (isMissingRpcError(rpcRes.error.message)) {
             markRepaymentPairStatus('saved_device');
+            enqueueV4Outbox(user.id, {
+              id: uid(),
+              table: 'udhar_entries',
+              op: 'repay_udhar_atomic',
+              targetId: id,
+              clientMutationId: repaymentMutationId,
+              payload: rpcParams,
+              createdAt: nowIso,
+              attempts: 1,
+              lastError: 'Migration 0012 required for atomic cloud repayment sync.',
+              reason: 'missing_rpc',
+            });
+            setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
             setOfflineSyncState('device_only');
             pushToast(
-              'Repayment saved on this device only — run Supabase migration 0012 for atomic cloud sync.',
+              'Repayment saved on this device only — queued safely until Supabase migration 0012 is applied.',
               'info',
             );
             return {
@@ -4216,6 +4622,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               createdAt: nowIso,
               attempts: 1,
               lastError: rpcRes.error.message,
+              reason: 'network',
             });
             setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
             setOfflineSyncState('waiting_internet');
@@ -4363,6 +4770,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           payload: rpcParams,
           createdAt: new Date().toISOString(),
           attempts: 0,
+          reason: 'offline',
         });
         setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
         setOfflineSyncState('waiting_internet');
@@ -4373,9 +4781,28 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const rpcRes = await supabase.rpc('reverse_udhar_repayment_atomic', rpcParams);
         if (rpcRes.error) {
           if (isMissingRpcError(rpcRes.error.message)) {
+            commitState((prev) => ({
+              ...prev,
+              udharEntries: (prev.udharEntries ?? []).map((u) =>
+                u.id === udharId ? { ...u, syncStatus: 'saved_device' } : u,
+              ),
+            }));
+            enqueueV4Outbox(user.id, {
+              id: uid(),
+              table: 'udhar_entries',
+              op: 'reverse_repayment_udhar_atomic',
+              targetId: udharId,
+              clientMutationId: outboxMutId,
+              payload: rpcParams,
+              createdAt: new Date().toISOString(),
+              attempts: 1,
+              lastError: 'Migration 0014 required for atomic cloud repayment reversal.',
+              reason: 'missing_rpc',
+            });
+            setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
             setOfflineSyncState('device_only');
             pushToast(
-              'Repayment reversed on this device only — run Supabase migration 0014 for atomic cloud reversal.',
+              'Repayment reversed on this device only — queued safely until Supabase migration 0014 is applied.',
               'info',
             );
             return {
@@ -4396,6 +4823,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               createdAt: new Date().toISOString(),
               attempts: 1,
               lastError: rpcRes.error.message,
+              reason: 'network',
             });
             setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
             setOfflineSyncState('waiting_internet');
@@ -4536,6 +4964,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           payload: rpcParams,
           createdAt: new Date().toISOString(),
           attempts: 0,
+          reason: 'offline',
         });
         setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
         setOfflineSyncState('waiting_internet');
@@ -4546,7 +4975,33 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const rpcRes = await supabase.rpc('update_udhar_entry_atomic', rpcParams);
         if (rpcRes.error) {
           if (isMissingRpcError(rpcRes.error.message)) {
+            commitState((prev) => ({
+              ...prev,
+              udharEntries: (prev.udharEntries ?? []).map((u) =>
+                u.id === udharId ? { ...u, syncStatus: 'saved_device' } : u,
+              ),
+              expenses: prev.expenses.map((e) =>
+                e.udharEntryId === udharId ? { ...e, syncStatus: 'saved_device' } : e,
+              ),
+            }));
+            enqueueV4Outbox(user.id, {
+              id: uid(),
+              table: 'udhar_entries',
+              op: 'update_udhar_atomic',
+              targetId: udharId,
+              clientMutationId: outboxMutId,
+              payload: rpcParams,
+              createdAt: new Date().toISOString(),
+              attempts: 1,
+              lastError: 'Migration 0014 required for atomic cloud Udhar update.',
+              reason: 'missing_rpc',
+            });
+            setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
             setOfflineSyncState('device_only');
+            pushToast(
+              'Udhar edit saved on this device only — queued safely until Supabase migration 0014 is applied.',
+              'info',
+            );
             return {
               ok: true,
               createdId: udharId,
@@ -4565,6 +5020,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               createdAt: new Date().toISOString(),
               attempts: 1,
               lastError: rpcRes.error.message,
+              reason: 'network',
             });
             setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
             setOfflineSyncState('waiting_internet');
@@ -4633,6 +5089,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           payload: rpcParams,
           createdAt: new Date().toISOString(),
           attempts: 0,
+          reason: 'offline',
         });
         setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
         setOfflineSyncState('waiting_internet');
@@ -4643,7 +5100,24 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const rpcRes = await supabase.rpc('delete_udhar_entry_atomic', rpcParams);
         if (rpcRes.error) {
           if (isMissingRpcError(rpcRes.error.message)) {
+            enqueueV4Outbox(user.id, {
+              id: uid(),
+              table: 'udhar_entries',
+              op: 'delete_udhar_atomic',
+              targetId: id,
+              clientMutationId: `udel-${id}`,
+              payload: rpcParams,
+              createdAt: new Date().toISOString(),
+              attempts: 1,
+              lastError: 'Migration 0012 required for atomic cloud Udhar deletion.',
+              reason: 'missing_rpc',
+            });
+            setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
             setOfflineSyncState('device_only');
+            pushToast(
+              'Udhar deleted on this device only — queued safely until Supabase migration 0012 is applied.',
+              'info',
+            );
             return {
               ok: true,
               savedLocalOnly: true,
@@ -4661,6 +5135,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               createdAt: new Date().toISOString(),
               attempts: 1,
               lastError: rpcRes.error.message,
+              reason: 'network',
             });
             setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
             setOfflineSyncState('waiting_internet');
@@ -4919,6 +5394,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               error: error ? { message: error.message, code: error.code } : null,
             };
           },
+          restoreUdharBundle: async (rpcParams: Record<string, unknown>) => {
+            const { data: rpcData, error } = await client.rpc(
+              'restore_udhar_entry_with_movements_atomic',
+              rpcParams,
+            );
+            return {
+              data: (rpcData as Record<string, unknown> | null) ?? null,
+              error: error ? { message: error.message, code: error.code } : null,
+            };
+          },
         },
       });
       if (!scopeGuardRef.current.isCurrent(token)) return;
@@ -5114,6 +5599,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [persistLocalExtras],
   );
 
+  const triggerManualOfflineSync = useCallback(
+    () => retryOfflineSync({ includeConflicts: true }),
+    [retryOfflineSync],
+  );
+
   return (
     <DataContext.Provider
       value={{
@@ -5124,7 +5614,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isOnline,
         pendingSyncCount,
         offlineSyncState,
-        retryOfflineSync,
+        retryOfflineSync: triggerManualOfflineSync,
         refreshCloudData,
         hasPendingV1Migration,
         guestMigrationPreview,

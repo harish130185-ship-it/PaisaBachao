@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { apiFetch } from '@/lib/api';
+import { activeSessionGuard } from '@/lib/accountIsolation';
 import { clearAuthenticatedCachesOnSignOut } from '@/lib/offlineSync';
 import {
   clearAndroidPendingSuggestionsForScope,
@@ -45,7 +46,7 @@ interface AuthContextValue {
   resendVerificationEmail: (email: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
-  signOut: () => Promise<void>;
+  signOut: (opts?: { forceLocalCleanup?: boolean }) => Promise<void>;
   deleteAccount: () => Promise<void>;
 }
 
@@ -66,6 +67,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
   const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
   const prevUserIdRef = useRef<string | null>(null);
+  const signOutInFlightRef = useRef<Promise<void> | null>(null);
   const isGuestRef = useRef<boolean>(isGuest);
   isGuestRef.current = isGuest;
 
@@ -94,13 +96,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       .then(({ data }) => {
         if (!mounted) return;
         const nextUserId = data.session?.user?.id ?? null;
+        if (activeSessionGuard.state.signingOut) {
+          setLoading(false);
+          return;
+        }
         if (prevUserIdRef.current && !nextUserId) {
+          activeSessionGuard.beginSignOut(prevUserIdRef.current);
           clearAuthenticatedCachesOnSignOut();
           clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
           clearDeviceNotificationState(prevUserIdRef.current);
+          activeSessionGuard.completeSignOut();
+          clearAuthenticatedCachesOnSignOut();
         } else if (prevUserIdRef.current && nextUserId && prevUserIdRef.current !== nextUserId) {
+          activeSessionGuard.setScope(nextUserId);
           clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
           clearDeviceNotificationState(prevUserIdRef.current);
+        } else {
+          activeSessionGuard.setScope(nextUserId ?? 'guest');
         }
         prevUserIdRef.current = nextUserId;
         setSession(data.session ?? null);
@@ -129,13 +141,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       const nextUserId = nextSession?.user?.id ?? null;
+      if (activeSessionGuard.state.signingOut) {
+        // Ignore concurrent token refreshes for the outgoing session while sign-out is in flight.
+        if (!nextUserId) {
+          clearAuthenticatedCachesOnSignOut();
+        }
+        return;
+      }
       if (prevUserIdRef.current && !nextUserId) {
+        activeSessionGuard.beginSignOut(prevUserIdRef.current);
         clearAuthenticatedCachesOnSignOut();
         clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
         clearDeviceNotificationState(prevUserIdRef.current);
+        prevUserIdRef.current = null;
+        setSession(null);
+        setUser(null);
+        setAndroidActiveProfileScope(resolveNativeCaptureScope(null, isGuestRef.current));
+        activeSessionGuard.completeSignOut();
+        clearAuthenticatedCachesOnSignOut();
+        return;
       } else if (prevUserIdRef.current && nextUserId && prevUserIdRef.current !== nextUserId) {
+        activeSessionGuard.setScope(nextUserId);
         clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
         clearDeviceNotificationState(prevUserIdRef.current);
+      } else {
+        activeSessionGuard.setScope(nextUserId ?? 'guest');
       }
       prevUserIdRef.current = nextUserId;
       setSession(nextSession ?? null);
@@ -190,9 +220,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const { data } = await supabase.auth.getSession();
     const nextSession = data.session ?? null;
     const nextUserId = nextSession?.user?.id ?? null;
+    if (activeSessionGuard.state.signingOut) {
+      return null;
+    }
     if (prevUserIdRef.current && nextUserId && prevUserIdRef.current !== nextUserId) {
+      activeSessionGuard.setScope(nextUserId);
       clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
       clearDeviceNotificationState(prevUserIdRef.current);
+    } else {
+      activeSessionGuard.setScope(nextUserId ?? 'guest');
     }
     prevUserIdRef.current = nextUserId;
     setSession(nextSession);
@@ -261,6 +297,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         clearAndroidPendingSuggestionsForScope(prevUserIdRef.current);
         clearDeviceNotificationState(prevUserIdRef.current);
       }
+      activeSessionGuard.setScope(nextUser.id);
       prevUserIdRef.current = nextUser.id;
       isGuestRef.current = false;
       setIsGuest(false);
@@ -303,6 +340,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!data.user?.email_confirmed_at) {
       return { needsVerification: true };
     }
+    if (data.user?.id) {
+      activeSessionGuard.setScope(data.user.id);
+      prevUserIdRef.current = data.user.id;
+    }
     setSession(data.session ?? null);
     setUser(data.user ?? null);
     return { needsVerification: false };
@@ -326,6 +367,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     if (error) throw error;
     if (data.session) {
+      if (data.user?.id) {
+        activeSessionGuard.setScope(data.user.id);
+        prevUserIdRef.current = data.user.id;
+      }
       setSession(data.session);
       setUser(data.user ?? null);
     }
@@ -364,32 +409,91 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (error) throw error;
   };
 
-  const signOut = async () => {
-    const prevId = user?.id ?? prevUserIdRef.current ?? null;
-    prevUserIdRef.current = null;
-    isGuestRef.current = false;
-    setIsGuest(false);
+  const signOut = async (opts?: { forceLocalCleanup?: boolean }) => {
+    if (signOutInFlightRef.current) {
+      await signOutInFlightRef.current;
+      return;
+    }
+
+    const run = (async () => {
+      const prevId = user?.id ?? prevUserIdRef.current ?? null;
+      const forceLocal = Boolean(opts?.forceLocalCleanup);
+
+      // 1. Synchronously invalidate the outgoing session generation BEFORE any async work.
+      //    DataContext immediately stops Realtime subscriptions, debounce timers, polling,
+      //    and rejects any late in-flight cache or outbox writes for the outgoing account.
+      activeSessionGuard.beginSignOut(prevId);
+
+      // 2. Perform async auth logout BEFORE deleting local outbox/caches so a failed logout
+      //    never wipes unsynced records or leaves the user falsely signed out.
+      let signOutErr: Error | null = null;
+      if (supabase) {
+        try {
+          const { error } = forceLocal
+            ? await supabase.auth.signOut({ scope: 'local' })
+            : await supabase.auth.signOut();
+          if (error) {
+            signOutErr = error;
+          }
+        } catch (err) {
+          signOutErr = err instanceof Error ? err : new Error('Sign out failed');
+        }
+      }
+
+      if (signOutErr && !forceLocal && supabase) {
+        // Re-check whether the Supabase session is still active; if so, roll back safely
+        // with a fresh generation so user data, outboxes, and sync stay intact.
+        let sessionStillActive = true;
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          sessionStillActive = Boolean(sessionData.session?.user?.id && (!prevId || sessionData.session.user.id === prevId));
+        } catch {
+          sessionStillActive = true;
+        }
+        if (sessionStillActive) {
+          activeSessionGuard.cancelSignOut(prevId);
+          throw signOutErr;
+        }
+      }
+
+      if (isAndroidNotificationBridgeAvailable()) {
+        try {
+          await clearNativeGoogleCredentialState();
+        } catch {
+          // Best-effort credential clearing; do not block completed Supabase sign-out.
+        }
+      }
+
+      // 3. Logout succeeded (or forced local cleanup after account deletion): scrub ONLY
+      //    authenticated account state while preserving Guest Mode data intact.
+      prevUserIdRef.current = null;
+      isGuestRef.current = false;
+      setIsGuest(false);
+      try {
+        localStorage.removeItem(GUEST_MODE_KEY);
+      } catch {
+        // ignore
+      }
+      if (prevId) {
+        clearAndroidPendingSuggestionsForScope(prevId);
+        clearDeviceNotificationState(prevId);
+      } else {
+        clearDeviceNotificationState('');
+      }
+      setAndroidActiveProfileScope('');
+      clearAuthenticatedCachesOnSignOut();
+      setSession(null);
+      setUser(null);
+      activeSessionGuard.completeSignOut();
+      clearAuthenticatedCachesOnSignOut();
+    })();
+
+    signOutInFlightRef.current = run;
     try {
-      localStorage.removeItem(GUEST_MODE_KEY);
-    } catch {
-      // ignore
+      await run;
+    } finally {
+      signOutInFlightRef.current = null;
     }
-    if (prevId) {
-      clearAndroidPendingSuggestionsForScope(prevId);
-      clearDeviceNotificationState(prevId);
-    } else {
-      clearDeviceNotificationState('');
-    }
-    setAndroidActiveProfileScope('');
-    clearAuthenticatedCachesOnSignOut();
-    if (isAndroidNotificationBridgeAvailable()) {
-      await clearNativeGoogleCredentialState();
-    }
-    if (supabase) {
-      await supabase.auth.signOut();
-    }
-    setSession(null);
-    setUser(null);
   };
 
   const deleteAccount = async () => {
@@ -408,7 +512,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const { error } = await supabase.functions.invoke('delete-account');
       if (error) throw error;
     }
-    await signOut();
+    await signOut({ forceLocalCleanup: true });
   };
 
   return (

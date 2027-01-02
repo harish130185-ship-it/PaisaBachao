@@ -8,6 +8,7 @@ import type {
 } from '@/types/domain';
 import {
   doUdharRepaymentsAgree,
+  isMissingRpcError,
   isValidUuid,
   type V4LocalImportPreview,
 } from './cloudSyncHelpers';
@@ -34,6 +35,9 @@ export interface V4ImportDbAdapter {
   insertRow: (
     table: V4ImportTable,
     payload: Record<string, unknown>,
+  ) => Promise<{ data: Record<string, unknown> | null; error: V4ImportDbError | null }>;
+  restoreUdharBundle?: (
+    rpcParams: Record<string, unknown>,
   ) => Promise<{ data: Record<string, unknown> | null; error: V4ImportDbError | null }>;
 }
 
@@ -146,6 +150,8 @@ function normalizeRepayments(raw: unknown, fallbackDate: string): UdharRepayment
     };
     const note = normalizeNullableText(obj.note);
     if (note) entry.note = note;
+    const mut = normalizeNullableText(obj.clientMutationId);
+    if (mut) entry.clientMutationId = mut;
     out.push(entry);
   });
   return out;
@@ -663,33 +669,86 @@ export async function executeV4LocalImport(params: {
       continue;
     }
 
-    const ins = await insertWithFallback('udhar_entries', {
-      id: targetId,
-      user_id: userId,
-      person_name: normalized.personName,
-      direction: normalized.direction,
-      principal_amount: normalized.principalAmount,
-      repaid_amount: normalized.repaidAmount,
-      interest_amount: normalized.interestAmount,
-      entry_date: normalized.entryDate,
-      due_date: normalized.dueDate,
-      status: normalized.status,
-      account_id: normalized.accountId,
-      payment_method: normalized.paymentMethod,
-      is_historical: Boolean(u.isHistorical),
-      notes: normalized.notes,
-      repayments: normalized.repayments,
-      client_mutation_id: normalized.clientMutationId,
-    });
-    if (!ins.ok && ins.error) {
-      result.unconfirmed.udharToImport.push(u);
-      result.errors.push(`Udhar "${u.personName}": ${ins.error.message}`);
-      if (isMissingTableErr(ins.error.message, ins.error.code)) sawMissingSchema = true;
-      else if (isNetworkLikelyError(ins.error.message)) sawOffline = true;
-      continue;
+    let restoredViaRpc = false;
+    let fallbackNeeded = typeof adapter.restoreUdharBundle !== 'function';
+    let resolvedTargetId = targetId;
+
+    if (adapter.restoreUdharBundle) {
+      const rpcRes = await adapter.restoreUdharBundle({
+        p_id: targetId,
+        p_person_name: normalized.personName,
+        p_direction: normalized.direction,
+        p_principal_amount: normalized.principalAmount,
+        p_repaid_amount: normalized.repaidAmount,
+        p_interest_amount: normalized.interestAmount,
+        p_entry_date: normalized.entryDate,
+        p_due_date: normalized.dueDate,
+        p_status: normalized.status,
+        p_account_id: normalized.accountId,
+        p_payment_method: normalized.paymentMethod,
+        p_is_historical: u.isHistorical ?? true,
+        p_notes: normalized.notes,
+        p_repayments: normalized.repayments,
+        p_client_mutation_id: normalized.clientMutationId,
+        p_principal_expense: null,
+        p_repayment_expenses: [],
+      });
+      if (rpcRes.error) {
+        const missingBundleRpc =
+          rpcRes.error.code === 'PGRST202' ||
+          rpcRes.error.code === '42883' ||
+          isMissingRpcError(rpcRes.error.message);
+        if (missingBundleRpc) {
+          fallbackNeeded = true;
+        } else {
+          result.unconfirmed.udharToImport.push(u);
+          result.errors.push(`Udhar "${u.personName}": ${rpcRes.error.message}`);
+          if (isMissingTableErr(rpcRes.error.message, rpcRes.error.code)) sawMissingSchema = true;
+          else if (isNetworkLikelyError(rpcRes.error.message)) sawOffline = true;
+          continue;
+        }
+      } else {
+        restoredViaRpc = true;
+        const status = normalizeText(rpcRes.data?.status);
+        if (typeof rpcRes.data?.udhar_id === 'string' && rpcRes.data.udhar_id.trim()) {
+          resolvedTargetId = rpcRes.data.udhar_id.trim();
+        }
+        if (status !== 'already_exists') {
+          result.insertedCounts.udhar += 1;
+        }
+        expectedUdharToVerify.push({ local: u, targetId: resolvedTargetId, normalized });
+      }
     }
-    if (!ins.duplicate) result.insertedCounts.udhar += 1;
-    expectedUdharToVerify.push({ local: u, targetId, normalized });
+
+    if (!restoredViaRpc && fallbackNeeded) {
+      const ins = await insertWithFallback('udhar_entries', {
+        id: targetId,
+        user_id: userId,
+        person_name: normalized.personName,
+        direction: normalized.direction,
+        principal_amount: normalized.principalAmount,
+        repaid_amount: normalized.repaidAmount,
+        interest_amount: normalized.interestAmount,
+        entry_date: normalized.entryDate,
+        due_date: normalized.dueDate,
+        status: normalized.status,
+        account_id: normalized.accountId,
+        payment_method: normalized.paymentMethod,
+        is_historical: Boolean(u.isHistorical ?? true),
+        notes: normalized.notes,
+        repayments: normalized.repayments,
+        client_mutation_id: normalized.clientMutationId,
+      });
+      if (!ins.ok && ins.error) {
+        result.unconfirmed.udharToImport.push(u);
+        result.errors.push(`Udhar "${u.personName}": ${ins.error.message}`);
+        if (isMissingTableErr(ins.error.message, ins.error.code)) sawMissingSchema = true;
+        else if (isNetworkLikelyError(ins.error.message)) sawOffline = true;
+        continue;
+      }
+      if (!ins.duplicate) result.insertedCounts.udhar += 1;
+      expectedUdharToVerify.push({ local: u, targetId, normalized });
+    }
   }
 
   // Phase 3: Import Recurring Rules with mapped accountId

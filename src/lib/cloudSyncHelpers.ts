@@ -296,6 +296,15 @@ export function isV4LocalImportKey(userId: string): string {
   return `paisabachao-v4-local-import-done:${userId}`;
 }
 
+export type GenericSyncOutboxReason =
+  | 'offline'
+  | 'network'
+  | 'missing_rpc'
+  | 'missing_table'
+  | 'dependency_pending'
+  | 'conflict'
+  | 'error';
+
 export interface GenericSyncOutboxItem {
   id: string;
   table: 'finance_accounts' | 'udhar_entries' | 'recurring_rules' | 'bill_reminders';
@@ -314,6 +323,105 @@ export interface GenericSyncOutboxItem {
   createdAt: string;
   attempts: number;
   lastError?: string | null;
+  reason?: GenericSyncOutboxReason;
+  conflict?: boolean;
+}
+
+export const REALTIME_DISCONNECTED_POLL_MS = 45_000;
+export const REALTIME_SUBSCRIBED_FALLBACK_POLL_MS = 120_000;
+export const REALTIME_MIN_POLL_GAP_MS = 15_000;
+
+/**
+ * Decides whether a bounded periodic sync refresh should fire right now.
+ * Runs even when Broadcast reports SUBSCRIBED if no Broadcast event or refresh
+ * has arrived within the silent-channel window, while skipping hidden/offline
+ * tabs and overlapping refreshes.
+ */
+export function shouldRunPeriodicSyncPoll(params: {
+  nowMs: number;
+  lastRefreshAtMs: number;
+  lastBroadcastAtMs: number;
+  isVisible: boolean;
+  isOnline: boolean;
+  isRefreshing: boolean;
+  userSubscribed: boolean;
+  hasActiveFamily: boolean;
+  familySubscribed: boolean;
+  disconnectedPollMs?: number;
+  subscribedFallbackPollMs?: number;
+  minGapMs?: number;
+}): boolean {
+  const {
+    nowMs,
+    lastRefreshAtMs,
+    lastBroadcastAtMs,
+    isVisible,
+    isOnline,
+    isRefreshing,
+    userSubscribed,
+    hasActiveFamily,
+    familySubscribed,
+    disconnectedPollMs = REALTIME_DISCONNECTED_POLL_MS,
+    subscribedFallbackPollMs = REALTIME_SUBSCRIBED_FALLBACK_POLL_MS,
+    minGapMs = REALTIME_MIN_POLL_GAP_MS,
+  } = params;
+
+  if (!isVisible || !isOnline || isRefreshing) return false;
+  if (lastRefreshAtMs > 0 && nowMs - lastRefreshAtMs < minGapMs) return false;
+
+  const allChannelsSubscribed = userSubscribed && (!hasActiveFamily || familySubscribed);
+  if (!allChannelsSubscribed) {
+    return nowMs - lastRefreshAtMs >= disconnectedPollMs;
+  }
+
+  const lastActivityMs = Math.max(lastRefreshAtMs, lastBroadcastAtMs);
+  return nowMs - lastActivityMs >= subscribedFallbackPollMs;
+}
+
+/**
+ * Remaps targetId and payload.p_udhar_id on queued dependent Udhar mutations if
+ * the server isolated a cross-user UUID collision under a new canonical udhar_id.
+ */
+export function remapQueuedUdharParentId(
+  queue: GenericSyncOutboxItem[],
+  oldUdharId: string,
+  newUdharId: string,
+): GenericSyncOutboxItem[] {
+  if (!oldUdharId || !newUdharId || oldUdharId === newUdharId) return queue;
+  return queue.map((item) => {
+    if (item.table !== 'udhar_entries' || item.targetId !== oldUdharId) return item;
+    if (item.op === 'create_udhar_atomic') return item;
+    return {
+      ...item,
+      targetId: newUdharId,
+      payload: item.payload ? { ...item.payload, p_udhar_id: newUdharId } : item.payload,
+    };
+  });
+}
+
+/**
+ * Derives the authoritative UI sync state so the app NEVER reports 'synced'
+ * while any mutation remains queued, device-only, conflicting, or unacknowledged.
+ */
+export function deriveEffectiveOfflineSyncState(params: {
+  expenseOutboxCount: number;
+  v4Outbox: GenericSyncOutboxItem[];
+  hasDeviceOnlyRecords: boolean;
+  isOnline: boolean;
+}): 'synced' | 'saved_device' | 'device_only' | 'waiting_internet' | 'sync_failed' {
+  const { expenseOutboxCount, v4Outbox, hasDeviceOnlyRecords, isOnline } = params;
+  const totalPending = expenseOutboxCount + v4Outbox.length;
+  const hasMissingSchema = v4Outbox.some(
+    (item) => item.reason === 'missing_rpc' || item.reason === 'missing_table',
+  );
+  const hasConflict = v4Outbox.some((item) => item.conflict || item.reason === 'conflict');
+  const hasError = v4Outbox.some((item) => item.reason === 'error' || item.reason === 'dependency_pending');
+
+  if (hasMissingSchema) return 'device_only';
+  if (hasConflict || hasError) return 'sync_failed';
+  if (totalPending > 0) return isOnline ? 'saved_device' : 'waiting_internet';
+  if (hasDeviceOnlyRecords) return 'device_only';
+  return 'synced';
 }
 
 const GENERIC_OUTBOX_PREFIX = 'paisabachao-v4-sync-outbox:';

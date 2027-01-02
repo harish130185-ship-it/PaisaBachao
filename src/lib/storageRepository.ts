@@ -167,6 +167,7 @@ export async function loadSupabaseState(
   userId: string,
   email: string,
   meta?: AuthProfileMeta,
+  opts?: { skipCacheSave?: boolean },
 ): Promise<AppDataState> {
   if (!supabase) return createDefaultAppState();
   const defaults = createDefaultAppState();
@@ -878,6 +879,8 @@ const isMissingTableErr = (err: { message?: string; code?: string } | null | und
     backupHistory,
   };
 
-  saveUserScopedCache(userId, fullState);
+  if (!opts?.skipCacheSave) {
+    saveUserScopedCache(userId, fullState);
+  }
   return fullState;
 }
