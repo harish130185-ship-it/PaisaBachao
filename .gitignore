@@ -1,5 +1,6 @@
 node_modules
 dist
+dist-staging
 dist-server
 .env
 .env.local
@@ -18,3 +19,4 @@ android/signing.properties
 *.aab
 *.apk
 android/app/src/main/assets/www
+android/app/src/staging/assets/www

@@ -92,6 +92,39 @@ android {
         buildConfig = true
     }
 
+    flavorDimensions += "env"
+    productFlavors {
+        create("prod") {
+            dimension = "env"
+            applicationId = "in.paisabachao.app"
+            manifestPlaceholders["appLinkHost"] = appLinkHost
+            buildConfigField("String", "APP_LINK_HOST", "\"$appLinkHost\"")
+            buildConfigField("String", "HOSTED_WEB_ORIGIN", "\"https://$appLinkHost\"")
+            buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$rawGoogleWebClientId\"")
+        }
+        create("staging") {
+            dimension = "env"
+            applicationId = "in.paisabachao.app.staging"
+            versionNameSuffix = "-staging"
+            manifestPlaceholders["appLinkHost"] = "staging.paisabachao.invalid"
+            buildConfigField("String", "APP_LINK_HOST", "\"staging.paisabachao.invalid\"")
+            buildConfigField("String", "HOSTED_WEB_ORIGIN", "\"https://staging.paisabachao.invalid\"")
+            buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"\"")
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            assets.setSrcDirs(emptyList<String>())
+        }
+        getByName("prod") {
+            assets.setSrcDirs(listOf("src/main/assets"))
+        }
+        getByName("staging") {
+            assets.setSrcDirs(listOf("src/staging/assets"))
+        }
+    }
+
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {

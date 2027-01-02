@@ -277,6 +277,14 @@ export const App: React.FC = () => (
 
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            {import.meta.env.VITE_APP_ENV === 'staging' ? (
+              <div
+                aria-label="Staging environment indicator"
+                className="pointer-events-none fixed left-1/2 top-1 z-[9999] -translate-x-1/2 rounded-full border border-amber-700 bg-amber-400 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-slate-950 shadow-md"
+              >
+                STAGING
+              </div>
+            ) : null}
             <ToastContainer />
           </BrowserRouter>
           </AppLockGate>

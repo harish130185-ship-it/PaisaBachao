@@ -375,7 +375,7 @@ begin
   -- ---------------------------------------------------------------------------
   -- TEST 6: SUBSCRIPTION EXPIRY & VOLUNTARY LEAVE (personal data preserved!)
   -- ---------------------------------------------------------------------------
-  update public.company_subscriptions set subscription_status = 'expired', expiry_date = now() - interval '1 day' where company_id = v_comp_a;
+  update public.company_subscriptions set subscription_status = 'expired', start_date = now() - interval '31 days', expiry_date = now() - interval '1 day' where company_id = v_comp_a;
 
   perform set_config('request.jwt.claims', json_build_object('sub', v_emp_a, 'role', 'authenticated', 'email', 'emp-a@test.invalid')::text, true);
   set local role authenticated;

@@ -171,7 +171,7 @@ export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
 
   const lang = data.profile.preferredLanguage;
-  const [emailOpen, setEmailOpen] = useState(false);
+  const [emailOpen, setEmailOpen] = useState(import.meta.env.VITE_APP_ENV === 'staging');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -402,7 +402,7 @@ export const RegisterPage: React.FC = () => {
   const navigate = useNavigate();
 
   const lang = data.profile.preferredLanguage;
-  const [emailOpen, setEmailOpen] = useState(false);
+  const [emailOpen, setEmailOpen] = useState(import.meta.env.VITE_APP_ENV === 'staging');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');

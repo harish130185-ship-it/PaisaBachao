@@ -844,57 +844,73 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [refreshCloudData, user]);
 
-  // Live Supabase Realtime cross-device sync for signed-in users (strictly cleaned up on logout/switch)
+  // Live server-enforced PRIVATE Realtime Broadcast sync for owner-scoped data
+  // (replaces unfiltered postgres_changes to prevent cross-user DELETE UUID metadata leaks)
   useEffect(() => {
     if (!user || !supabase) return;
     const sb = supabase;
+    let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof sb.channel> | null = null;
     const schedulePull = () => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         void refreshCloudData();
       }, 450);
     };
-    const channel = sb.channel(`pb-sync:${user.id}`);
-    const tables = [
-      'profiles',
-      'expenses',
-      'incomes',
-      'expense_categories',
-      'savings_goals',
-      'finance_accounts',
-      'udhar_entries',
-      'recurring_rules',
-      'bill_reminders',
-      'shopping_lists',
-      'shopping_items',
-      'store_configs',
-      'price_quotes',
-      'wishlist_items',
-      'offers',
-      'recharge_plans',
-      'saved_basket_comparisons',
-      'bill_records',
-      'product_price_history',
-      'family_groups',
-      'family_members',
-      'family_invites',
-      'backup_connections',
-      'backup_logs',
-    ];
-    for (const tbl of tables) {
-      channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: tbl },
-        schedulePull,
-      );
-    }
-    channel.subscribe();
+    const topic = `pb-user:${user.id.toLowerCase()}`;
+    void (async () => {
+      try {
+        await sb.realtime.setAuth();
+      } catch {
+        // Proceed; server-side RLS on realtime.messages strictly enforces JWT ownership
+      }
+      if (cancelled) return;
+      channel = sb
+        .channel(topic, { config: { private: true } })
+        .on('broadcast', { event: 'pb_sync' }, schedulePull)
+        .subscribe();
+    })();
     return () => {
+      cancelled = true;
       if (timer) clearTimeout(timer);
-      void sb.removeChannel(channel);
+      if (channel) void sb.removeChannel(channel);
     };
   }, [refreshCloudData, user]);
+
+  // Separate private Realtime Broadcast subscription for shared family events (authorized server-side)
+  const activeFamilyGroupId = data.familyGroup?.id ?? null;
+  useEffect(() => {
+    if (!user || !supabase || !activeFamilyGroupId) return;
+    const sb = supabase;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof sb.channel> | null = null;
+    const schedulePull = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void refreshCloudData();
+      }, 450);
+    };
+    const topic = `pb-family:${activeFamilyGroupId.toLowerCase()}`;
+    void (async () => {
+      try {
+        await sb.realtime.setAuth();
+      } catch {
+        // Server RLS on realtime.messages strictly enforces family ownership/membership
+      }
+      if (cancelled) return;
+      channel = sb
+        .channel(topic, { config: { private: true } })
+        .on('broadcast', { event: 'pb_sync' }, schedulePull)
+        .subscribe();
+    })();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      if (channel) void sb.removeChannel(channel);
+    };
+  }, [refreshCloudData, user, activeFamilyGroupId]);
 
   const hydrate = useCallback(async () => {
     const token = scopeGuardRef.current.invalidate();
