@@ -111,6 +111,26 @@ export function formatDateDDMMYYYY(isoDate: string): string {
   return `${d}/${m}/${y}`;
 }
 
+const INTERNAL_LEDGER_MARKER_SRC =
+  '\\[(?:udhar|rep|mut|sync|client_mut)[^\\]]*\\]|\\b(?:mut|udhar-init|udhar-rep|rep):[A-Za-z0-9._:-]+|\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b';
+
+/**
+ * Strips internal ledger/sync markers and standalone UUIDs from user-facing display notes
+ * (PDF, Print, CSV, XLSX, statements) without altering stored database records.
+ */
+export function stripInternalLedgerMarkers(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const hasMarker = new RegExp(INTERNAL_LEDGER_MARKER_SRC, 'i').test(raw);
+  if (!hasMarker) return raw.trim();
+  return raw
+    .replace(new RegExp(INTERNAL_LEDGER_MARKER_SRC, 'gi'), ' ')
+    .replace(/\s*[•|·]+\s*(?=[•|·]|$)/g, ' ')
+    .replace(/(?:^|\s)[•|·;,:-]+(?=\s|$)/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s•|·;,:-]+|[\s•|·;,:-]+$/g, '')
+    .trim();
+}
+
 export function todayIso(timeZone = DEFAULT_TIMEZONE): string {
   try {
     return new Intl.DateTimeFormat('en-CA', {

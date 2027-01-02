@@ -70,6 +70,23 @@ object NativeExportHelper {
         return outFile
     }
 
+    private val INTERNAL_MARKER_REGEX = Regex(
+        """\[(?:udhar|rep|mut|sync|client_mut)[^\]]*\]|\b(?:mut|udhar-init|udhar-rep|rep):[A-Za-z0-9._:-]+|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    internal fun stripInternalLedgerMarkers(raw: String?): String {
+        val text = raw ?: return ""
+        if (!INTERNAL_MARKER_REGEX.containsMatchIn(text)) return text.trim()
+        return text
+            .replace(INTERNAL_MARKER_REGEX, " ")
+            .replace(Regex("""\(\s*\)"""), " ")
+            .replace(Regex("""\s*[•|·]+\s*(?=[•|·]|$)"""), " ")
+            .replace(Regex("""(?:^|\s)[•|·;,:-]+(?=\s|$)"""), " ")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim(' ', '•', '|', '·', ';', ',', ':', '-')
+    }
+
     private fun buildLayout(
         text: String,
         paint: TextPaint,
@@ -80,12 +97,12 @@ object NativeExportHelper {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             StaticLayout.Builder.obtain(text, 0, text.length, paint, safeWidth)
                 .setAlignment(align)
-                .setLineSpacing(1.5f, 1.0f)
-                .setIncludePad(false)
+                .setLineSpacing(2.0f, 1.05f)
+                .setIncludePad(true)
                 .build()
         } else {
             @Suppress("DEPRECATION")
-            StaticLayout(text, paint, safeWidth, align, 1.0f, 1.5f, false)
+            StaticLayout(text, paint, safeWidth, align, 1.05f, 2.0f, true)
         }
     }
 
@@ -195,23 +212,26 @@ object NativeExportHelper {
         ) {
             val widths = ratios.map { contentW * it }
             fun drawHeaderRow() {
+                val hLayouts = headers.mapIndexed { idx, h ->
+                    buildLayout(h, headerPaint, (widths[idx] - 6f).toInt(), aligns[idx])
+                }
+                val hMax = (hLayouts.maxOfOrNull { it.height } ?: 10).toFloat()
+                val headerH = (hMax + 8f).coerceAtLeast(18f)
                 fillPaint.color = Color.parseColor("#E8F8F0")
-                canvas!!.drawRect(margin, y, pageW - margin, y + 16f, fillPaint)
+                canvas!!.drawRect(margin, y, pageW - margin, y + headerH, fillPaint)
                 strokePaint.color = Color.parseColor("#087F5B")
                 strokePaint.strokeWidth = 0.8f
                 canvas!!.drawLine(margin, y, pageW - margin, y, strokePaint)
-                canvas!!.drawLine(margin, y + 16f, pageW - margin, y + 16f, strokePaint)
+                canvas!!.drawLine(margin, y + headerH, pageW - margin, y + headerH, strokePaint)
                 var cx = margin
-                headers.forEachIndexed { idx, h ->
-                    val w = widths[idx]
-                    val layout = buildLayout(h, headerPaint, (w - 6f).toInt(), aligns[idx])
+                hLayouts.forEachIndexed { idx, layout ->
                     canvas!!.save()
                     canvas!!.translate(cx + 3f, y + 4f)
                     layout.draw(canvas!!)
                     canvas!!.restore()
-                    cx += w
+                    cx += widths[idx]
                 }
-                y += 16f
+                y += headerH
             }
 
             ensureSpace(38f)
@@ -223,7 +243,7 @@ object NativeExportHelper {
                     buildLayout(cellText, paint, (widths[idx] - 6f).toInt(), aligns[idx])
                 }
                 val maxH = (layouts.maxOfOrNull { it.height } ?: 10).toFloat()
-                val rowH = (maxH + 6f).coerceAtLeast(15f)
+                val rowH = (maxH + 6f).coerceAtLeast(16f)
                 if (y + rowH > maxY) {
                     newPage()
                     drawHeaderRow()
@@ -285,35 +305,48 @@ object NativeExportHelper {
             y += bh + 8f
         }
 
-        // Summary KPI strip
+        // Summary KPI grid (3 cols x 2 rows for full report, single row for <=4 KPIs)
+        // Gives every label generous horizontal room so kerning never compresses.
         if (summaryArr.length() > 0) {
             val count = summaryArr.length()
-            val gap = 4f
-            val boxW = (contentW - gap * (count - 1)) / count
-            val boxH = 34f
+            val cols = if (count <= 4) count else 3
+            val gapX = 6f
+            val gapY = 6f
+            val boxW = (contentW - gapX * (cols - 1)) / cols
+            val boxH = 38f
+            val kpiLabelPaint = makeTextPaint(7.0f, Color.parseColor("#475569"), true).apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    letterSpacing = 0.02f
+                }
+            }
+            val kpiValuePaint = makeTextPaint(10.0f, Color.parseColor("#0F172A"), true)
+            val totalRows = (count + cols - 1) / cols
             for (i in 0 until count) {
+                val rowIdx = i / cols
+                val colIdx = i % cols
                 val pair = summaryArr.optJSONArray(i) ?: continue
-                val label = pair.optString(0, "")
-                val value = pair.optString(1, "")
-                val bx = margin + i * (boxW + gap)
+                val label = pair.optString(0, "").trim()
+                val value = pair.optString(1, "").trim()
+                val bx = margin + colIdx * (boxW + gapX)
+                val by = y + rowIdx * (boxH + gapY)
                 fillPaint.color = Color.parseColor("#F8FAFC")
-                val rect = RectF(bx, y, bx + boxW, y + boxH)
-                canvas!!.drawRoundRect(rect, 4f, 4f, fillPaint)
+                val rect = RectF(bx, by, bx + boxW, by + boxH)
+                canvas!!.drawRoundRect(rect, 5f, 5f, fillPaint)
                 strokePaint.color = Color.parseColor("#CBD5E1")
-                strokePaint.strokeWidth = 0.6f
-                canvas!!.drawRoundRect(rect, 4f, 4f, strokePaint)
-                val lblLayout = buildLayout(label, makeTextPaint(6.2f, Color.parseColor("#475569"), true), (boxW - 8f).toInt())
-                val valLayout = buildLayout(value, makeTextPaint(8.8f, Color.parseColor("#0F172A"), true), (boxW - 8f).toInt())
+                strokePaint.strokeWidth = 0.65f
+                canvas!!.drawRoundRect(rect, 5f, 5f, strokePaint)
+                val lblLayout = buildLayout(label, kpiLabelPaint, (boxW - 14f).toInt())
+                val valLayout = buildLayout(value, kpiValuePaint, (boxW - 14f).toInt())
                 canvas!!.save()
-                canvas!!.translate(bx + 4f, y + 5f)
+                canvas!!.translate(bx + 7f, by + 6f)
                 lblLayout.draw(canvas!!)
                 canvas!!.restore()
                 canvas!!.save()
-                canvas!!.translate(bx + 4f, y + 16f)
+                canvas!!.translate(bx + 7f, by + 18.5f)
                 valLayout.draw(canvas!!)
                 canvas!!.restore()
             }
-            y += boxH + 12f
+            y += totalRows * boxH + (totalRows - 1) * gapY + 12f
         }
 
         // Categories
@@ -385,7 +418,7 @@ object NativeExportHelper {
                 txRows.add(
                     listOf(
                         obj.optString("date", ""),
-                        obj.optString("description", ""),
+                        stripInternalLedgerMarkers(obj.optString("description", "")),
                         obj.optString("category", ""),
                         obj.optString("type", ""),
                         obj.optString("method", ""),

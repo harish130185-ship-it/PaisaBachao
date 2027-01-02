@@ -197,11 +197,23 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var voiceSessionId: Int = 0
     @Volatile private var isVoiceListeningOrStarting: Boolean = false
     @Volatile private var awaitingMicPermission: Boolean = false
+    @Volatile private var micPermPreRationale: Boolean = false
+    @Volatile private var micPermRequestedAtElapsedMs: Long = 0L
     @Volatile private var lastVoiceStartElapsedMs: Long = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingVoiceStartRunnable: Runnable? = null
     private var tts: TextToSpeech? = null
     private var ttsReady: Boolean = false
+
+    private fun micPermPrefs() = getSharedPreferences("pb_mic_perm_state", Context.MODE_PRIVATE)
+
+    private fun resetMicPermissionState() {
+        micPermPrefs().edit()
+            .putInt("denial_count", 0)
+            .putBoolean("saw_rationale", false)
+            .putBoolean("confirmed_permanent", false)
+            .apply()
+    }
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -214,6 +226,7 @@ class MainActivity : AppCompatActivity() {
         val expectedToken = voiceSessionId
         val clientSession = pendingVoiceClientSessionId
         if (granted) {
+            resetMicPermissionState()
             Log.i(VOICE_LOG_TAG, "RECORD_AUDIO granted for session=$expectedToken")
             scheduleSpeechRecognitionOnMainThread(
                 localeTag = pendingVoiceLocale,
@@ -225,24 +238,71 @@ class MainActivity : AppCompatActivity() {
                 delayMs = 0L,
             )
         } else {
-            val permanentlyDenied = !ActivityCompat.shouldShowRequestPermissionRationale(
+            val prefs = micPermPrefs()
+            val prevDenialCount = prefs.getInt("denial_count", 0)
+            val sawRationaleBefore = prefs.getBoolean("saw_rationale", false)
+            val priorConfirmedPermanent = prefs.getBoolean("confirmed_permanent", false)
+            val preRationale = micPermPreRationale
+            val postRationale = ActivityCompat.shouldShowRequestPermissionRationale(
                 this,
                 Manifest.permission.RECORD_AUDIO,
             )
-            Log.w(VOICE_LOG_TAG, "RECORD_AUDIO denied (permanent=$permanentlyDenied) session=$expectedToken")
+            val elapsedMs = (SystemClock.elapsedRealtime() - micPermRequestedAtElapsedMs).coerceAtLeast(0L)
+            val outcome = VoiceSpeechHelper.classifyMicPermissionDenial(
+                preRationale = preRationale,
+                postRationale = postRationale,
+                elapsedMs = elapsedMs,
+                previousDenialCount = prevDenialCount,
+                sawRationaleBefore = sawRationaleBefore,
+                priorConfirmedPermanent = priorConfirmedPermanent,
+            )
+            when (outcome) {
+                VoiceSpeechHelper.MicPermissionOutcome.DENIED_TEMPORARY -> {
+                    prefs.edit()
+                        .putInt("denial_count", prevDenialCount + 1)
+                        .putBoolean("saw_rationale", true)
+                        .putBoolean("confirmed_permanent", false)
+                        .apply()
+                }
+                VoiceSpeechHelper.MicPermissionOutcome.DENIED_PERMANENT -> {
+                    prefs.edit()
+                        .putInt("denial_count", prevDenialCount + 1)
+                        .putBoolean("saw_rationale", sawRationaleBefore || preRationale)
+                        .putBoolean("confirmed_permanent", true)
+                        .apply()
+                }
+                VoiceSpeechHelper.MicPermissionOutcome.CANCELLED -> {
+                    // Do not record a permanent denial or bump denial_count on a cancelled prompt
+                }
+            }
+            val permanentlyDenied = outcome == VoiceSpeechHelper.MicPermissionOutcome.DENIED_PERMANENT
+            val isCancelled = outcome == VoiceSpeechHelper.MicPermissionOutcome.CANCELLED
+            Log.w(
+                VOICE_LOG_TAG,
+                "RECORD_AUDIO denied outcome=$outcome preRat=$preRationale postRat=$postRationale elapsedMs=$elapsedMs prevDenials=$prevDenialCount session=$expectedToken",
+            )
             isVoiceListeningOrStarting = false
             activeVoiceClientSessionId = null
             pendingVoiceClientSessionId = null
+            val message = when (outcome) {
+                VoiceSpeechHelper.MicPermissionOutcome.DENIED_PERMANENT ->
+                    "Microphone permission denied permanently. Open App Settings to allow Microphone, or type below."
+                VoiceSpeechHelper.MicPermissionOutcome.DENIED_TEMPORARY ->
+                    "Microphone permission denied. Tap Retry to allow mic access, or type your entry below."
+                VoiceSpeechHelper.MicPermissionOutcome.CANCELLED ->
+                    "Microphone permission prompt was cancelled. Tap Retry to allow mic access, or type below."
+            }
+            val codeName = when (outcome) {
+                VoiceSpeechHelper.MicPermissionOutcome.DENIED_PERMANENT -> "PERMISSION_PERMANENTLY_DENIED"
+                VoiceSpeechHelper.MicPermissionOutcome.DENIED_TEMPORARY -> "PERMISSION_DENIED_TEMPORARY"
+                VoiceSpeechHelper.MicPermissionOutcome.CANCELLED -> "PERMISSION_CANCELLED"
+            }
             dispatchVoiceResult(
                 ok = false,
                 transcript = null,
-                error = if (permanentlyDenied) {
-                    "Microphone permission denied permanently. Open App Settings to allow Microphone, or type below."
-                } else {
-                    "Microphone permission denied. Allow mic access or type your entry below."
-                },
-                errorCode = SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
-                errorCodeName = if (permanentlyDenied) "PERMISSION_PERMANENTLY_DENIED" else "ERROR_INSUFFICIENT_PERMISSIONS",
+                error = message,
+                errorCode = if (isCancelled) null else SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
+                errorCodeName = codeName,
                 retryable = !permanentlyDenied,
                 permanentlyDenied = permanentlyDenied,
                 clientSessionId = clientSession,
@@ -566,6 +626,11 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshDownloadedUpdateStateIfPlayInstall()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            resetMicPermissionState()
+        }
         // Notify web layer so revoked/granted permission status & background drafts refresh immediately
         if (::webView.isInitialized) {
             webView.post {
@@ -785,6 +850,7 @@ class MainActivity : AppCompatActivity() {
                 Manifest.permission.RECORD_AUDIO,
             ) == PackageManager.PERMISSION_GRANTED
             if (granted) {
+                resetMicPermissionState()
                 awaitingMicPermission = false
                 val hadExistingRecognizer = speechRecognizer != null
                 cancelPendingStartAndDestroyRecognizer()
@@ -799,6 +865,11 @@ class MainActivity : AppCompatActivity() {
                     delayMs = if (hadExistingRecognizer) 150L else 0L,
                 )
             } else {
+                micPermPreRationale = ActivityCompat.shouldShowRequestPermissionRationale(
+                    this,
+                    Manifest.permission.RECORD_AUDIO,
+                )
+                micPermRequestedAtElapsedMs = SystemClock.elapsedRealtime()
                 awaitingMicPermission = true
                 dispatchVoiceState(
                     state = "requesting_permission",

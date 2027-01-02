@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
-  Bell,
   CalendarClock,
   Camera,
   ChevronLeft,
@@ -338,7 +337,7 @@ export const DashboardPage: React.FC = () => {
             </button>
           </div>
 
-          {/* 2. Account scope selector + Notification + Hide/Show amounts (single row) */}
+          {/* 2. Account scope selector + Hide/Show amounts (single row; alerts live in top header bell) */}
           <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2">
             <div
               role="group"
@@ -371,19 +370,6 @@ export const DashboardPage: React.FC = () => {
             </div>
 
             <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-              <Link
-                to="/app/expenses?tab=review"
-                aria-label="Pending notification approvals"
-                className="relative inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 text-xs font-bold hover:bg-[var(--pb-surface-muted)] sm:px-2.5"
-              >
-                <Bell className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" />
-                {pendingApprovals > 0 ? (
-                  <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--pb-mic-accent,#E65100)] px-1 text-[10px] font-extrabold text-white">
-                    {pendingApprovals}
-                  </span>
-                ) : null}
-              </Link>
-
               <button
                 type="button"
                 onClick={() => void updateProfile({ hideAmounts: !hideAmounts })}

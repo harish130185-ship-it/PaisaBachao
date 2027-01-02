@@ -41,6 +41,7 @@ import {
 import {
   compareExpensesLatestFirst,
   currentMonthPrefix,
+  formatDateDDMMYYYY,
   formatExpenseTime,
   formatIndianDate,
   formatMoney,
@@ -961,7 +962,7 @@ export const ReportsPage: React.FC = () => {
 
   const budgetVariance =
     effectiveBudget !== null
-      ? fromPaise(toPaise(effectiveBudget) - toPaise(report.netExpenses))
+      ? fromPaise(toPaise(effectiveBudget) - toPaise(report.spendingLimitUsed))
       : null;
   const isOverBudget = budgetVariance !== null && budgetVariance < 0;
   const budgetUsedPct =
@@ -1168,27 +1169,43 @@ export const ReportsPage: React.FC = () => {
                 <label htmlFor="reports-from-date" className="mb-1 block text-xs font-semibold">
                   From date
                 </label>
-                <input
-                  id="reports-from-date"
-                  type="date"
-                  value={customStart}
-                  onChange={(e) => setCustomStart(e.target.value)}
-                  aria-invalid={customDatesReversed}
-                  className="pb-input"
-                />
+                <div className="pb-input relative flex min-h-[44px] items-center justify-between gap-2 text-sm focus-within:ring-2 focus-within:ring-[#087F5B]">
+                  <span className="font-semibold tabular-nums">
+                    {formatDateDDMMYYYY(customStart)}
+                  </span>
+                  <Calendar className="h-4 w-4 shrink-0 text-[var(--pb-text-secondary)]" aria-hidden="true" />
+                  <input
+                    id="reports-from-date"
+                    type="date"
+                    value={customStart}
+                    onChange={(e) => {
+                      if (e.target.value) setCustomStart(e.target.value);
+                    }}
+                    aria-invalid={customDatesReversed}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </div>
               </div>
               <div>
                 <label htmlFor="reports-to-date" className="mb-1 block text-xs font-semibold">
                   To date
                 </label>
-                <input
-                  id="reports-to-date"
-                  type="date"
-                  value={customEnd}
-                  onChange={(e) => setCustomEnd(e.target.value)}
-                  aria-invalid={customDatesReversed}
-                  className="pb-input"
-                />
+                <div className="pb-input relative flex min-h-[44px] items-center justify-between gap-2 text-sm focus-within:ring-2 focus-within:ring-[#087F5B]">
+                  <span className="font-semibold tabular-nums">
+                    {formatDateDDMMYYYY(customEnd)}
+                  </span>
+                  <Calendar className="h-4 w-4 shrink-0 text-[var(--pb-text-secondary)]" aria-hidden="true" />
+                  <input
+                    id="reports-to-date"
+                    type="date"
+                    value={customEnd}
+                    onChange={(e) => {
+                      if (e.target.value) setCustomEnd(e.target.value);
+                    }}
+                    aria-invalid={customDatesReversed}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </div>
               </div>
             </div>
             {customDatesReversed ? (

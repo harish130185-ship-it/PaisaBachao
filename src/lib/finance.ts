@@ -448,7 +448,9 @@ export function computeMonthlyFinancialSummary(params: {
 
   const budgetRes = resolveMonthlyBudget(profile, monthPrefix);
   const budgetPaise = toPaise(budgetRes.amount);
-  const remainingBudgetPaise = budgetPaise - netExpensesPaise;
+  // Cap remaining budget at configured budget when net spending is negative
+  // (actual signed netExpenses and netCashBalance stay unchanged).
+  const remainingBudgetPaise = budgetPaise - spendingLimitUsedPaise;
   const budgetUsedPct =
     budgetPaise > 0 ? Math.min(100, Math.round((spendingLimitUsedPaise / budgetPaise) * 100)) : 0;
 

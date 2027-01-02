@@ -1,14 +1,21 @@
 package `in`.paisabachao.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.webkit.JavascriptInterface
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Restricted JavaScript bridge exposed ONLY on the trusted bundled app origin.
@@ -67,6 +74,48 @@ class PaisaBachaoBridge(
     @JavascriptInterface
     fun shareText(title: String?, text: String?): Boolean =
         onShareText(title?.trim().orEmpty(), text.orEmpty())
+
+    /**
+     * Write-only native clipboard copy for trusted bundled origin.
+     * Never reads or inspects existing clipboard contents.
+     */
+    @JavascriptInterface
+    fun copyText(label: String?, text: String?): Boolean {
+        val value = text.orEmpty()
+        if (value.isEmpty()) return false
+        val cleanLabel = label?.trim().orEmpty().ifEmpty { "PaisaBachao" }.take(64)
+        val writeBlock = {
+            try {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                if (cm == null) {
+                    false
+                } else {
+                    cm.setPrimaryClip(ClipData.newPlainText(cleanLabel, value))
+                    true
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return writeBlock()
+        }
+        val ok = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post {
+            try {
+                ok.set(writeBlock())
+            } finally {
+                latch.countDown()
+            }
+        }
+        return try {
+            latch.await(1500L, TimeUnit.MILLISECONDS) && ok.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
 
     @JavascriptInterface
     fun isNativeVoiceAvailable(): Boolean = isVoiceAvailable()

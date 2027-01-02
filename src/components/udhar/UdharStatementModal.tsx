@@ -2,13 +2,14 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Calendar,
   Copy,
   Share2,
   X,
 } from 'lucide-react';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { copyPlainText, sharePlainText } from '@/lib/fileExport';
-import { formatIndianDate, formatMoneyClean } from '@/lib/format';
+import { formatDateDDMMYYYY, formatIndianDate, formatMoneyClean } from '@/lib/format';
 import { t } from '@/lib/i18n';
 import {
   buildUdharPartyStatement,
@@ -179,7 +180,7 @@ export const UdharStatementModal: React.FC<UdharStatementModalProps> = ({
     if (busy) return;
     setBusy(true);
     try {
-      const res = await copyPlainText(plainText);
+      const res = await copyPlainText(plainText, `${brandName} Statement`);
       if (res.ok) {
         onNotify(`Statement for ${personName} copied to clipboard.`, 'success');
       } else {
@@ -260,24 +261,42 @@ export const UdharStatementModal: React.FC<UdharStatementModalProps> = ({
 
           {preset === 'custom' ? (
             <div className="grid grid-cols-2 gap-2">
-              <label className="text-[11px] font-semibold text-[var(--pb-text-secondary)]">
+              <div className="text-[11px] font-semibold text-[var(--pb-text-secondary)]">
                 From
-                <input
-                  type="date"
-                  value={customStart}
-                  onChange={(e) => setCustomStart(e.target.value)}
-                  className="pb-input mt-0.5 min-h-[40px] text-xs"
-                />
-              </label>
-              <label className="text-[11px] font-semibold text-[var(--pb-text-secondary)]">
+                <div className="pb-input relative mt-0.5 flex min-h-[40px] items-center justify-between gap-1 text-xs focus-within:ring-2 focus-within:ring-[#087F5B]">
+                  <span className="font-semibold tabular-nums text-[var(--pb-text-primary)]">
+                    {formatDateDDMMYYYY(customStart)}
+                  </span>
+                  <Calendar className="h-3.5 w-3.5 shrink-0 text-[var(--pb-text-secondary)]" aria-hidden="true" />
+                  <input
+                    type="date"
+                    aria-label="Statement from date"
+                    value={customStart}
+                    onChange={(e) => {
+                      if (e.target.value) setCustomStart(e.target.value);
+                    }}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </div>
+              </div>
+              <div className="text-[11px] font-semibold text-[var(--pb-text-secondary)]">
                 To
-                <input
-                  type="date"
-                  value={customEnd}
-                  onChange={(e) => setCustomEnd(e.target.value)}
-                  className="pb-input mt-0.5 min-h-[40px] text-xs"
-                />
-              </label>
+                <div className="pb-input relative mt-0.5 flex min-h-[40px] items-center justify-between gap-1 text-xs focus-within:ring-2 focus-within:ring-[#087F5B]">
+                  <span className="font-semibold tabular-nums text-[var(--pb-text-primary)]">
+                    {formatDateDDMMYYYY(customEnd)}
+                  </span>
+                  <Calendar className="h-3.5 w-3.5 shrink-0 text-[var(--pb-text-secondary)]" aria-hidden="true" />
+                  <input
+                    type="date"
+                    aria-label="Statement to date"
+                    value={customEnd}
+                    onChange={(e) => {
+                      if (e.target.value) setCustomEnd(e.target.value);
+                    }}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </div>
+              </div>
             </div>
           ) : null}
 

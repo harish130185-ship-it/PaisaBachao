@@ -4,6 +4,7 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Calendar,
   CheckCircle2,
   CreditCard,
   FileText,
@@ -32,7 +33,7 @@ import {
   fromPaise,
   toPaise,
 } from '@/lib/finance';
-import { formatIndianDate, formatMoneyClean, formatShortIndianDate, todayIso } from '@/lib/format';
+import { formatDateDDMMYYYY, formatIndianDate, formatMoneyClean, formatShortIndianDate, todayIso } from '@/lib/format';
 import { t } from '@/lib/i18n';
 import {
   buildUdharEvents,
@@ -490,8 +491,8 @@ export const AccountsUdharPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Net worth summary cards */}
-        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        {/* Net worth summary cards — on Udhar tab avoid repeating Udhar To Collect / To Pay totals */}
+        <div className={`grid grid-cols-2 gap-2.5 ${tab === 'udhar' ? '' : 'lg:grid-cols-4'}`}>
           <div className="pb-card p-3 sm:p-4">
             <div className="pb-secondary-text font-bold">Net Worth</div>
             <div className="mt-0.5 text-lg sm:text-xl font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
@@ -504,23 +505,27 @@ export const AccountsUdharPage: React.FC = () => {
               {hideAmounts ? masked : formatMoneyClean(netWorth.assetsTotal, currency)}
             </div>
           </div>
-          <div className="pb-card p-3 sm:p-4">
-            <div className="pb-secondary-text font-bold">Udhar To Collect</div>
-            <div className="mt-0.5 text-lg sm:text-xl font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
-              {hideAmounts ? masked : formatMoneyClean(udharSummary.totalReceivable, currency)}
-            </div>
-          </div>
-          <div className="pb-card p-3 sm:p-4">
-            <div className="pb-secondary-text font-bold">Debt / To Pay</div>
-            <div className="mt-0.5 text-lg sm:text-xl font-extrabold tabular-nums text-[#C2413B]">
-              {hideAmounts
-                ? masked
-                : formatMoneyClean(
-                    fromPaise(toPaise(netWorth.liabilitiesTotal) + toPaise(udharSummary.totalPayable)),
-                    currency,
-                  )}
-            </div>
-          </div>
+          {tab !== 'udhar' ? (
+            <>
+              <div className="pb-card p-3 sm:p-4">
+                <div className="pb-secondary-text font-bold">Udhar To Collect</div>
+                <div className="mt-0.5 text-lg sm:text-xl font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
+                  {hideAmounts ? masked : formatMoneyClean(udharSummary.totalReceivable, currency)}
+                </div>
+              </div>
+              <div className="pb-card p-3 sm:p-4">
+                <div className="pb-secondary-text font-bold">Debt / To Pay</div>
+                <div className="mt-0.5 text-lg sm:text-xl font-extrabold tabular-nums text-[#C2413B]">
+                  {hideAmounts
+                    ? masked
+                    : formatMoneyClean(
+                        fromPaise(toPaise(netWorth.liabilitiesTotal) + toPaise(udharSummary.totalPayable)),
+                        currency,
+                      )}
+                </div>
+              </div>
+            </>
+          ) : null}
         </div>
 
         {/* Tabs */}
@@ -834,13 +839,19 @@ export const AccountsUdharPage: React.FC = () => {
                     </option>
                   ))}
                 </select>
-                <input
-                  type="date"
-                  value={udharDue}
-                  onChange={(e) => setUdharDue(e.target.value)}
-                  aria-label="Due date (optional)"
-                  className="pb-input min-h-[42px] text-sm"
-                />
+                <div className="pb-input relative flex min-h-[42px] items-center justify-between gap-2 text-sm focus-within:ring-2 focus-within:ring-[#087F5B]">
+                  <span className={`tabular-nums ${udharDue ? 'text-[var(--pb-text-primary)]' : 'text-[var(--pb-text-secondary)]'}`}>
+                    {udharDue ? formatDateDDMMYYYY(udharDue) : 'Due date (DD/MM/YYYY)'}
+                  </span>
+                  <Calendar className="h-4 w-4 shrink-0 text-[var(--pb-text-secondary)]" aria-hidden="true" />
+                  <input
+                    type="date"
+                    value={udharDue}
+                    onChange={(e) => setUdharDue(e.target.value)}
+                    aria-label="Due date (optional)"
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </div>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] font-semibold text-[var(--pb-text-secondary)]">

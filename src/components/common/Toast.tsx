@@ -9,7 +9,7 @@ export const ToastContainer: React.FC = () => {
   return (
     <div
       aria-live="polite"
-      className="no-print pointer-events-none fixed left-3 right-3 top-[calc(env(safe-area-inset-top,0px)+64px)] z-[80] flex flex-col gap-2 sm:left-auto sm:right-4 sm:max-w-sm"
+      className="no-print pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] left-3 right-3 z-[80] flex flex-col gap-2 sm:bottom-5 sm:left-auto sm:right-5 sm:max-w-sm"
     >
       {toasts.map((toast) => {
         const Icon =
@@ -29,7 +29,7 @@ export const ToastContainer: React.FC = () => {
           <div
             key={toast.id}
             role={toast.type === 'error' ? 'alert' : 'status'}
-            className={`pointer-events-auto flex items-center gap-2 rounded-xl border px-3 py-2 text-xs sm:text-sm shadow-lg backdrop-blur-sm ${color}`}
+            className={`pointer-events-auto flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs sm:text-sm shadow-lg backdrop-blur-sm ${color}`}
           >
             <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
             <div className="min-w-0 flex-1">

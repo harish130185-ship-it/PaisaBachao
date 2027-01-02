@@ -13,7 +13,7 @@ import {
   type CategoryBreakdownItem,
   type PaymentMethodBreakdownItem,
 } from './finance';
-import { csvEscape } from './format';
+import { csvEscape, stripInternalLedgerMarkers } from './format';
 import type { XlsxCell } from './xlsxExport';
 
 export function getMonthDateRange(monthPrefix: string): { startDate: string; endDate: string } {
@@ -266,7 +266,7 @@ export function buildReconciledReportExport(params: {
       signedAmount: amt,
       countsAsSpending: 'No (income)',
       dealSaved: 0,
-      notes: inc.notes ?? `${inc.frequency} income`,
+      notes: stripInternalLedgerMarkers(inc.notes) || `${inc.frequency} income`,
     });
   }
 
@@ -307,14 +307,16 @@ export function buildReconciledReportExport(params: {
       signedAmount,
       countsAsSpending,
       dealSaved: fromPaise(Math.max(0, toPaise(e.dealSavedAmount ?? 0))),
-      notes: e.notes ?? '',
+      notes: stripInternalLedgerMarkers(e.notes),
     });
   }
 
   rows.sort((a, b) => b.date.localeCompare(a.date));
 
+  // Cap remaining budget at the configured budget when net spending is negative
+  // (spendingLimitUsed is zero-floored; signed netExpenses and netSavings stay unchanged).
   const budgetVariance =
-    scopedBudget !== null ? fromPaise(toPaise(scopedBudget) - toPaise(calc.netExpenses)) : null;
+    scopedBudget !== null ? fromPaise(toPaise(scopedBudget) - toPaise(calc.spendingLimitUsed)) : null;
 
   const summary = {
     totalIncome: calc.totalIncome,
@@ -468,8 +470,18 @@ export function buildReportJsonPayload(params: {
         },
     categoryTotals: bundle.categoryTotals,
     paymentMethodTotals: bundle.paymentMethodTotals,
-    incomes: bundle.filteredMode ? [] : bundle.incomes,
-    transactions: bundle.filteredExpenses,
+    incomes: bundle.filteredMode
+      ? []
+      : bundle.incomes.map((inc) => {
+          const cleaned = stripInternalLedgerMarkers(inc.notes);
+          const { clientMutationId: _cm, ...rest } = inc;
+          return cleaned ? { ...rest, notes: cleaned } : { ...rest, notes: undefined };
+        }),
+    transactions: bundle.filteredExpenses.map((e) => {
+      const cleaned = stripInternalLedgerMarkers(e.notes);
+      const { udharEntryId: _u, clientMutationId: _cm, ...rest } = e;
+      return cleaned ? { ...rest, notes: cleaned } : { ...rest, notes: undefined };
+    }),
   });
 }
 

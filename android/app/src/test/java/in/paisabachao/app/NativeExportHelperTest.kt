@@ -50,4 +50,24 @@ class NativeExportHelperTest {
         assertFalse(NativeExportHelper.isValidPayloadSize(0))
         assertTrue(NativeExportHelper.isValidPayloadSize(10))
     }
+
+    @Test
+    fun stripInternalLedgerMarkersRemovesTechnicalMetadataOnly() {
+        assertEquals(
+            "Partial cash",
+            NativeExportHelper.stripInternalLedgerMarkers("[udhar:repay_in] [rep:abc-123] Partial cash"),
+        )
+        assertEquals(
+            "Udhar repayment Ramesh",
+            NativeExportHelper.stripInternalLedgerMarkers("Udhar repayment Ramesh [udhar:123e4567-e89b-12d3-a456-426614174000] • mut:xyz-1"),
+        )
+        assertEquals(
+            "Tea with friends",
+            NativeExportHelper.stripInternalLedgerMarkers("Tea with friends (123e4567-e89b-12d3-a456-426614174000)"),
+        )
+        assertEquals(
+            "=SUM(A1:A9)",
+            NativeExportHelper.stripInternalLedgerMarkers("=SUM(A1:A9)"),
+        )
+    }
 }

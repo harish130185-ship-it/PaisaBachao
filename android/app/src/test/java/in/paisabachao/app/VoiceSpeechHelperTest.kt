@@ -114,4 +114,91 @@ class VoiceSpeechHelperTest {
             ),
         )
     }
+
+    @Test
+    fun classifiesMicPermissionDismissalWithoutFalsePermanentDenial() {
+        // First-time Back press dismissal (even if fast) must be CANCELLED, never permanent.
+        assertEquals(
+            VoiceSpeechHelper.MicPermissionOutcome.CANCELLED,
+            VoiceSpeechHelper.classifyMicPermissionDenial(
+                preRationale = false,
+                postRationale = false,
+                elapsedMs = 900L,
+                previousDenialCount = 0,
+                sawRationaleBefore = false,
+                priorConfirmedPermanent = false,
+            ),
+        )
+        assertEquals(
+            VoiceSpeechHelper.MicPermissionOutcome.CANCELLED,
+            VoiceSpeechHelper.classifyMicPermissionDenial(
+                preRationale = false,
+                postRationale = false,
+                elapsedMs = 100L,
+                previousDenialCount = 0,
+                sawRationaleBefore = false,
+                priorConfirmedPermanent = false,
+            ),
+        )
+        // First explicit "Don't allow" -> OS sets postRationale = true -> temporary denial.
+        assertEquals(
+            VoiceSpeechHelper.MicPermissionOutcome.DENIED_TEMPORARY,
+            VoiceSpeechHelper.classifyMicPermissionDenial(
+                preRationale = false,
+                postRationale = true,
+                elapsedMs = 1200L,
+                previousDenialCount = 0,
+                sawRationaleBefore = false,
+                priorConfirmedPermanent = false,
+            ),
+        )
+        // Pressing Back on second prompt while rationale stays true -> temporary, still retryable.
+        assertEquals(
+            VoiceSpeechHelper.MicPermissionOutcome.DENIED_TEMPORARY,
+            VoiceSpeechHelper.classifyMicPermissionDenial(
+                preRationale = true,
+                postRationale = true,
+                elapsedMs = 800L,
+                previousDenialCount = 1,
+                sawRationaleBefore = true,
+                priorConfirmedPermanent = false,
+            ),
+        )
+        // Second explicit "Don't allow" -> preRationale=true transitions to postRationale=false -> permanent.
+        assertEquals(
+            VoiceSpeechHelper.MicPermissionOutcome.DENIED_PERMANENT,
+            VoiceSpeechHelper.classifyMicPermissionDenial(
+                preRationale = true,
+                postRationale = false,
+                elapsedMs = 1100L,
+                previousDenialCount = 1,
+                sawRationaleBefore = true,
+                priorConfirmedPermanent = false,
+            ),
+        )
+        // OS immediately suppresses prompt after prior rationale -> permanent.
+        assertEquals(
+            VoiceSpeechHelper.MicPermissionOutcome.DENIED_PERMANENT,
+            VoiceSpeechHelper.classifyMicPermissionDenial(
+                preRationale = false,
+                postRationale = false,
+                elapsedMs = 60L,
+                previousDenialCount = 1,
+                sawRationaleBefore = true,
+                priorConfirmedPermanent = false,
+            ),
+        )
+        // Prior confirmed permanent stays permanent while !postRationale.
+        assertEquals(
+            VoiceSpeechHelper.MicPermissionOutcome.DENIED_PERMANENT,
+            VoiceSpeechHelper.classifyMicPermissionDenial(
+                preRationale = false,
+                postRationale = false,
+                elapsedMs = 500L,
+                previousDenialCount = 2,
+                sawRationaleBefore = true,
+                priorConfirmedPermanent = true,
+            ),
+        )
+    }
 }

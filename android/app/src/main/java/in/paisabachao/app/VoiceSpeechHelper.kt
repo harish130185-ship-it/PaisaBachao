@@ -232,6 +232,44 @@ object VoiceSpeechHelper {
         }
     }
 
+    enum class MicPermissionOutcome {
+        CANCELLED,
+        DENIED_TEMPORARY,
+        DENIED_PERMANENT,
+    }
+
+    /**
+     * Classifies an Android RECORD_AUDIO permission denial/dismissal without wrongly
+     * treating a first-time Back dismissal (shouldShowRequestPermissionRationale == false)
+     * as permanent denial.
+     */
+    fun classifyMicPermissionDenial(
+        preRationale: Boolean,
+        postRationale: Boolean,
+        elapsedMs: Long,
+        previousDenialCount: Int,
+        sawRationaleBefore: Boolean,
+        priorConfirmedPermanent: Boolean,
+    ): MicPermissionOutcome {
+        if (postRationale) {
+            return MicPermissionOutcome.DENIED_TEMPORARY
+        }
+        // OS transitioned from showing rationale -> never ask again after explicit denial.
+        if (preRationale) {
+            return MicPermissionOutcome.DENIED_PERMANENT
+        }
+        // OS previously confirmed permanent denial and still reports !postRationale.
+        if (priorConfirmedPermanent) {
+            return MicPermissionOutcome.DENIED_PERMANENT
+        }
+        // OS auto-denied immediately without displaying a prompt after prior denials/rationale.
+        if (elapsedMs in 0L..250L && (sawRationaleBefore || previousDenialCount >= 2)) {
+            return MicPermissionOutcome.DENIED_PERMANENT
+        }
+        // First-time Back press / dismissal (never saw rationale before) is retryable.
+        return MicPermissionOutcome.CANCELLED
+    }
+
     /**
      * Prevents accidental duplicate starts when rapid double-taps or React StrictMode
      * invoke startListening twice in quick succession.

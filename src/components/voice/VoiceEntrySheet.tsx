@@ -832,16 +832,8 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       setBatchStates({});
 
       const autoSuffix = opts?.autoCorrectionNote ? ` • ${opts.autoCorrectionNote}` : '';
-      pushToast(
-        `${copy.savedTitle} ${summary}${autoSuffix}`,
-        'success',
-        undoableRecords.length > 0
-          ? {
-              label: 'Undo',
-              onClick: () => triggerUndoWithRetry(undoableRecords),
-            }
-          : undefined,
-      );
+      // Keep a single accessible Undo action inside the saved sheet state (avoid duplicate toast Undo).
+      pushToast(`${copy.savedTitle} ${summary}${autoSuffix}`, 'success');
 
       // Optional brief spoken confirmation (never while mic is listening)
       if (data.profile.voiceGuidance && result.savedRecords.length > 0) {
@@ -1167,26 +1159,39 @@ export const VoiceEntrySheet: React.FC<VoiceEntrySheetProps> = ({
       } else {
         setInterimText('');
         setMicPermanentlyDenied(Boolean(detail.permanentlyDenied));
+        const isCancelled = detail.errorCodeName === 'PERMISSION_CANCELLED';
+        const isTempDenied = detail.errorCodeName === 'PERMISSION_DENIED_TEMPORARY';
         const isPermErr =
           detail.errorCodeName === 'PERMISSION_PERMANENTLY_DENIED' ||
           detail.errorCodeName === 'ERROR_INSUFFICIENT_PERMISSIONS' ||
+          isTempDenied ||
           Boolean(detail.error && /permission.*denied/i.test(detail.error));
         const isNoSpeech =
           detail.errorCodeName === 'ERROR_NO_MATCH' ||
           detail.errorCodeName === 'ERROR_SPEECH_TIMEOUT' ||
           Boolean(detail.error && /no speech/i.test(detail.error));
         const errSuffix =
-          typeof detail.errorCode === 'number' && detail.errorCode > 0
+          typeof detail.errorCode === 'number' && detail.errorCode > 0 && !isCancelled
             ? ` (Error ${detail.errorCode})`
             : '';
+        const cancelledMsg =
+          lang === 'hi'
+            ? 'माइक अनुमति रद्द की गई। फिर कोशिश करें या नीचे लिखकर एंट्री करें।'
+            : lang === 'gu'
+              ? 'માઇક પરવાનગી રદ થઈ. ફરી પ્રયાસ કરો અથવા નીચે લખો.'
+              : lang === 'hg'
+                ? 'Mic permission cancel hui. Retry karein ya neeche type karke entry karein.'
+                : 'Microphone permission prompt was cancelled. Tap Retry to allow mic access, or type below.';
         setErrorMsg(
           detail.permanentlyDenied
             ? detail.error || localizedVoiceErr('denied')
-            : isPermErr
-              ? `${localizedVoiceErr('denied')}${errSuffix}`
-              : isNoSpeech
-                ? `${localizedVoiceErr('no_speech')}${errSuffix}`
-                : detail.error || localizedVoiceErr('start_fail'),
+            : isCancelled
+              ? cancelledMsg
+              : isPermErr
+                ? `${localizedVoiceErr('denied')}${errSuffix}`
+                : isNoSpeech
+                  ? `${localizedVoiceErr('no_speech')}${errSuffix}`
+                  : detail.error || localizedVoiceErr('start_fail'),
         );
         setUiState('error');
       }

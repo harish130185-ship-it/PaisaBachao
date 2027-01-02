@@ -371,10 +371,21 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     [location.pathname],
   );
 
-  const notifications = useMemo(
-    () => computeInAppAlerts(data, currency),
-    [data, currency],
-  );
+  const notifications = useMemo(() => {
+    const base = computeInAppAlerts(data, currency);
+    if (pendingReviewCount > 0) {
+      return [
+        {
+          id: 'pending-review-approvals',
+          title: `${pendingReviewCount} ${t(lang, 'pendingApprovalsTitle')}`,
+          detail: t(lang, 'pendingApprovalsLabel'),
+          to: '/app/expenses?tab=review',
+        },
+        ...base,
+      ];
+    }
+    return base;
+  }, [data, currency, pendingReviewCount, lang]);
 
   const notifScopeId = user?.id ?? (isGuest ? 'guest' : '');
   useEffect(() => {

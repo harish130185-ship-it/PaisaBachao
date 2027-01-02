@@ -45,6 +45,10 @@ function formatSignedMoney(amount: number, currency: CurrencyCode): string {
   return formatMoney(amount, currency);
 }
 
+function formatRefundDisplay(refundTotal: number, currency: CurrencyCode): string {
+  return refundTotal > 0 ? `−${formatMoney(refundTotal, currency)}` : formatMoney(0, currency);
+}
+
 /**
  * Generates a self-contained, print-optimized A4 HTML document for Print Preview & Android PrintManager.
  * Preserves Hindi (Devanagari), Gujarati, English, currency symbols, multi-page repeating headers,
@@ -59,7 +63,7 @@ export function buildPrintableReportHtml(model: PrintableReportModel): string {
     ? [
         { label: 'Records', value: String(s.recordCount), tone: 'neutral' },
         { label: 'Gross Expenses', value: formatMoney(s.grossExpenses, currency), tone: 'neutral' },
-        { label: 'Refunds', value: `−${formatMoney(s.refundsTotal, currency)}`, tone: 'pos' },
+        { label: 'Refunds', value: formatRefundDisplay(s.refundsTotal, currency), tone: s.refundsTotal > 0 ? 'pos' : 'neutral' },
         {
           label: 'Net Expense (Signed)',
           value: formatSignedMoney(s.netExpenses, currency),
@@ -69,7 +73,7 @@ export function buildPrintableReportHtml(model: PrintableReportModel): string {
     : [
         { label: 'Actual Income', value: formatMoney(s.totalIncome, currency), tone: 'pos' },
         { label: 'Gross Expenses', value: formatMoney(s.grossExpenses, currency), tone: 'neutral' },
-        { label: 'Refunds', value: `−${formatMoney(s.refundsTotal, currency)}`, tone: 'pos' },
+        { label: 'Refunds', value: formatRefundDisplay(s.refundsTotal, currency), tone: s.refundsTotal > 0 ? 'pos' : 'neutral' },
         {
           label: 'Net Expense (Signed)',
           value: formatSignedMoney(s.netExpenses, currency),
@@ -344,13 +348,13 @@ export function buildNativePdfPayload(model: PrintableReportModel): Record<strin
       ? [
           ['Records', String(s.recordCount)],
           ['Gross Expenses', formatMoney(s.grossExpenses, currency)],
-          ['Refunds', `−${formatMoney(s.refundsTotal, currency)}`],
+          ['Refunds', formatRefundDisplay(s.refundsTotal, currency)],
           ['Net Expense (Signed)', formatSignedMoney(s.netExpenses, currency)],
         ]
       : [
           ['Actual Income', formatMoney(s.totalIncome, currency)],
           ['Gross Expenses', formatMoney(s.grossExpenses, currency)],
-          ['Refunds', `−${formatMoney(s.refundsTotal, currency)}`],
+          ['Refunds', formatRefundDisplay(s.refundsTotal, currency)],
           ['Net Expense (Signed)', formatSignedMoney(s.netExpenses, currency)],
           ['Spending Limit Floor', formatMoney(s.spendingLimitUsed, currency)],
           ['Net Cash Flow', formatSignedMoney(s.netSavings, currency)],

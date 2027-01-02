@@ -31,6 +31,7 @@ export interface AndroidFileBridge {
   ) => boolean;
   printHtmlDocument?: (jobName: string, html: string) => boolean;
   shareText?: (title: string, text: string) => boolean;
+  copyText?: (label: string, text: string) => boolean;
 }
 
 export const ANDROID_FILE_RESULT_EVENT = 'paisabachao-android-file-result';
@@ -270,7 +271,26 @@ export async function sharePlainText(params: {
     : { ok: false, method: 'clipboard', error: copied.error };
 }
 
-export async function copyPlainText(text: string): Promise<{ ok: boolean; error?: string }> {
+export async function copyPlainText(
+  text: string,
+  label = 'PaisaBachao',
+): Promise<{ ok: boolean; error?: string }> {
+  if (!text) {
+    return { ok: false, error: 'Nothing to copy.' };
+  }
+
+  const bridge = getAndroidFileBridge();
+  if (typeof bridge?.copyText === 'function') {
+    try {
+      const copied = Boolean(bridge.copyText(label, text));
+      return copied
+        ? { ok: true }
+        : { ok: false, error: 'Copy failed. Please select and copy manually.' };
+    } catch {
+      return { ok: false, error: 'Copy failed. Please select and copy manually.' };
+    }
+  }
+
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);

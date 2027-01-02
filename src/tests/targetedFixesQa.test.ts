@@ -13,8 +13,11 @@ import {
 import {
   assemblePdfFromJpegPages,
   buildFallbackTextPdfBytes,
+  buildNativePdfPayload,
   buildPrintableReportHtml,
 } from '@/lib/pdfExport';
+import { copyPlainText } from '@/lib/fileExport';
+import { stripInternalLedgerMarkers } from '@/lib/format';
 import {
   computeDateRangeSummary,
   computeMonthlyFinancialSummary,
@@ -828,5 +831,191 @@ describe('Zod v4.6.7 oversized-input regression tests on server routes', () => {
       pinCode: '380001',
     });
     expect(oversizedSearch.status).toBe(400);
+  });
+});
+
+describe('Approved real-device QA fixes regression suite', () => {
+  it('routes Android copyPlainText through trusted native bridge and reports honest status', async () => {
+    const win = globalThis as unknown as {
+      window?: { PaisaBachaoAndroid?: { copyText?: (label: string, text: string) => boolean } };
+    };
+    const prevWin = win.window;
+    const copySpy = vi.fn(() => true);
+    win.window = { PaisaBachaoAndroid: { copyText: copySpy } };
+    try {
+      const okRes = await copyPlainText('Statement body', 'Udhar Statement');
+      expect(okRes).toEqual({ ok: true });
+      expect(copySpy).toHaveBeenCalledWith('Udhar Statement', 'Statement body');
+
+      copySpy.mockReturnValueOnce(false);
+      const failRes = await copyPlainText('Statement body', 'Udhar Statement');
+      expect(failRes.ok).toBe(false);
+      expect(failRes.error).toBeTruthy();
+
+      const emptyRes = await copyPlainText('');
+      expect(emptyRes.ok).toBe(false);
+    } finally {
+      if (prevWin === undefined) delete win.window;
+      else win.window = prevWin;
+    }
+  });
+
+  it('strips internal UUIDs and Udhar markers from reports/statements without mutating source rows', () => {
+    expect(stripInternalLedgerMarkers('[udhar:repay_in] [rep:abc-123] Partial cash')).toBe('Partial cash');
+    expect(
+      stripInternalLedgerMarkers('Udhar repayment [udhar:123e4567-e89b-12d3-a456-426614174000] • mut:xyz-1'),
+    ).toBe('Udhar repayment');
+    expect(stripInternalLedgerMarkers('=SUM(A1:A9)')).toBe('=SUM(A1:A9)');
+
+    const rawExp = makeExpense({
+      id: 'exp-udhar-1',
+      date: '2026-01-12',
+      transactionType: 'loan_repayment',
+      udharEntryId: '123e4567-e89b-12d3-a456-426614174000',
+      clientMutationId: 'udhar-rep-123',
+      description: 'Ramesh repayment',
+      notes: '[udhar:repay_in] [rep:rep-uuid-1] UPI settlement',
+      amount: 250,
+    });
+    const bundle = buildReconciledReportExport({
+      startDate: '2026-01-01',
+      endDate: '2026-01-31',
+      expenses: [rawExp],
+      incomes: [],
+    });
+    // Source record remains untouched
+    expect(rawExp.notes).toBe('[udhar:repay_in] [rep:rep-uuid-1] UPI settlement');
+    expect(rawExp.udharEntryId).toBe('123e4567-e89b-12d3-a456-426614174000');
+
+    // User-facing rows/CSV/JSON omit markers and technical IDs while preserving note text
+    expect(bundle.rows[0]!.notes).toBe('UPI settlement');
+    expect(bundle.csvText).not.toContain('[udhar:');
+    expect(bundle.csvText).not.toContain('[rep:');
+    expect(bundle.csvText).toContain('UPI settlement');
+
+    const jsonPayload = buildReportJsonPayload({
+      range: { startDate: '2026-01-01', endDate: '2026-01-31', label: 'Jan 2026' },
+      bundle,
+    });
+    const serialized = JSON.stringify(jsonPayload);
+    expect(serialized).not.toContain('[udhar:');
+    expect(serialized).not.toContain('udharEntryId');
+    expect(serialized).not.toContain('clientMutationId');
+    expect(serialized).toContain('UPI settlement');
+
+    const stmt = buildUdharPartyStatement({
+      entries: [
+        {
+          id: 'u-clean',
+          personName: 'Ramesh',
+          direction: 'given',
+          principalAmount: 1000,
+          repaidAmount: 250,
+          entryDate: '2026-01-10',
+          status: 'partial',
+          notes: 'Friend help [udhar:123e4567-e89b-12d3-a456-426614174000]',
+          repayments: [
+            {
+              id: 'r-clean',
+              amount: 250,
+              date: '2026-01-12',
+              note: '[rep:999] Cash back',
+            },
+          ],
+        },
+      ],
+      personName: 'Ramesh',
+    });
+    expect(stmt.rows[0]!.note).toBe('Friend help');
+    expect(stmt.rows[1]!.note).toBe('Cash back');
+  });
+
+  it('shows zero refund as ₹0.00 (never −₹0.00) in printable HTML and native PDF payload', () => {
+    const bundle = buildReconciledReportExport({
+      startDate: '2026-01-01',
+      endDate: '2026-01-31',
+      expenses: [makeExpense({ id: 'x1', date: '2026-01-05', amount: 100, transactionType: 'expense' })],
+      incomes: [],
+    });
+    const model = {
+      brandName: 'PaisaBachao',
+      title: 'Financial Report',
+      dateRangeLabel: 'Jan 2026',
+      startDate: '2026-01-01',
+      endDate: '2026-01-31',
+      generatedAtLabel: '02 Jan 2027',
+      filterLabel: null,
+      currency: 'INR' as const,
+      lang: 'en' as const,
+      bundle,
+    };
+    const html = buildPrintableReportHtml(model);
+    expect(html).not.toContain('−₹0.00');
+    expect(html).toContain('₹0.00');
+
+    const nativePayload = buildNativePdfPayload(model) as { summary: Array<[string, string]> };
+    const refundPair = nativePayload.summary.find(([lbl]) => lbl === 'Refunds');
+    expect(refundPair?.[1]).toBe('₹0.00');
+    expect(JSON.stringify(nativePayload)).not.toContain('−₹0.00');
+  });
+
+  it('caps remaining budget at ₹25,000 on ₹300 refund-only period while keeping signed cash flow', () => {
+    const profile = createDefaultAppState().profile;
+    profile.monthlyBudget = 25000;
+    profile.monthlyBudgets = { '2027-02': 25000 };
+    const expenses = [
+      makeExpense({ id: 'feb-ref', date: '2027-02-10', amount: 300, transactionType: 'refund' }),
+    ];
+
+    const summary = computeMonthlyFinancialSummary({
+      monthPrefix: '2027-02',
+      expenses,
+      incomes: [],
+      goals: [],
+      profile,
+      today: '2027-02-15',
+    });
+    expect(summary.netExpenses).toBe(-300);
+    expect(summary.netCashBalance).toBe(300);
+    expect(summary.spendingLimitUsed).toBe(0);
+    expect(summary.remainingBudget).toBe(25000);
+
+    const exported = buildReconciledReportExport({
+      startDate: '2027-02-01',
+      endDate: '2027-02-28',
+      expenses,
+      incomes: [],
+      budgetAmount: 25000,
+    });
+    expect(exported.summary.netExpenses).toBe(-300);
+    expect(exported.summary.netSavings).toBe(300);
+    expect(exported.summary.spendingLimitUsed).toBe(0);
+    expect(exported.summary.budgetVariance).toBe(25000);
+    expect(exported.csvText).toContain('Remaining 25000.00');
+  });
+
+  it('neutralizes literal leading = formula injection in CSV and XLSX exports', () => {
+    const formulaDesc = '=SUM(A1:A9)';
+    const bundle = buildReconciledReportExport({
+      startDate: '2026-01-01',
+      endDate: '2026-01-31',
+      expenses: [
+        makeExpense({
+          id: 'f1',
+          date: '2026-01-10',
+          description: formulaDesc,
+          notes: '=HYPERLINK("http://evil.example","click")',
+          amount: 55,
+        }),
+      ],
+      incomes: [],
+    });
+    expect(bundle.csvText).toContain("'=SUM(A1:A9)");
+    expect(bundle.csvText).toContain("'=HYPERLINK");
+    expect(sanitizeXlsxStringCell(formulaDesc)).toBe("'=SUM(A1:A9)");
+    const xlsxBytes = buildXlsxBytes('Report', bundle.xlsxRows);
+    const decoded = new TextDecoder().decode(xlsxBytes);
+    expect(decoded).toContain('&apos;=SUM(A1:A9)');
+    expect(decoded).not.toContain('<t>=SUM(A1:A9)</t>');
   });
 });

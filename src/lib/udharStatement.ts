@@ -1,6 +1,6 @@
 import type { CurrencyCode, LanguageCode, UdharEntry } from '@/types/domain';
 import { fromPaise, toPaise } from './finance';
-import { formatMoneyClean } from './format';
+import { formatMoneyClean, stripInternalLedgerMarkers } from './format';
 
 /**
  * Unified transaction event kinds for Udhar Khata history & party-wise statements:
@@ -85,7 +85,7 @@ export function buildUdharEvents(
       amount: fromPaise(principalP),
       deltaPaise: isGiven ? principalP : -principalP,
       runningBalance: 0,
-      note: entry.notes?.trim() || (entry.isHistorical ? 'Opening / Historical' : ''),
+      note: stripInternalLedgerMarkers(entry.notes) || (entry.isHistorical ? 'Opening / Historical' : ''),
       isHistorical: Boolean(entry.isHistorical),
       isLegacyAdjustment: false,
       entryRef: entry,
@@ -107,7 +107,7 @@ export function buildUdharEvents(
         amount: fromPaise(repP),
         deltaPaise: isGiven ? -repP : repP,
         runningBalance: 0,
-        note: rep.note?.trim() || '',
+        note: stripInternalLedgerMarkers(rep.note),
         isHistorical: false,
         isLegacyAdjustment: false,
         entryRef: entry,
