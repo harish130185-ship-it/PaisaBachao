@@ -491,18 +491,44 @@ export const DashboardPage: React.FC = () => {
             <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
               <div className="rounded-xl bg-emerald-50/70 p-2 sm:p-2.5 dark:bg-emerald-950/35 min-w-0">
                 <div className="truncate text-[10px] sm:text-[11px] font-bold text-[#065F46] dark:text-emerald-300">
-                  {lang === 'hi' ? 'आय' : lang === 'gu' ? 'આવક' : 'Income'}
+                  {t(lang, 'reportIncomeLabel')}
                 </div>
-                <div className="mt-0.5 text-xs sm:text-sm font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-200 truncate">
+                <div
+                  data-testid="dashboard-month-income"
+                  className="mt-0.5 text-xs sm:text-sm font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-200 truncate"
+                >
                   {hideAmounts ? '••••' : formatMoneyClean(summary.totalIncome, currency)}
                 </div>
               </div>
-              <div className="rounded-xl bg-rose-50/70 p-2 sm:p-2.5 dark:bg-rose-950/35 min-w-0">
-                <div className="truncate text-[10px] sm:text-[11px] font-bold text-[#991B1B] dark:text-rose-300">
+              <div
+                className={`rounded-xl p-2 sm:p-2.5 min-w-0 ${
+                  summary.netExpenses < 0
+                    ? 'bg-emerald-50/70 dark:bg-emerald-950/35'
+                    : 'bg-rose-50/70 dark:bg-rose-950/35'
+                }`}
+              >
+                <div
+                  className={`truncate text-[10px] sm:text-[11px] font-bold ${
+                    summary.netExpenses < 0
+                      ? 'text-[#065F46] dark:text-emerald-300'
+                      : 'text-[#991B1B] dark:text-rose-300'
+                  }`}
+                >
                   {t(lang, 'totalExpenses')}
                 </div>
-                <div className="mt-0.5 text-xs sm:text-sm font-extrabold tabular-nums text-[#C2413B] dark:text-rose-200 truncate">
-                  {hideAmounts ? '••••' : formatMoneyClean(summary.netExpenses, currency)}
+                <div
+                  data-testid="dashboard-month-expense"
+                  className={`mt-0.5 text-xs sm:text-sm font-extrabold tabular-nums truncate ${
+                    summary.netExpenses < 0
+                      ? 'text-[#087F5B] dark:text-emerald-200'
+                      : 'text-[#C2413B] dark:text-rose-200'
+                  }`}
+                >
+                  {hideAmounts
+                    ? '••••'
+                    : summary.netExpenses < 0
+                      ? `−${formatMoneyClean(Math.abs(summary.netExpenses), currency)}`
+                      : formatMoneyClean(summary.netExpenses, currency)}
                 </div>
               </div>
               <div className="rounded-xl bg-[var(--pb-surface-muted)] p-2 sm:p-2.5 min-w-0">
@@ -510,14 +536,37 @@ export const DashboardPage: React.FC = () => {
                   {lang === 'hi' ? 'बचत' : lang === 'gu' ? 'બચત' : 'Savings'}
                 </div>
                 <div
+                  data-testid="dashboard-month-savings"
                   className={`mt-0.5 text-xs sm:text-sm font-extrabold tabular-nums truncate ${
-                    monthSavings < 0 ? 'text-[#C2413B]' : 'text-[var(--pb-text-primary)]'
+                    monthSavings < 0
+                      ? 'text-[#C2413B] dark:text-red-300'
+                      : monthSavings > 0 && summary.netExpenses < 0
+                        ? 'text-[#087F5B] dark:text-emerald-300'
+                        : 'text-[var(--pb-text-primary)]'
                   }`}
                 >
-                  {hideAmounts ? '••••' : formatMoneyClean(monthSavings, currency)}
+                  {hideAmounts
+                    ? '••••'
+                    : monthSavings < 0
+                      ? `−${formatMoneyClean(Math.abs(monthSavings), currency)}`
+                      : formatMoneyClean(monthSavings, currency)}
                 </div>
               </div>
             </div>
+            {summary.expectedRecurringIncome > 0 ? (
+              <div
+                data-testid="dashboard-expected-income-note"
+                className="flex flex-wrap items-center justify-between gap-1 rounded-lg border border-dashed border-emerald-300/80 bg-emerald-50/40 px-2.5 py-1 text-[11px] text-[#065F46] dark:border-emerald-800 dark:bg-emerald-950/25 dark:text-emerald-200"
+              >
+                <span>
+                  {t(lang, 'expectedRecurringIncomeLabel')}:{' '}
+                  <strong className="tabular-nums">
+                    {hideAmounts ? '••••' : formatMoneyClean(summary.expectedRecurringIncome, currency)}
+                  </strong>
+                </span>
+                <span className="opacity-85">({t(lang, 'notYetReceivedShort')})</span>
+              </div>
+            ) : null}
           </section>
 
           {/* 4. Slim compact Voice Entry action row (48px, >=44px touch target, one-tap listening) */}
@@ -714,13 +763,13 @@ export const DashboardPage: React.FC = () => {
                   <div className="min-w-0">
                     <div className="text-sm font-extrabold">
                       {pendingApprovals > 0
-                        ? `${pendingApprovals} Pending Approval${pendingApprovals === 1 ? '' : 's'}`
-                        : 'Transaction Approval Inbox'}
+                        ? `${pendingApprovals} ${t(lang, 'pendingApprovalsTitle')}`
+                        : t(lang, 'approvalInboxTitle')}
                     </div>
                     <div className="truncate text-xs text-[var(--pb-text-secondary)]">
                       {pendingApprovals > 0
-                        ? 'Review detected bank & UPI alerts before adding to ledger'
-                        : 'Paste SMS/UPI alert or review Android detected transactions'}
+                        ? t(lang, 'approvalInboxDescPending')
+                        : t(lang, 'approvalInboxDescEmpty')}
                     </div>
                   </div>
                 </div>

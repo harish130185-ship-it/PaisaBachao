@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.ApplicationInfo
@@ -16,11 +17,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.util.Base64
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -39,6 +43,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -76,6 +81,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.util.Locale
 
 /**
@@ -102,6 +108,43 @@ class MainActivity : AppCompatActivity() {
     private var currentDownloadPercent: Int? = null
     private var currentUpdateMessage: String = ""
     private var speechRecognizer: SpeechRecognizer? = null
+    private var pendingExportRequestId: String? = null
+    private var pendingExportFile: File? = null
+    private var printWebView: WebView? = null
+
+    private val createDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val reqId = pendingExportRequestId
+        val srcFile = pendingExportFile
+        pendingExportRequestId = null
+        pendingExportFile = null
+        if (reqId.isNullOrEmpty()) return@registerForActivityResult
+        if (result.resultCode != Activity.RESULT_OK || result.data?.data == null || srcFile == null) {
+            dispatchFileExportResult(
+                requestId = reqId,
+                ok = false,
+                cancelled = result.resultCode == Activity.RESULT_CANCELED,
+                error = if (result.resultCode == Activity.RESULT_CANCELED) null else "No destination file selected.",
+            )
+            return@registerForActivityResult
+        }
+        val targetUri = result.data!!.data!!
+        Thread {
+            try {
+                contentResolver.openOutputStream(targetUri, "w")?.use { out ->
+                    srcFile.inputStream().use { input -> input.copyTo(out) }
+                } ?: throw IllegalStateException("Could not open selected destination for writing.")
+                dispatchFileExportResult(requestId = reqId, ok = true)
+            } catch (ex: Exception) {
+                dispatchFileExportResult(
+                    requestId = reqId,
+                    ok = false,
+                    error = ex.message ?: "Failed to save exported file.",
+                )
+            }
+        }.start()
+    }
 
     private val appUpdateLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
@@ -365,6 +408,18 @@ class MainActivity : AppCompatActivity() {
                 isNativeAppUpdateAvailable = {
                     WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
                 },
+                onSaveOrShareFile = { requestId, fileName, mimeType, base64Data, action ->
+                    handleSaveOrShareFile(requestId, fileName, mimeType, base64Data, action)
+                },
+                onExportPdfFromReport = { requestId, fileName, reportJson, action ->
+                    handleExportPdfFromReport(requestId, fileName, reportJson, action)
+                },
+                onPrintHtmlDocument = { jobName, html ->
+                    handlePrintHtmlDocument(jobName, html)
+                },
+                onShareText = { title, text ->
+                    handleShareText(title, text)
+                },
             ),
             "PaisaBachaoAndroid",
         )
@@ -537,6 +592,14 @@ class MainActivity : AppCompatActivity() {
         tts = null
         ttsReady = false
         activeGoogleSignInRequestId = null
+        pendingExportRequestId = null
+        pendingExportFile = null
+        try {
+            printWebView?.destroy()
+        } catch (_: Exception) {
+            // ignore print WebView cleanup errors
+        }
+        printWebView = null
         if (::webView.isInitialized) {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 try {
@@ -1999,6 +2062,202 @@ class MainActivity : AppCompatActivity() {
         val query = uri.encodedQuery?.let { "?$it" }.orEmpty()
         val fragment = uri.encodedFragment?.let { "#$it" }.orEmpty()
         return "https://$APP_HOST$normalizedPath$query$fragment"
+    }
+
+    private fun dispatchFileExportResult(
+        requestId: String,
+        ok: Boolean,
+        cancelled: Boolean = false,
+        error: String? = null,
+    ) {
+        if (!::webView.isInitialized) return
+        val payload = JSONObject().apply {
+            put("requestId", requestId)
+            put("ok", ok)
+            put("cancelled", cancelled)
+            if (!error.isNullOrBlank()) put("error", error)
+        }.toString()
+        webView.post {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('paisabachao-android-file-result',{detail:$payload}));",
+                null,
+            )
+        }
+    }
+
+    private fun launchSaveOrShareForFile(
+        requestId: String,
+        file: File,
+        safeName: String,
+        mimeType: String,
+        action: String,
+    ) {
+        runOnUiThread {
+            if (isDestroyed || isFinishing) {
+                dispatchFileExportResult(requestId, ok = false, error = "Activity is closing.")
+                return@runOnUiThread
+            }
+            try {
+                if (action.equals("share", ignoreCase = true)) {
+                    val uri = FileProvider.getUriForFile(
+                        this,
+                        "$packageName.fileprovider",
+                        file,
+                    )
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = mimeType
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, safeName)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(sendIntent, "Share $safeName")
+                    startActivity(chooser)
+                    dispatchFileExportResult(requestId, ok = true)
+                } else {
+                    pendingExportRequestId = requestId
+                    pendingExportFile = file
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = mimeType
+                        putExtra(Intent.EXTRA_TITLE, safeName)
+                    }
+                    createDocumentLauncher.launch(intent)
+                }
+            } catch (ex: Exception) {
+                pendingExportRequestId = null
+                pendingExportFile = null
+                dispatchFileExportResult(
+                    requestId,
+                    ok = false,
+                    error = ex.message ?: "Could not open native file handler.",
+                )
+            }
+        }
+    }
+
+    private fun handleSaveOrShareFile(
+        requestId: String,
+        fileName: String,
+        mimeType: String,
+        base64Data: String,
+        action: String,
+    ): Boolean {
+        if (requestId.isBlank() || base64Data.isBlank()) return false
+        val safeName = NativeExportHelper.sanitizeFileName(fileName)
+        val safeMime = NativeExportHelper.normalizeMimeType(mimeType)
+        Thread {
+            try {
+                val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+                val exportsDir = File(cacheDir, "exports")
+                val outFile = NativeExportHelper.writeSafeExportFile(exportsDir, safeName, bytes)
+                launchSaveOrShareForFile(requestId, outFile, safeName, safeMime, action)
+            } catch (ex: Exception) {
+                dispatchFileExportResult(
+                    requestId,
+                    ok = false,
+                    error = ex.message ?: "Could not prepare export file.",
+                )
+            }
+        }.start()
+        return true
+    }
+
+    private fun handleExportPdfFromReport(
+        requestId: String,
+        fileName: String,
+        reportJson: String,
+        action: String,
+    ): Boolean {
+        if (requestId.isBlank() || reportJson.isBlank()) return false
+        val safeName = NativeExportHelper.sanitizeFileName(fileName, ".pdf")
+        Thread {
+            try {
+                val pdfBytes = NativeExportHelper.generateReportPdfBytes(reportJson)
+                val exportsDir = File(cacheDir, "exports")
+                val outFile = NativeExportHelper.writeSafeExportFile(exportsDir, safeName, pdfBytes)
+                launchSaveOrShareForFile(requestId, outFile, safeName, "application/pdf", action)
+            } catch (ex: Exception) {
+                dispatchFileExportResult(
+                    requestId,
+                    ok = false,
+                    error = ex.message ?: "Could not generate PDF report.",
+                )
+            }
+        }.start()
+        return true
+    }
+
+    private fun handlePrintHtmlDocument(jobName: String, html: String): Boolean {
+        if (html.isBlank()) return false
+        val safeJob = NativeExportHelper.sanitizeFileName(jobName.ifBlank { "PaisaBachao-Report" })
+        return try {
+            runOnUiThread {
+                try {
+                    printWebView?.destroy()
+                    val tempWebView = WebView(this)
+                    printWebView = tempWebView
+                    tempWebView.settings.apply {
+                        javaScriptEnabled = false
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    }
+                    tempWebView.webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            try {
+                                val printManager = getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                                if (printManager != null && view != null) {
+                                    val adapter = view.createPrintDocumentAdapter(safeJob)
+                                    val attrs = PrintAttributes.Builder()
+                                        .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                                        .build()
+                                    printManager.print(safeJob, adapter, attrs)
+                                }
+                            } catch (ex: Exception) {
+                                Log.e(VOICE_LOG_TAG, "PrintManager failed: ${ex.message}")
+                            }
+                        }
+                    }
+                    tempWebView.loadDataWithBaseURL(
+                        "https://$APP_HOST/",
+                        html,
+                        "text/html",
+                        "UTF-8",
+                        null,
+                    )
+                } catch (ex: Exception) {
+                    Log.e(VOICE_LOG_TAG, "Print WebView error: ${ex.message}")
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun handleShareText(title: String, text: String): Boolean {
+        if (text.isBlank()) return false
+        return try {
+            runOnUiThread {
+                try {
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        if (title.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, title)
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    val chooser = Intent.createChooser(
+                        sendIntent,
+                        title.ifBlank { "Share Statement" },
+                    )
+                    startActivity(chooser)
+                } catch (ex: Exception) {
+                    Log.e(VOICE_LOG_TAG, "Native text share failed: ${ex.message}")
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun notFoundResponse(): WebResourceResponse =

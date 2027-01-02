@@ -17,6 +17,43 @@ import { DEFAULT_TIMEZONE, formatMoneyClean, sortExpensesLatestFirst, todayIso }
 
 export { isOutgoingLoanRepayment, UDHAR_REPAY_IN_MARKER, UDHAR_REPAY_OUT_MARKER };
 
+export const LINKED_UDHAR_EDIT_DELETE_ERROR =
+  'This entry is linked to Udhar Khata. Edit or reverse it from Accounts → Udhar Khata so balances and net worth stay accurate.';
+
+/**
+ * Returns true if an expense/ledger row is linked to an Udhar principal or repayment.
+ * Ordinary Transactions must NEVER edit, delete, or duplicate-restore these rows directly.
+ */
+export function isLinkedUdharExpense(
+  entry: Pick<
+    ExpenseEntry,
+    'udharEntryId' | 'transactionType' | 'notes' | 'clientMutationId'
+  > | null | undefined,
+): boolean {
+  if (!entry) return false;
+  if (typeof entry.udharEntryId === 'string' && entry.udharEntryId.trim().length > 0) {
+    return true;
+  }
+  const tx = entry.transactionType ?? 'expense';
+  if (tx === 'loan_given' || tx === 'loan_received' || tx === 'loan_repayment') {
+    return true;
+  }
+  if (
+    typeof entry.clientMutationId === 'string' &&
+    (entry.clientMutationId.startsWith('udhar-init-') ||
+      entry.clientMutationId.startsWith('udhar-rep-'))
+  ) {
+    return true;
+  }
+  if (
+    typeof entry.notes === 'string' &&
+    (/\[udhar:/i.test(entry.notes) || /\[rep:/i.test(entry.notes))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Shared monetary ceiling matching public.expenses.amount numeric(12, 2). */
 export const MAX_MONETARY_AMOUNT = 9999999999.99;
 
@@ -454,6 +491,234 @@ export function rollbackUdharRepaymentLocal(params: {
 }
 
 /**
+ * Pure, atomic, idempotent state transition for reversing (removing) a single Udhar repayment
+ * and its linked account movement together so outstanding balance, account balance, and
+ * net worth remain 100% consistent.
+ */
+export function reverseUdharRepaymentAtomicLocal(params: {
+  udharEntries: UdharEntry[];
+  expenses: ExpenseEntry[];
+  udharId: string;
+  repaymentId: string;
+  repaymentMutationId?: string | null;
+  nowIso?: string;
+}):
+  | { ok: false; error: string }
+  | {
+      ok: true;
+      deduplicated: boolean;
+      updatedUdhar: UdharEntry;
+      removedRepayment: UdharRepayment | null;
+      removedExpense: ExpenseEntry | null;
+      nextUdharEntries: UdharEntry[];
+      nextExpenses: ExpenseEntry[];
+    } {
+  const {
+    udharEntries,
+    expenses,
+    udharId,
+    repaymentId,
+    repaymentMutationId,
+    nowIso = new Date().toISOString(),
+  } = params;
+
+  const target = udharEntries.find((u) => u.id === udharId);
+  if (!target) {
+    return { ok: false, error: 'Udhar entry not found.' };
+  }
+
+  const matchedRep = target.repayments.find(
+    (r) =>
+      r.id === repaymentId ||
+      (repaymentMutationId && r.clientMutationId === repaymentMutationId),
+  );
+
+  if (!matchedRep) {
+    // Idempotent: already reversed on retry or stale request
+    return {
+      ok: true,
+      deduplicated: true,
+      updatedUdhar: target,
+      removedRepayment: null,
+      removedExpense: null,
+      nextUdharEntries: udharEntries,
+      nextExpenses: expenses,
+    };
+  }
+
+  const nextRepayments = target.repayments.filter((r) => r !== matchedRep);
+  const nextRepaidPaise = nextRepayments.reduce(
+    (sum, r) => sum + Math.max(0, toPaise(r.amount)),
+    0,
+  );
+  const principalPaise = Math.max(0, toPaise(target.principalAmount));
+  const nextStatus: UdharEntry['status'] =
+    principalPaise > 0 && nextRepaidPaise >= principalPaise
+      ? 'settled'
+      : nextRepaidPaise > 0
+        ? 'partial'
+        : 'open';
+
+  const updatedUdhar: UdharEntry = {
+    ...target,
+    repaidAmount: fromPaise(Math.min(principalPaise, nextRepaidPaise)),
+    status: nextStatus,
+    repayments: nextRepayments,
+    updatedAt: nowIso,
+  };
+
+  const repExpMutId = matchedRep.clientMutationId
+    ? `udhar-rep-${matchedRep.clientMutationId}`
+    : null;
+  const repMarker = `[rep:${matchedRep.id}]`;
+
+  const removedExpense =
+    expenses.find(
+      (e) =>
+        (matchedRep.linkedExpenseId && e.id === matchedRep.linkedExpenseId) ||
+        (repExpMutId && e.clientMutationId === repExpMutId) ||
+        (e.udharEntryId === udharId &&
+          e.transactionType === 'loan_repayment' &&
+          typeof e.notes === 'string' &&
+          e.notes.includes(repMarker)),
+    ) ?? null;
+
+  const nextUdharEntries = udharEntries.map((u) => (u.id === udharId ? updatedUdhar : u));
+  const nextExpenses = removedExpense
+    ? expenses.filter((e) => e.id !== removedExpense.id)
+    : expenses;
+
+  return {
+    ok: true,
+    deduplicated: false,
+    updatedUdhar,
+    removedRepayment: matchedRep,
+    removedExpense,
+    nextUdharEntries,
+    nextExpenses,
+  };
+}
+
+/**
+ * Targeted rollback if an optimistic single-repayment reversal fails on the server.
+ */
+export function rollbackReversedUdharRepaymentLocal(params: {
+  udharEntries: UdharEntry[];
+  expenses: ExpenseEntry[];
+  udharId: string;
+  removedRepayment: UdharRepayment | null;
+  removedExpense: ExpenseEntry | null;
+}): { udharEntries: UdharEntry[]; expenses: ExpenseEntry[] } {
+  const { udharEntries, expenses, udharId, removedRepayment, removedExpense } = params;
+  if (!removedRepayment) return { udharEntries, expenses };
+
+  const nextUdharEntries = udharEntries.map((u) => {
+    if (u.id !== udharId) return u;
+    if (
+      u.repayments.some(
+        (r) =>
+          r.id === removedRepayment.id ||
+          (removedRepayment.clientMutationId &&
+            r.clientMutationId === removedRepayment.clientMutationId),
+      )
+    ) {
+      return u;
+    }
+    const nextRepayments = [...u.repayments, removedRepayment];
+    const nextRepaidPaise = nextRepayments.reduce(
+      (sum, r) => sum + Math.max(0, toPaise(r.amount)),
+      0,
+    );
+    const principalPaise = Math.max(0, toPaise(u.principalAmount));
+    const nextStatus: UdharEntry['status'] =
+      principalPaise > 0 && nextRepaidPaise >= principalPaise
+        ? 'settled'
+        : nextRepaidPaise > 0
+          ? 'partial'
+          : 'open';
+    return {
+      ...u,
+      repaidAmount: fromPaise(Math.min(principalPaise, nextRepaidPaise)),
+      status: nextStatus,
+      repayments: nextRepayments,
+    };
+  });
+
+  const nextExpenses =
+    removedExpense && !expenses.some((e) => e.id === removedExpense.id)
+      ? [removedExpense, ...expenses]
+      : expenses;
+
+  return { udharEntries: nextUdharEntries, expenses: nextExpenses };
+}
+
+/**
+ * Safely updates non-financial Udhar metadata (party name, due date, notes) and keeps
+ * linked principal/repayment ledger descriptions synchronized.
+ */
+export function updateUdharEntryMetadataLocal(params: {
+  udharEntries: UdharEntry[];
+  expenses: ExpenseEntry[];
+  udharId: string;
+  patch: { personName?: string; dueDate?: string | null; notes?: string | null };
+  nowIso?: string;
+}):
+  | { ok: false; error: string }
+  | {
+      ok: true;
+      updatedUdhar: UdharEntry;
+      nextUdharEntries: UdharEntry[];
+      nextExpenses: ExpenseEntry[];
+    } {
+  const { udharEntries, expenses, udharId, patch, nowIso = new Date().toISOString() } = params;
+  const target = udharEntries.find((u) => u.id === udharId);
+  if (!target) return { ok: false, error: 'Udhar entry not found.' };
+
+  const nextPerson =
+    patch.personName !== undefined ? patch.personName.trim() : target.personName;
+  if (!nextPerson) return { ok: false, error: 'Person name is required.' };
+
+  const nextDue = patch.dueDate !== undefined ? (patch.dueDate?.trim() || null) : (target.dueDate ?? null);
+  const nextNotes = patch.notes !== undefined ? (patch.notes?.trim() || undefined) : target.notes;
+
+  const updatedUdhar: UdharEntry = {
+    ...target,
+    personName: nextPerson,
+    dueDate: nextDue,
+    notes: nextNotes,
+    updatedAt: nowIso,
+  };
+
+  const nextUdharEntries = udharEntries.map((u) => (u.id === udharId ? updatedUdhar : u));
+  const nextExpenses = expenses.map((e) => {
+    if (e.udharEntryId !== udharId) return e;
+    const tx = e.transactionType ?? 'expense';
+    const nextDesc =
+      tx === 'loan_given'
+        ? `Udhar given to ${nextPerson}`
+        : tx === 'loan_received'
+          ? `Udhar received from ${nextPerson}`
+          : tx === 'loan_repayment'
+            ? target.direction === 'received'
+              ? `Udhar repaid to ${nextPerson}`
+              : `Udhar repaid by ${nextPerson}`
+            : e.description;
+    return {
+      ...e,
+      personName: nextPerson,
+      description: nextDesc,
+    };
+  });
+
+  return {
+    ok: true,
+    updatedUdhar,
+    nextUdharEntries,
+    nextExpenses,
+  };
+}
+
+/**
  * Targeted rollback for a failed optimistic Udhar deletion: restores ONLY the deleted
  * Udhar entry and its deleted linked expenses if absent, preserving all concurrent edits.
  */
@@ -633,6 +898,48 @@ export function reconcilePendingUdharStateIntoCloud(params: {
         udharEntries = applied.nextUdharEntries;
         if (applied.nextExpenses !== expenses) {
           expenses = applied.nextExpenses;
+          mutatedExpenses = true;
+        }
+      }
+    } else if (op.op === 'reverse_repayment_udhar_atomic') {
+      const udharId = typeof p.p_udhar_id === 'string' && p.p_udhar_id.trim() ? p.p_udhar_id.trim() : op.targetId;
+      const repId = typeof p.p_repayment_id === 'string' ? p.p_repayment_id.trim() : '';
+      const repMutId =
+        typeof p.p_repayment_mutation_id === 'string' && p.p_repayment_mutation_id.trim()
+          ? p.p_repayment_mutation_id.trim()
+          : null;
+      const reversed = reverseUdharRepaymentAtomicLocal({
+        udharEntries,
+        expenses,
+        udharId,
+        repaymentId: repId,
+        repaymentMutationId: repMutId,
+        nowIso: op.createdAt,
+      });
+      if (reversed.ok && !reversed.deduplicated) {
+        udharEntries = reversed.nextUdharEntries;
+        if (reversed.nextExpenses !== expenses) {
+          expenses = reversed.nextExpenses;
+          mutatedExpenses = true;
+        }
+      }
+    } else if (op.op === 'update_udhar_atomic') {
+      const udharId = typeof p.p_udhar_id === 'string' && p.p_udhar_id.trim() ? p.p_udhar_id.trim() : op.targetId;
+      const updated = updateUdharEntryMetadataLocal({
+        udharEntries,
+        expenses,
+        udharId,
+        patch: {
+          personName: typeof p.p_person_name === 'string' ? p.p_person_name : undefined,
+          dueDate: p.p_due_date === null ? null : typeof p.p_due_date === 'string' ? p.p_due_date : undefined,
+          notes: p.p_notes === null ? null : typeof p.p_notes === 'string' ? p.p_notes : undefined,
+        },
+        nowIso: op.createdAt,
+      });
+      if (updated.ok) {
+        udharEntries = updated.nextUdharEntries;
+        if (updated.nextExpenses !== expenses) {
+          expenses = updated.nextExpenses;
           mutatedExpenses = true;
         }
       }

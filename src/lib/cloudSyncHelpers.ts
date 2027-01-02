@@ -305,6 +305,8 @@ export interface GenericSyncOutboxItem {
     | 'pay_bill_atomic'
     | 'create_udhar_atomic'
     | 'repay_udhar_atomic'
+    | 'reverse_repayment_udhar_atomic'
+    | 'update_udhar_atomic'
     | 'delete_udhar_atomic';
   targetId: string;
   clientMutationId: string;
@@ -353,7 +355,7 @@ export function enqueueV4Outbox(
   // Dedupe repeated updates to the same targetId + op + clientMutationId by keeping latest payload
   // (repay_udhar_atomic may have multiple distinct partial repayments for the same targetId!)
   const filtered = prev.filter((x) => {
-    if (item.op === 'repay_udhar_atomic') {
+    if (item.op === 'repay_udhar_atomic' || item.op === 'reverse_repayment_udhar_atomic') {
       return !(
         x.table === item.table &&
         x.targetId === item.targetId &&
@@ -474,7 +476,14 @@ export function mergePendingV4RecordsIntoCloud<T extends { id: string; syncStatu
   );
   const upsertedIds = new Set(
     tableOps
-      .filter((x) => x.op === 'upsert' || x.op === 'create_udhar_atomic' || x.op === 'repay_udhar_atomic')
+      .filter(
+        (x) =>
+          x.op === 'upsert' ||
+          x.op === 'create_udhar_atomic' ||
+          x.op === 'repay_udhar_atomic' ||
+          x.op === 'reverse_repayment_udhar_atomic' ||
+          x.op === 'update_udhar_atomic',
+      )
       .map((x) => x.targetId),
   );
   const localById = new Map(localFallbackRecords.map((r) => [r.id, r]));

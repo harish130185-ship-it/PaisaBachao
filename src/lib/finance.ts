@@ -169,10 +169,15 @@ export function resolveMonthlyBudget(
 export interface PeriodFinancialSummary {
   totalIncome: number;
   recordedIncomeTotal: number;
+  expectedRecurringIncome: number;
+  expectedIncomeSource: 'recurring_prior_month' | 'profile_estimate' | 'none';
   usedProfileIncomeFallback: boolean;
   grossExpenses: number;
   refundsTotal: number;
+  /** Signed net expenses (gross minus refunds; negative when refunds exceed gross spending). */
   netExpenses: number;
+  /** Zero-floored net spending used strictly for budget/spending limit bars and gauges. */
+  spendingLimitUsed: number;
   transfersTotal: number;
   goalContributionsTotal: number;
   loansGivenTotal: number;
@@ -365,7 +370,11 @@ export function computeMonthlyFinancialSummary(params: {
     methodGrossPaise.set(pm, (methodGrossPaise.get(pm) ?? 0) + amtPaise);
   }
 
-  const netExpensesPaise = Math.max(0, grossExpensesPaise - refundsPaise);
+  // Signed net expenses: gross minus refunds (negative when refunds exceed gross spending,
+  // e.g. a refund-only month of ₹300 yields netExpenses = -₹300 and cash surplus = +₹300).
+  const netExpensesPaise = grossExpensesPaise - refundsPaise;
+  // Zero-floored spending strictly for spending-limit bars/percentages.
+  const spendingLimitUsedPaise = Math.max(0, netExpensesPaise);
 
   // Goal contributions logged directly in Savings Goals for this month
   let goalContribFromGoalsPaise = 0;
@@ -384,41 +393,67 @@ export function computeMonthlyFinancialSummary(params: {
     Math.max(0, goalContribFromExpensesPaise + goalContribFromGoalsPaise),
   );
 
-  // Incomes matching month (monthly recurring incomes only count from/after their received month)
+  // Strictly ACTUAL income received during this month (never carry forward prior recurring receipts).
   let recordedIncomePaise = 0;
+  const receivedMonthlySources = new Set<string>();
   for (const inc of incomes) {
     const incMonth = inc.receivedDate.slice(0, 7);
-    if (inc.frequency === 'monthly') {
-      if (incMonth <= monthPrefix) {
-        recordedIncomePaise += Math.max(0, toPaise(inc.amount));
-      }
-    } else if (incMonth === monthPrefix) {
+    if (incMonth === monthPrefix) {
       recordedIncomePaise += Math.max(0, toPaise(inc.amount));
+      if (inc.frequency === 'monthly') {
+        receivedMonthlySources.add(inc.source.trim().toLowerCase());
+      }
     }
   }
 
-  const curMonth = currentMonthPrefix(profile.timezone);
-  const usedProfileIncomeFallback =
+  // Compute expected/recurring monthly income SEPARATELY (informational only; never added to actual income).
+  const curMonth = referenceToday.slice(0, 7) || currentMonthPrefix(profile.timezone);
+  const latestRecurringBySource = new Map<string, { date: string; amountPaise: number }>();
+  for (const inc of incomes) {
+    if (inc.frequency !== 'monthly') continue;
+    const incMonth = inc.receivedDate.slice(0, 7);
+    if (incMonth >= monthPrefix) continue;
+    const key = inc.source.trim().toLowerCase();
+    if (receivedMonthlySources.has(key)) continue;
+    const prev = latestRecurringBySource.get(key);
+    if (!prev || inc.receivedDate >= prev.date) {
+      latestRecurringBySource.set(key, {
+        date: inc.receivedDate,
+        amountPaise: Math.max(0, toPaise(inc.amount)),
+      });
+    }
+  }
+
+  let expectedRecurringPaise = 0;
+  let expectedIncomeSource: PeriodFinancialSummary['expectedIncomeSource'] = 'none';
+  if (monthPrefix >= curMonth && latestRecurringBySource.size > 0) {
+    for (const item of latestRecurringBySource.values()) {
+      expectedRecurringPaise += item.amountPaise;
+    }
+    if (expectedRecurringPaise > 0) {
+      expectedIncomeSource = 'recurring_prior_month';
+    }
+  } else if (
     recordedIncomePaise === 0 &&
     monthPrefix >= curMonth &&
     profile.monthlyIncome !== null &&
-    profile.monthlyIncome > 0;
+    profile.monthlyIncome > 0
+  ) {
+    expectedRecurringPaise = toPaise(profile.monthlyIncome);
+    expectedIncomeSource = 'profile_estimate';
+  }
 
-  const totalIncomePaise =
-    recordedIncomePaise > 0
-      ? recordedIncomePaise
-      : usedProfileIncomeFallback
-        ? toPaise(profile.monthlyIncome ?? 0)
-        : 0;
+  const totalIncomePaise = recordedIncomePaise;
+  const usedProfileIncomeFallback = false;
 
   const budgetRes = resolveMonthlyBudget(profile, monthPrefix);
   const budgetPaise = toPaise(budgetRes.amount);
   const remainingBudgetPaise = budgetPaise - netExpensesPaise;
   const budgetUsedPct =
-    budgetPaise > 0 ? Math.min(100, Math.round((netExpensesPaise / budgetPaise) * 100)) : 0;
+    budgetPaise > 0 ? Math.min(100, Math.round((spendingLimitUsedPaise / budgetPaise) * 100)) : 0;
 
   const netCashBalance =
-    totalIncomePaise > 0 || recordedIncomePaise > 0
+    totalIncomePaise > 0 || refundsPaise > 0 || grossExpensesPaise > 0
       ? fromPaise(totalIncomePaise - netExpensesPaise)
       : null;
 
@@ -439,10 +474,13 @@ export function computeMonthlyFinancialSummary(params: {
   return {
     totalIncome: fromPaise(totalIncomePaise),
     recordedIncomeTotal: fromPaise(recordedIncomePaise),
+    expectedRecurringIncome: fromPaise(expectedRecurringPaise),
+    expectedIncomeSource,
     usedProfileIncomeFallback,
     grossExpenses: fromPaise(grossExpensesPaise),
     refundsTotal: fromPaise(refundsPaise),
     netExpenses: fromPaise(netExpensesPaise),
+    spendingLimitUsed: fromPaise(spendingLimitUsedPaise),
     transfersTotal: fromPaise(transfersPaise),
     goalContributionsTotal,
     loansGivenTotal: fromPaise(loansGivenPaise),
@@ -481,7 +519,10 @@ export function computeDateRangeSummary(params: {
   totalIncome: number;
   grossExpenses: number;
   refundsTotal: number;
+  /** Signed net expenses (gross minus refunds; negative when refunds exceed gross spending). */
   netExpenses: number;
+  /** Zero-floored net spending used strictly for budget/spending limit bars and gauges. */
+  spendingLimitUsed: number;
   transfersTotal: number;
   goalContributionsTotal: number;
   loansGivenTotal: number;
@@ -575,7 +616,8 @@ export function computeDateRangeSummary(params: {
     }
   }
 
-  const netExpensesPaise = Math.max(0, grossPaise - refundPaise);
+  const netExpensesPaise = grossPaise - refundPaise;
+  const spendingLimitUsedPaise = Math.max(0, netExpensesPaise);
   const catBreakdown = buildCategoryBreakdown(catGrossMap, catRefundMap);
   const methodBreakdown = buildPaymentMethodBreakdown(pmGrossMap, pmRefundMap);
 
@@ -584,6 +626,7 @@ export function computeDateRangeSummary(params: {
     grossExpenses: fromPaise(grossPaise),
     refundsTotal: fromPaise(refundPaise),
     netExpenses: fromPaise(netExpensesPaise),
+    spendingLimitUsed: fromPaise(spendingLimitUsedPaise),
     transfersTotal: fromPaise(transferPaise),
     goalContributionsTotal: fromPaise(Math.max(0, goalExpPaise + goalTxPaise)),
     loansGivenTotal: fromPaise(loansGivenPaise),

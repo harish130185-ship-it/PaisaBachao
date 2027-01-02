@@ -364,11 +364,11 @@ export function safeExternalUrl(raw?: string | null): string | null {
 
 /**
  * Escapes CSV values safely, including neutralizing spreadsheet formula injection
- * (=, +, -, @, tab, CR) as well as quotes/commas/newlines.
+ * (=, +, -, @, tab, CR, even after leading whitespace) as well as quotes/commas/newlines.
  */
 export function csvEscape(value: unknown): string {
   let str = String(value ?? '');
-  if (/^[=+\-@\t\r]/.test(str)) {
+  if (/^\s*[=+\-@\t\r]/.test(str) || /^[=+\-@\t\r]/.test(str)) {
     str = `'${str}`;
   }
   if (/[",\n\r]/.test(str)) {
@@ -378,7 +378,9 @@ export function csvEscape(value: unknown): string {
 }
 
 export function downloadTextFile(filename: string, content: string, mimeType: string): void {
-  const blob = new Blob([content], { type: mimeType });
+  const isCsv = /text\/csv/i.test(mimeType);
+  const finalContent = isCsv && !content.startsWith('\uFEFF') ? `\uFEFF${content}` : content;
+  const blob = new Blob([finalContent], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -386,5 +388,5 @@ export function downloadTextFile(filename: string, content: string, mimeType: st
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

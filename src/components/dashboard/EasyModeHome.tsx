@@ -124,8 +124,12 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
 
         <p className="text-base text-[var(--pb-text-secondary)]">
           {hideAmounts
-            ? 'Amounts hidden for privacy'
-            : `${formatMoneyClean(summary.netExpenses, currency)} ${t(lang, 'totalExpenses')} / ${formatMoneyClean(summary.budgetAmount, currency)} ${t(lang, 'monthlyBudget')}`}
+            ? lang === 'hi'
+              ? 'गोपनीयता के लिए राशि छिपी है'
+              : lang === 'gu'
+                ? 'ગોપનીયતા માટે રકમ છુપાવેલી છે'
+                : 'Amounts hidden for privacy'
+            : `${summary.netExpenses < 0 ? `−${formatMoneyClean(Math.abs(summary.netExpenses), currency)}` : formatMoneyClean(summary.netExpenses, currency)} ${t(lang, 'totalExpenses')} / ${formatMoneyClean(summary.budgetAmount, currency)} ${t(lang, 'monthlyBudget')}`}
         </p>
 
         {showSuggestedDailySpend &&
@@ -148,9 +152,19 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
           >
             <Mic className="h-9 w-9 shrink-0" />
             <div>
-              <div className="text-xl font-extrabold">Bolkar Entry Karein</div>
+              <div className="text-xl font-extrabold">
+                {lang === 'hi'
+                  ? 'बोलकर एंट्री करें'
+                  : lang === 'gu'
+                    ? 'બોલીને એન્ટ્રી કરો'
+                    : 'Bolkar Entry Karein'}
+              </div>
               <div className="text-sm text-orange-100">
-                Bas boliye, hisaab ho jayega
+                {lang === 'hi'
+                  ? 'बस बोलिए, हिसाब हो जाएगा'
+                  : lang === 'gu'
+                    ? 'બસ બોલો, હિસાબ થઈ જશે'
+                    : 'Bas boliye, hisaab ho jayega'}
               </div>
             </div>
           </button>
@@ -165,7 +179,13 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
           <div>
             <div className="text-xl font-extrabold">1. {t(lang, 'addExpenseAction')}</div>
             <div className="text-sm text-emerald-100">
-              {lang === 'hi' ? 'राशि डालें और सेव दबाएं' : lang === 'hg' ? 'Amount daalein aur Save dabayein' : 'Tap to type amount & save in 5 seconds'}
+              {lang === 'hi'
+                ? 'राशि डालें और सेव दबाएं'
+                : lang === 'gu'
+                  ? 'રકમ લખો અને સેવ દબાવો'
+                  : lang === 'hg'
+                    ? 'Amount daalein aur Save dabayein'
+                    : 'Tap to type amount & save in 5 seconds'}
             </div>
           </div>
         </button>
@@ -178,7 +198,13 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
           <div>
             <div className="text-lg font-extrabold">2. {t(lang, 'expenses')}</div>
             <div className="text-sm text-[var(--pb-text-secondary)]">
-              {lang === 'hi' ? 'अपने पुराने खर्च और बजट देखें' : lang === 'hg' ? 'Apne saare kharche aur budget dekhein' : 'See your expense history and budget'}
+              {lang === 'hi'
+                ? 'अपने पुराने खर्च और बजट देखें'
+                : lang === 'gu'
+                  ? 'તમારા જૂના ખર્ચ અને બજેટ જુઓ'
+                  : lang === 'hg'
+                    ? 'Apne saare kharche aur budget dekhein'
+                    : 'See your expense history and budget'}
             </div>
           </div>
         </Link>
@@ -191,7 +217,13 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
           <div>
             <div className="text-lg font-extrabold">3. {t(lang, 'compareGroceryAction')}</div>
             <div className="text-sm text-[var(--pb-text-secondary)]">
-              {lang === 'hi' ? 'किस दुकान पर राशन सबसे सस्ता है देखें' : lang === 'hg' ? 'Sabse sasta store bill check karein' : 'Find the cheapest store for your grocery list'}
+              {lang === 'hi'
+                ? 'किस दुकान पर राशन सबसे सस्ता है देखें'
+                : lang === 'gu'
+                  ? 'કઈ દુકાને કરિયાણું સૌથી સસ્તું છે તે જુઓ'
+                  : lang === 'hg'
+                    ? 'Sabse sasta store bill check karein'
+                    : 'Find the cheapest store for your grocery list'}
             </div>
           </div>
         </Link>
@@ -204,7 +236,13 @@ export const EasyModeHome: React.FC<EasyModeHomeProps> = ({
           <div>
             <div className="text-lg font-extrabold">4. {t(lang, 'scanBillShortcut')}</div>
             <div className="text-sm text-[var(--pb-text-secondary)]">
-              {lang === 'hi' ? 'रसीद की फोटो खींचकर खर्च जोड़ें' : lang === 'hg' ? 'Bill ki photo le kar kharcha add karein' : 'Take a photo of a bill to read items'}
+              {lang === 'hi'
+                ? 'रसीद की फोटो खींचकर खर्च जोड़ें'
+                : lang === 'gu'
+                  ? 'બિલનો ફોટો પાડીને ખર્ચ ઉમેરો'
+                  : lang === 'hg'
+                    ? 'Bill ki photo le kar kharcha add karein'
+                    : 'Take a photo of a bill to read items'}
             </div>
           </div>
         </Link>

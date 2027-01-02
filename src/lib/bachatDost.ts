@@ -92,17 +92,22 @@ export function generateBachatDostInsights(
         title:
           lang === 'hi'
             ? 'दोहराया गया खर्च जांचें'
-            : lang === 'hg'
-              ? 'Duplicate entry check karein'
-              : 'Possible duplicate entry',
+            : lang === 'gu'
+              ? 'ડુપ્લિકેટ ખર્ચ તપાસો'
+              : lang === 'hg'
+                ? 'Duplicate entry check karein'
+                : 'Possible duplicate entry',
         message:
           lang === 'hi'
             ? `"${a.description}" (${formatMoneyClean(a.amount, currency)}) ${a.date} के आसपास दो बार दर्ज दिख रहा है।`
-            : lang === 'hg'
-              ? `"${a.description}" (${formatMoneyClean(a.amount, currency)}) ${a.date} ke aas-paas do baar dikh raha hai.`
-              : `"${a.description}" (${formatMoneyClean(a.amount, currency)}) appears twice around ${a.date}.`,
+            : lang === 'gu'
+              ? `"${a.description}" (${formatMoneyClean(a.amount, currency)}) ${a.date} આસપાસ બે વાર નોંધાયેલો દેખાય છે.`
+              : lang === 'hg'
+                ? `"${a.description}" (${formatMoneyClean(a.amount, currency)}) ${a.date} ke aas-paas do baar dikh raha hai.`
+                : `"${a.description}" (${formatMoneyClean(a.amount, currency)}) appears twice around ${a.date}.`,
         calculationSource: 'Expense ledger duplicate check',
-        actionLabel: lang === 'hi' ? 'खर्च जांचें' : lang === 'hg' ? 'Expenses dekhein' : 'Review expenses',
+        actionLabel:
+          lang === 'hi' ? 'खर्च जांचें' : lang === 'gu' ? 'ખર્ચ તપાસો' : lang === 'hg' ? 'Expenses dekhein' : 'Review expenses',
         actionTo: '/app/expenses',
       });
       break;
@@ -125,11 +130,14 @@ export function generateBachatDostInsights(
         message:
           lang === 'hi'
             ? `इस महीने आपने अपने ${formatMoneyClean(summary.budgetAmount, currency)} बजट में से ${formatMoneyClean(summary.netExpenses, currency)} खर्च किए हैं।`
-            : lang === 'hg'
-              ? `Is mahine aapne ${formatMoneyClean(summary.budgetAmount, currency)} budget mein se ${formatMoneyClean(summary.netExpenses, currency)} kharch kiye hain.`
-              : `You have spent ${formatMoneyClean(summary.netExpenses, currency)} against your ${formatMoneyClean(summary.budgetAmount, currency)} monthly budget.`,
+            : lang === 'gu'
+              ? `આ મહિને તમે તમારા ${formatMoneyClean(summary.budgetAmount, currency)} બજેટમાંથી ${formatMoneyClean(summary.netExpenses, currency)} ખર્ચ્યા છે.`
+              : lang === 'hg'
+                ? `Is mahine aapne ${formatMoneyClean(summary.budgetAmount, currency)} budget mein se ${formatMoneyClean(summary.netExpenses, currency)} kharch kiye hain.`
+                : `You have spent ${formatMoneyClean(summary.netExpenses, currency)} against your ${formatMoneyClean(summary.budgetAmount, currency)} monthly budget.`,
         calculationSource: `Spent ${formatMoneyClean(summary.netExpenses, currency)} ÷ Budget ${formatMoneyClean(summary.budgetAmount, currency)} = ${pct}%`,
-        actionLabel: lang === 'hi' ? 'बजट देखें' : lang === 'hg' ? 'Budget dekhein' : 'Review budget',
+        actionLabel:
+          lang === 'hi' ? 'बजट देखें' : lang === 'gu' ? 'બજેટ જુઓ' : lang === 'hg' ? 'Budget dekhein' : 'Review budget',
         actionTo: '/app/expenses',
       });
     } else if (pct >= 80) {
@@ -208,17 +216,22 @@ export function generateBachatDostInsights(
         title:
           lang === 'hi'
             ? 'आज की सुरक्षित खर्च सीमा'
-            : lang === 'hg'
-              ? 'Aaj ki safe kharch limit'
-              : 'Safe daily spending guide',
+            : lang === 'gu'
+              ? 'આજની સુરક્ષિત ખર્ચ મર્યાદા'
+              : lang === 'hg'
+                ? 'Aaj ki safe kharch limit'
+                : 'Safe daily spending guide',
         message:
           lang === 'hi'
             ? `बजट के हिसाब से आज ${formatMoneyClean(summary.suggestedDailyLimit, currency)} तक खर्च कर सकते हैं (${summary.daysRemaining} दिन बाकी)।`
-            : lang === 'hg'
-              ? `Aaj aap apne budget ke hisaab se ${formatMoneyClean(summary.suggestedDailyLimit, currency)} kharch kar sakte hain (${summary.daysRemaining} din baaki).`
-              : `Based on your remaining budget, you can spend up to ${formatMoneyClean(summary.suggestedDailyLimit, currency)} today over the remaining ${summary.daysRemaining} days.`,
+            : lang === 'gu'
+              ? `બજેટ મુજબ આજે ${formatMoneyClean(summary.suggestedDailyLimit, currency)} સુધી ખર્ચ કરી શકો છો (${summary.daysRemaining} દિવસ બાકી).`
+              : lang === 'hg'
+                ? `Aaj aap apne budget ke hisaab se ${formatMoneyClean(summary.suggestedDailyLimit, currency)} kharch kar sakte hain (${summary.daysRemaining} din baaki).`
+                : `Based on your remaining budget, you can spend up to ${formatMoneyClean(summary.suggestedDailyLimit, currency)} today over the remaining ${summary.daysRemaining} days.`,
         calculationSource: `${formatMoneyClean(summary.remainingBudget, currency)} left ÷ ${summary.daysRemaining} days`,
-        actionLabel: lang === 'hi' ? 'रिपोर्ट देखें' : lang === 'hg' ? 'Reports dekhein' : 'View reports',
+        actionLabel:
+          lang === 'hi' ? 'रिपोर्ट देखें' : lang === 'gu' ? 'રિપોર્ટ જુઓ' : lang === 'hg' ? 'Reports dekhein' : 'View reports',
         actionTo: '/app/reports',
       });
     }
@@ -239,7 +252,9 @@ export function generateBachatDostInsights(
             ? `Aapka ${cat.name} budget ${catPct}% complete ho gaya hai (${formatMoneyClean(spent, currency)} / ${formatMoneyClean(cat.monthlyLimit, currency)}).`
             : lang === 'hi'
               ? `आपका ${cat.name} बजट ${catPct}% पूरा हो गया (${formatMoneyClean(spent, currency)} / ${formatMoneyClean(cat.monthlyLimit, currency)}).`
-              : `Your ${cat.name} budget is ${catPct}% used (${formatMoneyClean(spent, currency)} of ${formatMoneyClean(cat.monthlyLimit, currency)}).`,
+              : lang === 'gu'
+                ? `તમારું ${cat.name} બજેટ ${catPct}% વપરાયું છે (${formatMoneyClean(spent, currency)} / ${formatMoneyClean(cat.monthlyLimit, currency)}).`
+                : `Your ${cat.name} budget is ${catPct}% used (${formatMoneyClean(spent, currency)} of ${formatMoneyClean(cat.monthlyLimit, currency)}).`,
         calculationSource: `${cat.name} spent ÷ category monthly limit`,
         actionLabel: 'Check category',
         actionTo: '/app/expenses',
@@ -260,7 +275,9 @@ export function generateBachatDostInsights(
           ? `Is mahine ${noSpend.elapsedDays} dinon mein se ${noSpend.noSpendDays} din zero kharcha raha.`
           : lang === 'hi'
             ? `इस महीने ${noSpend.elapsedDays} दिनों में से ${noSpend.noSpendDays} दिन कोई खर्च नहीं हुआ।`
-            : `You had ${noSpend.noSpendDays} zero-expense day${noSpend.noSpendDays === 1 ? '' : 's'} out of ${noSpend.elapsedDays} elapsed days this month.`,
+            : lang === 'gu'
+              ? `આ મહિને ${noSpend.elapsedDays} દિવસોમાંથી ${noSpend.noSpendDays} દિવસ કોઈ ખર્ચ થયો નથી.`
+              : `You had ${noSpend.noSpendDays} zero-expense day${noSpend.noSpendDays === 1 ? '' : 's'} out of ${noSpend.elapsedDays} elapsed days this month.`,
       calculationSource: `${noSpend.elapsedDays} elapsed days − ${noSpend.spendingDays} spending days`,
       actionLabel: 'View calendar',
       actionTo: '/app/reports',
@@ -298,17 +315,22 @@ export function generateBachatDostInsights(
         title:
           lang === 'hi'
             ? `${cat} में बढ़िया बचत`
-            : lang === 'hg'
-              ? `${cat} mein achi bachat`
-              : `Spending down in ${cat}`,
+            : lang === 'gu'
+              ? `${cat} માં સરસ બચત`
+              : lang === 'hg'
+                ? `${cat} mein achi bachat`
+                : `Spending down in ${cat}`,
         message:
           lang === 'hi'
             ? `पिछले महीने की इसी अवधि (1–${dayOfMonth} तारीख) की तुलना में आपने ${cat} में ${formatMoneyClean(saved, currency)} कम खर्च किए।`
-            : lang === 'hg'
-              ? `Pichhle mahine ke pehle ${dayOfMonth} din ke mukable aapne ${cat} mein ${formatMoneyClean(saved, currency)} kam kharch kiye.`
-              : `Compared to days 1–${dayOfMonth} of last month, you spent ${formatMoneyClean(saved, currency)} less on ${cat}.`,
+            : lang === 'gu'
+              ? `ગયા મહિનાના સમાન સમયગાળા (1–${dayOfMonth} તારીખ) કરતાં તમે ${cat} માં ${formatMoneyClean(saved, currency)} ઓછા ખર્ચ્યા.`
+              : lang === 'hg'
+                ? `Pichhle mahine ke pehle ${dayOfMonth} din ke mukable aapne ${cat} mein ${formatMoneyClean(saved, currency)} kam kharch kiye.`
+                : `Compared to days 1–${dayOfMonth} of last month, you spent ${formatMoneyClean(saved, currency)} less on ${cat}.`,
         calculationSource: `Days 1–${dayOfMonth}: ${formatMoneyClean(fromPaise(curP), currency)} vs ${formatMoneyClean(fromPaise(prevP), currency)} last month`,
-        actionLabel: lang === 'hi' ? 'विवरण देखें' : lang === 'hg' ? 'Details dekhein' : 'See breakdown',
+        actionLabel:
+          lang === 'hi' ? 'विवरण देखें' : lang === 'gu' ? 'વિગત જુઓ' : lang === 'hg' ? 'Details dekhein' : 'See breakdown',
         actionTo: '/app/reports',
       });
       break;
@@ -321,17 +343,22 @@ export function generateBachatDostInsights(
         title:
           lang === 'hi'
             ? `${cat} खर्च बढ़ा है`
-            : lang === 'hg'
-              ? `${cat} ka kharcha badha hai`
-              : `${cat} spending increased`,
+            : lang === 'gu'
+              ? `${cat} ખર્ચ વધ્યો છે`
+              : lang === 'hg'
+                ? `${cat} ka kharcha badha hai`
+                : `${cat} spending increased`,
         message:
           lang === 'hi'
             ? `पिछले महीने की इसी अवधि (1–${dayOfMonth} तारीख) के मुकाबले ${cat} का खर्च ${formatMoneyClean(diff, currency)} बढ़ा है।`
-            : lang === 'hg'
-              ? `Pichhle mahine ke pehle ${dayOfMonth} din ke mukable ${cat} ka kharcha ${formatMoneyClean(diff, currency)} badh gaya hai.`
-              : `Compared to days 1–${dayOfMonth} of last month, ${cat} spending is up by ${formatMoneyClean(diff, currency)}.`,
+            : lang === 'gu'
+              ? `ગયા મહિનાના સમાન સમયગાળા (1–${dayOfMonth} તારીખ) કરતાં ${cat} નો ખર્ચ ${formatMoneyClean(diff, currency)} વધ્યો છે.`
+              : lang === 'hg'
+                ? `Pichhle mahine ke pehle ${dayOfMonth} din ke mukable ${cat} ka kharcha ${formatMoneyClean(diff, currency)} badh gaya hai.`
+                : `Compared to days 1–${dayOfMonth} of last month, ${cat} spending is up by ${formatMoneyClean(diff, currency)}.`,
         calculationSource: `Days 1–${dayOfMonth}: ${formatMoneyClean(fromPaise(curP), currency)} vs ${formatMoneyClean(fromPaise(prevP), currency)} last month`,
-        actionLabel: lang === 'hi' ? 'खर्च देखें' : lang === 'hg' ? 'Expenses dekhein' : 'Check expenses',
+        actionLabel:
+          lang === 'hi' ? 'खर्च देखें' : lang === 'gu' ? 'ખર્ચ જુઓ' : lang === 'hg' ? 'Expenses dekhein' : 'Check expenses',
         actionTo: '/app/expenses',
       });
       break;
@@ -358,17 +385,22 @@ export function generateBachatDostInsights(
       title:
         lang === 'hi'
           ? 'आने वाला बिल रिमाइंडर'
-          : lang === 'hg'
-            ? 'Aane wala bill yaad rakhein'
-            : 'Upcoming bill due soon',
+          : lang === 'gu'
+            ? 'આવતું બિલ રિમાઇન્ડર'
+            : lang === 'hg'
+              ? 'Aane wala bill yaad rakhein'
+              : 'Upcoming bill due soon',
       message:
         lang === 'hi'
           ? `${nextBill.title} (${formatMoneyClean(nextBill.amount, currency)}) की अंतिम तारीख ${nextBill.dueDate} है।`
-          : lang === 'hg'
-            ? `${nextBill.title} (${formatMoneyClean(nextBill.amount, currency)}) ki due date ${nextBill.dueDate} hai.`
-            : `${nextBill.title} (${formatMoneyClean(nextBill.amount, currency)}) is due on ${nextBill.dueDate}.`,
+          : lang === 'gu'
+            ? `${nextBill.title} (${formatMoneyClean(nextBill.amount, currency)}) ની અંતિમ તારીખ ${nextBill.dueDate} છે.`
+            : lang === 'hg'
+              ? `${nextBill.title} (${formatMoneyClean(nextBill.amount, currency)}) ki due date ${nextBill.dueDate} hai.`
+              : `${nextBill.title} (${formatMoneyClean(nextBill.amount, currency)}) is due on ${nextBill.dueDate}.`,
       calculationSource: 'Bills & Reminders schedule',
-      actionLabel: lang === 'hi' ? 'बिल खोलें' : lang === 'hg' ? 'Bills dekhein' : 'Manage bills',
+      actionLabel:
+        lang === 'hi' ? 'बिल खोलें' : lang === 'gu' ? 'બિલ જુઓ' : lang === 'hg' ? 'Bills dekhein' : 'Manage bills',
       actionTo: '/app/bills',
     });
   }
@@ -395,17 +427,22 @@ export function generateBachatDostInsights(
           title:
             lang === 'hi'
               ? 'राशन में बचत का अवसर'
-              : lang === 'hg'
-                ? 'Grocery par bachat ka mauka'
-                : 'Grocery savings opportunity',
+              : lang === 'gu'
+                ? 'કરિયાણામાં બચતની તક'
+                : lang === 'hg'
+                  ? 'Grocery par bachat ka mauka'
+                  : 'Grocery savings opportunity',
           message:
             lang === 'hi'
               ? `आपकी राशन लिस्ट में ${res.recommendedBasket.label} चुनने से अनुमानित ${formatMoneyClean(res.estimatedSavingsVsWorstSingleStore, currency)} तक की बचत हो सकती है।`
-              : lang === 'hg'
-                ? `Aapki grocery list mein ${res.recommendedBasket.label} choose karne se lagbhag ${formatMoneyClean(res.estimatedSavingsVsWorstSingleStore, currency)} bachat ho sakti hai.`
-                : `Choosing ${res.recommendedBasket.label} for your grocery list could save an estimated ${formatMoneyClean(res.estimatedSavingsVsWorstSingleStore, currency)} vs the highest single-store total.`,
+              : lang === 'gu'
+                ? `તમારી કરિયાણાની યાદીમાં ${res.recommendedBasket.label} પસંદ કરવાથી અંદાજે ${formatMoneyClean(res.estimatedSavingsVsWorstSingleStore, currency)} ની બચત થઈ શકે છે.`
+                : lang === 'hg'
+                  ? `Aapki grocery list mein ${res.recommendedBasket.label} choose karne se lagbhag ${formatMoneyClean(res.estimatedSavingsVsWorstSingleStore, currency)} bachat ho sakti hai.`
+                  : `Choosing ${res.recommendedBasket.label} for your grocery list could save an estimated ${formatMoneyClean(res.estimatedSavingsVsWorstSingleStore, currency)} vs the highest single-store total.`,
           calculationSource: 'Smart Basket comparison of entered quotes',
-          actionLabel: lang === 'hi' ? 'तुलना देखें' : lang === 'hg' ? 'Compare dekhein' : 'Compare basket',
+          actionLabel:
+            lang === 'hi' ? 'तुलना देखें' : lang === 'gu' ? 'સરખામણી જુઓ' : lang === 'hg' ? 'Compare dekhein' : 'Compare basket',
           actionTo: '/app/compare',
         });
       }
@@ -424,11 +461,14 @@ export function generateBachatDostInsights(
       message:
         lang === 'hi'
           ? `आपने ${formatMoneyClean(activeGoal.savedAmount, currency)} जमा कर लिए हैं। लक्ष्य पूरा करने के लिए ${formatMoneyClean(remaining, currency)} बाकी हैं।`
-          : lang === 'hg'
-            ? `Aapne ${formatMoneyClean(activeGoal.savedAmount, currency)} save kar liye hain. Goal poora karne ke liye ${formatMoneyClean(remaining, currency)} baaki hain.`
-            : `You have saved ${formatMoneyClean(activeGoal.savedAmount, currency)} so far — ${formatMoneyClean(remaining, currency)} remaining to reach your goal.`,
+          : lang === 'gu'
+            ? `તમે ${formatMoneyClean(activeGoal.savedAmount, currency)} બચાવ્યા છે. લક્ષ્ય પૂર્ણ કરવા ${formatMoneyClean(remaining, currency)} બાકી છે.`
+            : lang === 'hg'
+              ? `Aapne ${formatMoneyClean(activeGoal.savedAmount, currency)} save kar liye hain. Goal poora karne ke liye ${formatMoneyClean(remaining, currency)} baaki hain.`
+              : `You have saved ${formatMoneyClean(activeGoal.savedAmount, currency)} so far — ${formatMoneyClean(remaining, currency)} remaining to reach your goal.`,
       calculationSource: 'Saving Goals progress',
-      actionLabel: lang === 'hi' ? 'लक्ष्य देखें' : lang === 'hg' ? 'Goal update karein' : 'Open goals',
+      actionLabel:
+        lang === 'hi' ? 'लक्ष्य देखें' : lang === 'gu' ? 'લક્ષ્ય જુઓ' : lang === 'hg' ? 'Goal update karein' : 'Open goals',
       actionTo: '/app/goals',
     });
   } else {
@@ -438,17 +478,22 @@ export function generateBachatDostInsights(
       title:
         lang === 'hi'
           ? 'छोटी बचत से बड़ा लक्ष्य'
-          : lang === 'hg'
-            ? 'Roz ki chhoti bachat'
-            : 'Small daily savings add up',
+          : lang === 'gu'
+            ? 'નાની બચતથી મોટું લક્ષ્ય'
+            : lang === 'hg'
+              ? 'Roz ki chhoti bachat'
+              : 'Small daily savings add up',
       message:
         lang === 'hi'
           ? 'अगर आप रोज़ ₹30 बचाते हैं, तो 30 दिन में ₹900 और 1 साल में ₹10,950 बचा सकते हैं।'
-          : lang === 'hg'
-            ? 'Agar aap roz ₹30 bachate hain, to 30 din mein ₹900 bacha sakte hain.'
-            : 'Saving just ₹30 a day adds up to ₹900 in 30 days — a simple start for an emergency or festival goal.',
+          : lang === 'gu'
+            ? 'જો તમે રોજ ₹30 બચાવો છો, તો 30 દિવસમાં ₹900 અને 1 વર્ષમાં ₹10,950 બચાવી શકો છો.'
+            : lang === 'hg'
+              ? 'Agar aap roz ₹30 bachate hain, to 30 din mein ₹900 bacha sakte hain.'
+              : 'Saving just ₹30 a day adds up to ₹900 in 30 days — a simple start for an emergency or festival goal.',
       calculationSource: '₹30 × 30 days = ₹900',
-      actionLabel: lang === 'hi' ? 'लक्ष्य बनाएं' : lang === 'hg' ? 'Goal banayein' : 'Create a goal',
+      actionLabel:
+        lang === 'hi' ? 'लक्ष्य बनाएं' : lang === 'gu' ? 'લક્ષ્ય બનાવો' : lang === 'hg' ? 'Goal banayein' : 'Create a goal',
       actionTo: '/app/goals',
     });
   }

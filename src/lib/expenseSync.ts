@@ -9,6 +9,7 @@ import {
   isNetworkLikelyError,
   type OutboxMutation,
 } from './offlineSync';
+import { isLinkedUdharExpense, LINKED_UDHAR_EDIT_DELETE_ERROR } from './udharAccounting';
 
 export interface MutationResult {
   ok: boolean;
@@ -242,6 +243,21 @@ export async function syncUpdateExpense(params: {
     return { ok: false, error: 'Expense not found.' };
   }
 
+  // Backend/mutation-level protection: linked Udhar principal and repayment entries
+  // must NEVER be modified from ordinary Transactions.
+  if (isLinkedUdharExpense(previousItem)) {
+    return { ok: false, error: LINKED_UDHAR_EDIT_DELETE_ERROR };
+  }
+  const patchedType = patch.transactionType;
+  if (
+    patchedType === 'loan_given' ||
+    patchedType === 'loan_received' ||
+    patchedType === 'loan_repayment' ||
+    (typeof patch.udharEntryId === 'string' && patch.udharEntryId.trim().length > 0)
+  ) {
+    return { ok: false, error: LINKED_UDHAR_EDIT_DELETE_ERROR };
+  }
+
   const normalizedPatch: Partial<ExpenseEntry> =
     'time' in patch
       ? { ...patch, time: normalizeTimeString(patch.time)?.canonical }
@@ -362,6 +378,12 @@ export async function syncDeleteExpense(params: {
     return { ok: false, error: 'Expense not found.' };
   }
   const previousItem = previousExpenses[previousIndex];
+
+  // Backend/mutation-level protection: linked Udhar principal and repayment entries
+  // must NEVER be deleted from ordinary Transactions (causes Net Worth drift).
+  if (isLinkedUdharExpense(previousItem)) {
+    return { ok: false, error: LINKED_UDHAR_EDIT_DELETE_ERROR };
+  }
 
   let nextSnapshot: ExpenseEntry[] = [];
   applyState((prev) => {

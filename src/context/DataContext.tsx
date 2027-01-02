@@ -58,6 +58,7 @@ import {
   type CloudRestoreTable,
 } from '@/lib/backupRestore';
 import { buildSanitizedBackupPayload, mergeBackupIntoState } from '@/lib/backupService';
+import { stripSecretsFromJson } from '@/lib/reportExports';
 import { executeV4LocalImport } from '@/lib/v4LocalImport';
 import {
   buildCloudLoadFallbackState,
@@ -110,13 +111,19 @@ import { addMoney, fromPaise, subtractMoney, toPaise } from '@/lib/finance';
 import {
   applyUdharRepaymentAtomicLocal,
   buildUdharPrincipalExpense,
+  isLinkedUdharExpense,
+  LINKED_UDHAR_EDIT_DELETE_ERROR,
   reconcilePendingUdharStateIntoCloud,
+  reverseUdharRepaymentAtomicLocal,
   rollbackCreatedUdharLocal,
   rollbackDeletedUdharLocal,
+  rollbackReversedUdharRepaymentLocal,
   rollbackUdharRepaymentLocal,
+  updateUdharEntryMetadataLocal,
   validateUdharPrincipalAmount,
   validateUdharRepayment,
 } from '@/lib/udharAccounting';
+import { exportTextFile } from '@/lib/fileExport';
 
 export type { MutationResult } from '@/lib/expenseSync';
 
@@ -236,6 +243,15 @@ interface DataContextValue {
   settleUdharEntry: (
     id: string,
     opts?: { accountId?: string | null; paymentMethod?: PaymentMethod },
+  ) => Promise<MutationResult>;
+  reverseUdharRepayment: (
+    udharId: string,
+    repaymentId: string,
+    opts?: { repaymentMutationId?: string | null },
+  ) => Promise<MutationResult>;
+  updateUdharEntry: (
+    udharId: string,
+    patch: { personName?: string; dueDate?: string | null; notes?: string | null },
   ) => Promise<MutationResult>;
   deleteUdharEntry: (id: string) => Promise<MutationResult>;
   addRecurringRule: (rule: Omit<RecurringRule, 'id'>) => Promise<MutationResult>;
@@ -626,6 +642,59 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               });
             }
           }
+        } else if (item.op === 'reverse_repayment_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
+          const rpcRes = await supabase.rpc('reverse_udhar_repayment_atomic', item.payload);
+          if (rpcRes.error) {
+            if (isMissingRpcError(rpcRes.error.message)) {
+              missingTable = true;
+              failed += 1;
+              remaining.push({
+                ...item,
+                attempts: item.attempts + 1,
+                lastError: 'Migration 0014 required for atomic Udhar repayment reversal.',
+              });
+            } else {
+              failed += 1;
+              remaining.push({ ...item, attempts: item.attempts + 1, lastError: rpcRes.error.message });
+            }
+          } else {
+            const payload =
+              rpcRes.data && typeof rpcRes.data === 'object'
+                ? (rpcRes.data as Record<string, unknown>)
+                : {};
+            if (
+              payload.status === 'reversed' ||
+              payload.status === 'already_reversed' ||
+              payload.status === 'not_found'
+            ) {
+              synced += 1;
+            } else {
+              failed += 1;
+              remaining.push({
+                ...item,
+                attempts: item.attempts + 1,
+                lastError: String(payload.message ?? payload.status ?? 'Unexpected reversal response'),
+              });
+            }
+          }
+        } else if (item.op === 'update_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
+          const rpcRes = await supabase.rpc('update_udhar_entry_atomic', item.payload);
+          if (rpcRes.error) {
+            if (isMissingRpcError(rpcRes.error.message)) {
+              missingTable = true;
+              failed += 1;
+              remaining.push({
+                ...item,
+                attempts: item.attempts + 1,
+                lastError: 'Migration 0014 required for atomic Udhar update.',
+              });
+            } else {
+              failed += 1;
+              remaining.push({ ...item, attempts: item.attempts + 1, lastError: rpcRes.error.message });
+            }
+          } else {
+            synced += 1;
+          }
         } else if (item.op === 'delete_udhar_atomic' && item.table === 'udhar_entries' && item.payload) {
           const rpcRes = await supabase.rpc('delete_udhar_entry_atomic', item.payload);
           if (rpcRes.error) {
@@ -859,6 +928,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }, 450);
     };
     const topic = `pb-user:${user.id.toLowerCase()}`;
+    let isSubscribed = false;
+    // Safe refresh/polling fallback when private Realtime Broadcast is unavailable or disconnected
+    const fallbackInterval = setInterval(() => {
+      if (cancelled || isSubscribed) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void refreshCloudData();
+    }, 45_000);
     void (async () => {
       try {
         await sb.realtime.setAuth();
@@ -869,11 +946,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       channel = sb
         .channel(topic, { config: { private: true } })
         .on('broadcast', { event: 'pb_sync' }, schedulePull)
-        .subscribe();
+        .subscribe((status) => {
+          isSubscribed = status === 'SUBSCRIBED';
+        });
     })();
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
+      clearInterval(fallbackInterval);
       if (channel) void sb.removeChannel(channel);
     };
   }, [refreshCloudData, user]);
@@ -1892,6 +1972,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const restoreExpense = async (entry: ExpenseEntry): Promise<MutationResult> => {
+    if (isLinkedUdharExpense(entry)) {
+      pushToast(LINKED_UDHAR_EDIT_DELETE_ERROR, 'error');
+      return { ok: false, error: LINKED_UDHAR_EDIT_DELETE_ERROR };
+    }
     const { id: _oldId, syncStatus: _syncStatus, ...rest } = entry;
     void _oldId;
     void _syncStatus;
@@ -3399,18 +3483,25 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const exportAllPersonalData = async () => {
+    const scope: 'server_synced' | 'device_local' = user ? 'server_synced' : 'device_local';
+    const sanitized = buildSanitizedBackupPayload(dataRef.current, scope);
     const payload = {
-      exportedAt: new Date().toISOString(),
+      ...sanitized,
       app: 'PaisaBachao V3.0',
       mode: user ? 'supabase-account' : 'guest-local',
-      ...dataRef.current,
     };
-    downloadTextFile(
-      `paisabachao-export-${todayIso()}.json`,
-      JSON.stringify(payload, null, 2),
-      'application/json',
-    );
-    pushToast('Personal data exported as JSON.', 'success');
+    const fileName = `paisabachao-export-${todayIso()}.json`;
+    const result = await exportTextFile({
+      fileName,
+      content: JSON.stringify(payload, null, 2),
+      mimeType: 'application/json',
+      action: 'save',
+    });
+    if (result.ok) {
+      pushToast('Personal data exported as JSON (secrets stripped).', 'success');
+    } else if (!result.cancelled) {
+      pushToast(result.error || 'Could not export JSON data.', 'error');
+    }
   };
 
   const restoreCloudMerge = useCallback(
@@ -4218,6 +4309,303 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [recordUdharRepayment],
   );
 
+  const reverseUdharRepayment = useCallback(
+    async (
+      udharId: string,
+      repaymentId: string,
+      opts?: { repaymentMutationId?: string | null },
+    ): Promise<MutationResult> => {
+      const prevUdhar = dataRef.current.udharEntries ?? [];
+      const prevExpenses = dataRef.current.expenses;
+      const reversed = reverseUdharRepaymentAtomicLocal({
+        udharEntries: prevUdhar,
+        expenses: prevExpenses,
+        udharId,
+        repaymentId,
+        repaymentMutationId: opts?.repaymentMutationId ?? null,
+      });
+      if (!reversed.ok) {
+        pushToast(reversed.error, 'error');
+        return { ok: false, error: reversed.error };
+      }
+      if (reversed.deduplicated) {
+        return { ok: true, createdId: udharId, deduplicated: true };
+      }
+
+      commitState(() => ({
+        ...dataRef.current,
+        udharEntries: reversed.nextUdharEntries,
+        expenses: reversed.nextExpenses,
+      }));
+
+      if (!user || !supabase) {
+        return { ok: true, createdId: udharId, savedLocalOnly: true };
+      }
+      if (!isValidUuid(udharId)) {
+        return { ok: true, createdId: udharId, savedLocalOnly: true };
+      }
+
+      const rpcParams = {
+        p_udhar_id: udharId,
+        p_repayment_id: reversed.removedRepayment?.id || repaymentId,
+        p_repayment_mutation_id:
+          reversed.removedRepayment?.clientMutationId || opts?.repaymentMutationId || null,
+      };
+      const outboxMutId = `urev-${udharId}-${rpcParams.p_repayment_id}`;
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        enqueueV4Outbox(user.id, {
+          id: uid(),
+          table: 'udhar_entries',
+          op: 'reverse_repayment_udhar_atomic',
+          targetId: udharId,
+          clientMutationId: outboxMutId,
+          payload: rpcParams,
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+        });
+        setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+        setOfflineSyncState('waiting_internet');
+        return { ok: true, createdId: udharId, savedOffline: true };
+      }
+
+      try {
+        const rpcRes = await supabase.rpc('reverse_udhar_repayment_atomic', rpcParams);
+        if (rpcRes.error) {
+          if (isMissingRpcError(rpcRes.error.message)) {
+            setOfflineSyncState('device_only');
+            pushToast(
+              'Repayment reversed on this device only — run Supabase migration 0014 for atomic cloud reversal.',
+              'info',
+            );
+            return {
+              ok: true,
+              createdId: udharId,
+              savedLocalOnly: true,
+              error: 'Migration 0014 required for atomic cloud repayment reversal.',
+            };
+          }
+          if (isNetworkLikelyError(rpcRes.error.message)) {
+            enqueueV4Outbox(user.id, {
+              id: uid(),
+              table: 'udhar_entries',
+              op: 'reverse_repayment_udhar_atomic',
+              targetId: udharId,
+              clientMutationId: outboxMutId,
+              payload: rpcParams,
+              createdAt: new Date().toISOString(),
+              attempts: 1,
+              lastError: rpcRes.error.message,
+            });
+            setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+            setOfflineSyncState('waiting_internet');
+            return { ok: true, createdId: udharId, savedOffline: true };
+          }
+          commitState((prev) => {
+            const rolled = rollbackReversedUdharRepaymentLocal({
+              udharEntries: prev.udharEntries ?? [],
+              expenses: prev.expenses,
+              udharId,
+              removedRepayment: reversed.removedRepayment,
+              removedExpense: reversed.removedExpense,
+            });
+            return { ...prev, ...rolled };
+          });
+          setOfflineSyncState('sync_failed');
+          pushToast(`Reversal failed: ${rpcRes.error.message}`, 'error');
+          return { ok: false, error: rpcRes.error.message };
+        }
+
+        const payload =
+          rpcRes.data && typeof rpcRes.data === 'object'
+            ? (rpcRes.data as Record<string, unknown>)
+            : {};
+        if (
+          payload.status !== 'reversed' &&
+          payload.status !== 'already_reversed'
+        ) {
+          commitState((prev) => {
+            const rolled = rollbackReversedUdharRepaymentLocal({
+              udharEntries: prev.udharEntries ?? [],
+              expenses: prev.expenses,
+              udharId,
+              removedRepayment: reversed.removedRepayment,
+              removedExpense: reversed.removedExpense,
+            });
+            return { ...prev, ...rolled };
+          });
+          const errMsg = String(payload.message || 'Repayment reversal rejected by server.');
+          pushToast(errMsg, 'error');
+          return { ok: false, error: errMsg };
+        }
+        const serverReps = Array.isArray(payload.repayments)
+          ? (payload.repayments as UdharEntry['repayments'])
+          : undefined;
+        commitState((prev) => ({
+          ...prev,
+          udharEntries: (prev.udharEntries ?? []).map((u) =>
+            u.id === udharId
+              ? {
+                  ...u,
+                  syncStatus: 'synced',
+                  repaidAmount:
+                    typeof payload.repaid_amount === 'number'
+                      ? payload.repaid_amount
+                      : Number(payload.repaid_amount ?? u.repaidAmount),
+                  status:
+                    payload.entry_status === 'settled' ||
+                    payload.entry_status === 'partial' ||
+                    payload.entry_status === 'open'
+                      ? payload.entry_status
+                      : u.status,
+                  repayments: serverReps ?? u.repayments,
+                }
+              : u,
+          ),
+        }));
+        return {
+          ok: true,
+          createdId: udharId,
+          deduplicated: payload.status === 'already_reversed',
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Network error';
+        enqueueV4Outbox(user.id, {
+          id: uid(),
+          table: 'udhar_entries',
+          op: 'reverse_repayment_udhar_atomic',
+          targetId: udharId,
+          clientMutationId: outboxMutId,
+          payload: rpcParams,
+          createdAt: new Date().toISOString(),
+          attempts: 1,
+          lastError: msg,
+        });
+        setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+        setOfflineSyncState('waiting_internet');
+        return { ok: true, createdId: udharId, savedOffline: true };
+      }
+    },
+    [commitState, pushToast, user],
+  );
+
+  const updateUdharEntry = useCallback(
+    async (
+      udharId: string,
+      patch: { personName?: string; dueDate?: string | null; notes?: string | null },
+    ): Promise<MutationResult> => {
+      const prevUdhar = dataRef.current.udharEntries ?? [];
+      const prevExpenses = dataRef.current.expenses;
+      const updated = updateUdharEntryMetadataLocal({
+        udharEntries: prevUdhar,
+        expenses: prevExpenses,
+        udharId,
+        patch,
+      });
+      if (!updated.ok) {
+        pushToast(updated.error, 'error');
+        return { ok: false, error: updated.error };
+      }
+
+      const prevTarget = prevUdhar.find((u) => u.id === udharId)!;
+      commitState(() => ({
+        ...dataRef.current,
+        udharEntries: updated.nextUdharEntries,
+        expenses: updated.nextExpenses,
+      }));
+
+      if (!user || !supabase || !isValidUuid(udharId)) {
+        return { ok: true, createdId: udharId, savedLocalOnly: true };
+      }
+
+      const rpcParams = {
+        p_udhar_id: udharId,
+        p_person_name: updated.updatedUdhar.personName,
+        p_due_date: updated.updatedUdhar.dueDate ?? null,
+        p_notes: updated.updatedUdhar.notes ?? null,
+      };
+      const outboxMutId = `uupd-${udharId}`;
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        enqueueV4Outbox(user.id, {
+          id: uid(),
+          table: 'udhar_entries',
+          op: 'update_udhar_atomic',
+          targetId: udharId,
+          clientMutationId: outboxMutId,
+          payload: rpcParams,
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+        });
+        setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+        setOfflineSyncState('waiting_internet');
+        return { ok: true, createdId: udharId, savedOffline: true };
+      }
+
+      try {
+        const rpcRes = await supabase.rpc('update_udhar_entry_atomic', rpcParams);
+        if (rpcRes.error) {
+          if (isMissingRpcError(rpcRes.error.message)) {
+            setOfflineSyncState('device_only');
+            return {
+              ok: true,
+              createdId: udharId,
+              savedLocalOnly: true,
+              error: 'Migration 0014 required for atomic cloud Udhar update.',
+            };
+          }
+          if (isNetworkLikelyError(rpcRes.error.message)) {
+            enqueueV4Outbox(user.id, {
+              id: uid(),
+              table: 'udhar_entries',
+              op: 'update_udhar_atomic',
+              targetId: udharId,
+              clientMutationId: outboxMutId,
+              payload: rpcParams,
+              createdAt: new Date().toISOString(),
+              attempts: 1,
+              lastError: rpcRes.error.message,
+            });
+            setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+            setOfflineSyncState('waiting_internet');
+            return { ok: true, createdId: udharId, savedOffline: true };
+          }
+          commitState((prev) => ({
+            ...prev,
+            udharEntries: (prev.udharEntries ?? []).map((u) => (u.id === udharId ? prevTarget : u)),
+          }));
+          setOfflineSyncState('sync_failed');
+          pushToast(`Update failed: ${rpcRes.error.message}`, 'error');
+          return { ok: false, error: rpcRes.error.message };
+        }
+        commitState((prev) => ({
+          ...prev,
+          udharEntries: (prev.udharEntries ?? []).map((u) =>
+            u.id === udharId ? { ...u, syncStatus: 'synced' } : u,
+          ),
+        }));
+        return { ok: true, createdId: udharId };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Network error';
+        enqueueV4Outbox(user.id, {
+          id: uid(),
+          table: 'udhar_entries',
+          op: 'update_udhar_atomic',
+          targetId: udharId,
+          clientMutationId: outboxMutId,
+          payload: rpcParams,
+          createdAt: new Date().toISOString(),
+          attempts: 1,
+          lastError: msg,
+        });
+        setPendingSyncCount(readOutbox(user.id).length + readV4Outbox(user.id).length);
+        setOfflineSyncState('waiting_internet');
+        return { ok: true, createdId: udharId, savedOffline: true };
+      }
+    },
+    [commitState, pushToast, user],
+  );
+
   const deleteUdharEntry = useCallback(
     async (id: string): Promise<MutationResult> => {
       const deletedUdhar = (dataRef.current.udharEntries ?? []).find((u) => u.id === id) ?? null;
@@ -4450,12 +4838,25 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const exportV4LocalBackup = useCallback(() => {
     if (!user) return;
     const raw = localStorage.getItem(`paisabachao-v4-legacy-local:${user.id}`);
-    const content = raw || JSON.stringify({
-      accounts: dataRef.current.accounts ?? [],
-      udharEntries: dataRef.current.udharEntries ?? [],
-      recurringRules: dataRef.current.recurringRules ?? [],
-      billReminders: dataRef.current.billReminders ?? [],
-    }, null, 2);
+    let payload: unknown;
+    try {
+      payload = raw
+        ? JSON.parse(raw)
+        : {
+            accounts: dataRef.current.accounts ?? [],
+            udharEntries: dataRef.current.udharEntries ?? [],
+            recurringRules: dataRef.current.recurringRules ?? [],
+            billReminders: dataRef.current.billReminders ?? [],
+          };
+    } catch {
+      payload = {
+        accounts: dataRef.current.accounts ?? [],
+        udharEntries: dataRef.current.udharEntries ?? [],
+        recurringRules: dataRef.current.recurringRules ?? [],
+        billReminders: dataRef.current.billReminders ?? [],
+      };
+    }
+    const content = JSON.stringify(stripSecretsFromJson(payload), null, 2);
     downloadTextFile(`paisabachao-local-v4-backup-${todayIso()}.json`, content, 'application/json');
   }, [user]);
 
@@ -4798,6 +5199,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         addUdharEntry,
         recordUdharRepayment,
         settleUdharEntry,
+        reverseUdharRepayment,
+        updateUdharEntry,
         deleteUdharEntry,
         addRecurringRule,
         toggleRecurringRule,

@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   BarChart3,
   Calendar,
@@ -6,11 +7,14 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FileDown,
   FileSpreadsheet,
   Landmark,
+  Lock,
   Pencil,
   PieChart,
   Printer,
+  Share2,
   Trash2,
   Users,
   X,
@@ -27,7 +31,6 @@ import { useData } from '@/context/DataContext';
 import { getCategoryAccentClass, getCategoryIcon } from '@/lib/categoryIcons';
 import {
   computeAccountBalances,
-  computeDateRangeSummary,
   computeNetWorth,
   computeUdharSummary,
   fromPaise,
@@ -38,7 +41,6 @@ import {
 import {
   compareExpensesLatestFirst,
   currentMonthPrefix,
-  downloadTextFile,
   formatExpenseTime,
   formatIndianDate,
   formatMoney,
@@ -46,10 +48,30 @@ import {
   formatShortIndianDate,
   todayIso,
 } from '@/lib/format';
-import { buildReconciledReportExport, getMonthDateRange } from '@/lib/reportExports';
-import { downloadXlsxFile } from '@/lib/xlsxExport';
+import { exportTextFile, getAndroidFileBridge } from '@/lib/fileExport';
+import {
+  exportReportPdfFile,
+  printReportDocument,
+  type PrintableReportModel,
+} from '@/lib/pdfExport';
+import {
+  buildReconciledReportExport,
+  buildReportJsonPayload,
+  buildSafeExportSlug,
+  getMonthDateRange,
+  matchesExpenseCategoryFilter,
+  type ReportCategoryFilterState,
+} from '@/lib/reportExports';
+import { exportXlsxFile } from '@/lib/xlsxExport';
+import { isLinkedUdharExpense } from '@/lib/udharAccounting';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
-import type { CurrencyCode, ExpenseEntry, LanguageCode } from '@/types/domain';
+import {
+  PAYMENT_METHODS,
+  type CurrencyCode,
+  type ExpenseEntry,
+  type LanguageCode,
+  type PaymentMethod,
+} from '@/types/domain';
 
 const CategoryBreakdownChart = lazy(() =>
   import('@/components/charts/SpendingCharts').then((m) => ({ default: m.CategoryBreakdownChart })),
@@ -125,6 +147,7 @@ const ReportTransactionRow: React.FC<ReportTransactionRowProps> = ({
   const tx = expense.transactionType ?? 'expense';
   const isRefund = tx === 'refund';
   const isTransfer = isNonSpendTx(tx);
+  const isProtectedUdhar = isLinkedUdharExpense(expense);
   const amountColor = isRefund
     ? 'text-[#087F5B] dark:text-emerald-300'
     : isTransfer
@@ -199,25 +222,38 @@ const ReportTransactionRow: React.FC<ReportTransactionRowProps> = ({
           ) : null}
         </button>
         <div className="no-print flex items-center justify-end gap-1.5 border-t border-[var(--pb-border)] pt-2">
-          <button
-            type="button"
-            onClick={() => onEdit(expense)}
-            aria-label={`Edit ${expense.description}`}
-            className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--pb-border)] px-3 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
-          >
-            <Pencil className="h-4 w-4" aria-hidden="true" />
-            <span>{t(lang, 'editBtn')}</span>
-          </button>
-          <button
-            type="button"
-            disabled={deleting}
-            onClick={() => onDelete(expense)}
-            aria-label={`Delete ${expense.description}`}
-            className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-red-200 px-3 text-sm font-semibold text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:hover:bg-red-950/40"
-          >
-            <Trash2 className="h-4 w-4" aria-hidden="true" />
-            <span>{t(lang, 'deleteBtn')}</span>
-          </button>
+          {isProtectedUdhar ? (
+            <Link
+              to="/app/accounts?tab=udhar"
+              title={t(lang, 'udharProtectedNotice')}
+              className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+            >
+              <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t(lang, 'manageInUdharBtn')}</span>
+            </Link>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => onEdit(expense)}
+                aria-label={`Edit ${expense.description}`}
+                className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--pb-border)] px-3 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
+              >
+                <Pencil className="h-4 w-4" aria-hidden="true" />
+                <span>{t(lang, 'editBtn')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => onDelete(expense)}
+                aria-label={`Delete ${expense.description}`}
+                className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-red-200 px-3 text-sm font-semibold text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:hover:bg-red-950/40"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                <span>{t(lang, 'deleteBtn')}</span>
+              </button>
+            </>
+          )}
         </div>
       </li>
     );
@@ -263,23 +299,36 @@ const ReportTransactionRow: React.FC<ReportTransactionRowProps> = ({
       </button>
 
       <div className="no-print flex shrink-0 items-center">
-        <button
-          type="button"
-          onClick={() => onEdit(expense)}
-          aria-label={`Edit ${expense.description}`}
-          className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
-        >
-          <Pencil className="h-4 w-4" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          disabled={deleting}
-          onClick={() => onDelete(expense)}
-          aria-label={`Delete ${expense.description}`}
-          className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
-        >
-          <Trash2 className="h-4 w-4" aria-hidden="true" />
-        </button>
+        {isProtectedUdhar ? (
+          <Link
+            to="/app/accounts?tab=udhar"
+            aria-label={t(lang, 'udharProtectedNotice')}
+            title={t(lang, 'udharProtectedNotice')}
+            className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40"
+          >
+            <Lock className="h-4 w-4" aria-hidden="true" />
+          </Link>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => onEdit(expense)}
+              aria-label={`Edit ${expense.description}`}
+              className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+            >
+              <Pencil className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => onDelete(expense)}
+              aria-label={`Delete ${expense.description}`}
+              className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
+            >
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </>
+        )}
       </div>
     </li>
   );
@@ -299,8 +348,15 @@ export const ReportsPage: React.FC = () => {
   const [viewTab, setViewTab] = useState<ReportViewTab>('overview');
   const [customStart, setCustomStart] = useState(`${curMonth}-01`);
   const [customEnd, setCustomEnd] = useState(today);
-  const [drillCategory, setDrillCategory] = useState<string | null>(null);
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<PaymentMethod | null>(null);
+  const [drillCategory, setDrillCategory] = useState<{
+    categoryName: string;
+    categoryId: string | null;
+  } | null>(null);
   const [showCharts, setShowCharts] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const hasAndroidShare = Boolean(getAndroidFileBridge()?.saveOrShareFileBase64);
 
   // Download menu & scrollable tabs refs
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -504,18 +560,89 @@ export const ReportsPage: React.FC = () => {
     };
   }, [preset, today, tz, curMonth, customStart, customEnd, data.profile]);
 
-  const report = useMemo(
+  const selectedCategoryObj = useMemo(
     () =>
-      computeDateRangeSummary({
+      selectedCategoryId
+        ? data.categories.find((c) => c.id === selectedCategoryId) ?? null
+        : null,
+    [selectedCategoryId, data.categories],
+  );
+
+  const activeCategoryFilterState: ReportCategoryFilterState = useMemo(
+    () =>
+      selectedCategoryObj
+        ? {
+            mode: 'specific',
+            categoryId: selectedCategoryObj.id,
+            categoryName: selectedCategoryObj.name,
+          }
+        : { mode: 'all_categories' },
+    [selectedCategoryObj],
+  );
+
+  const hasActiveReportFilter =
+    activeCategoryFilterState.mode === 'specific' || selectedPaymentMethod !== null;
+
+  const effectiveBudget = hasActiveReportFilter ? null : budgetForPeriod;
+
+  const exportBundle = useMemo(
+    () =>
+      buildReconciledReportExport({
         startDate,
         endDate,
         expenses: data.expenses,
         incomes: data.incomes,
         goals: data.goals,
+        categories: data.categories,
+        budgetAmount: effectiveBudget,
+        categoryFilterState: activeCategoryFilterState,
+        paymentMethodFilter: selectedPaymentMethod,
         timeZone: tz,
       }),
-    [startDate, endDate, data.expenses, data.incomes, data.goals, tz],
+    [
+      startDate,
+      endDate,
+      data.expenses,
+      data.incomes,
+      data.goals,
+      data.categories,
+      effectiveBudget,
+      activeCategoryFilterState,
+      selectedPaymentMethod,
+      tz,
+    ],
   );
+
+  const report = useMemo(() => {
+    const s = exportBundle.summary;
+    const positiveCategoryNetTotal = fromPaise(
+      exportBundle.categoryTotals.reduce(
+        (sum, c) => sum + (c.netAmount > 0 ? toPaise(c.netAmount) : 0),
+        0,
+      ),
+    );
+    const refundOnlyCategoryCreditsTotal = fromPaise(
+      exportBundle.categoryTotals.reduce(
+        (sum, c) => sum + (c.netAmount < 0 ? Math.abs(toPaise(c.netAmount)) : 0),
+        0,
+      ),
+    );
+    return {
+      totalIncome: s.totalIncome,
+      grossExpenses: s.grossExpenses,
+      refundsTotal: s.refundsTotal,
+      netExpenses: s.netExpenses,
+      spendingLimitUsed: s.spendingLimitUsed,
+      netBalance: s.netSavings,
+      transfersTotal: s.transfersTotal,
+      ccPaymentsTotal: s.ccPaymentsTotal,
+      categoryTotals: exportBundle.categoryTotals,
+      paymentMethodTotals: exportBundle.paymentMethodTotals,
+      filteredExpenses: exportBundle.filteredExpenses,
+      positiveCategoryNetTotal,
+      refundOnlyCategoryCreditsTotal,
+    };
+  }, [exportBundle]);
 
   const accountBalances = useMemo(
     () =>
@@ -634,15 +761,17 @@ export const ReportsPage: React.FC = () => {
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [report.filteredExpenses]);
 
-  const drilledExpenses = useMemo(
-    () =>
-      drillCategory
-        ? report.filteredExpenses
-            .filter((e) => e.category === drillCategory)
-            .sort((a, b) => compareExpensesLatestFirst(a, b, tz))
-        : [],
-    [drillCategory, report.filteredExpenses, tz],
-  );
+  const drilledExpenses = useMemo(() => {
+    if (!drillCategory) return [];
+    const filterState: ReportCategoryFilterState = {
+      mode: 'specific',
+      categoryId: drillCategory.categoryId,
+      categoryName: drillCategory.categoryName,
+    };
+    return report.filteredExpenses
+      .filter((e) => matchesExpenseCategoryFilter(e, filterState, data.categories))
+      .sort((a, b) => compareExpensesLatestFirst(a, b, tz));
+  }, [drillCategory, report.filteredExpenses, data.categories, tz]);
 
   const sixMonthSeries = useMemo(() => {
     const out: Array<{ month: string; spent: number; budget: number }> = [];
@@ -667,28 +796,41 @@ export const ReportsPage: React.FC = () => {
     return out;
   }, [data.expenses, data.profile]);
 
-  const exportBundle = useMemo(
-    () =>
-      buildReconciledReportExport({
-        startDate,
-        endDate,
-        expenses: data.expenses,
-        incomes: data.incomes,
-        goals: data.goals,
-        budgetAmount: budgetForPeriod,
-        timeZone: tz,
-      }),
-    [startDate, endDate, data.expenses, data.incomes, data.goals, budgetForPeriod, tz],
+  const reportFileSlug = useMemo(
+    () => (hasActiveReportFilter ? buildSafeExportSlug(exportBundle.filterLabel || 'filtered', 'filtered') : 'report'),
+    [hasActiveReportFilter, exportBundle.filterLabel],
   );
 
-  const matchingIncomes = useMemo(
-    () =>
-      data.incomes.filter((i) => i.receivedDate >= startDate && i.receivedDate <= endDate),
-    [data.incomes, startDate, endDate],
-  );
+  const buildPrintableModel = (bundleOverride = exportBundle, titleOverride?: string): PrintableReportModel => ({
+    brandName: brand.appName || 'PaisaBachao',
+    title: titleOverride || (bundleOverride.filteredMode ? 'Filtered Expense Report' : 'Financial Report'),
+    dateRangeLabel: rangeLabel,
+    startDate,
+    endDate,
+    generatedAtLabel: formatIndianDate(today, tz),
+    filterLabel: bundleOverride.filterLabel,
+    currency,
+    lang,
+    bundle: bundleOverride,
+  });
 
-  const handleExportCategory = (category: string, format: 'csv' | 'xlsx') => {
-    const safeCat = category.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'category';
+  const reportExportResultToast = (
+    res: { ok: boolean; cancelled?: boolean; error?: string },
+    successMsg: string,
+  ) => {
+    if (res.ok) {
+      pushToast(successMsg, 'success');
+    } else if (!res.cancelled) {
+      pushToast(res.error || 'Export failed. Please try again.', 'error');
+    }
+  };
+
+  const handleExportCategory = async (
+    categoryName: string,
+    categoryId: string | null,
+    format: 'csv' | 'xlsx' | 'pdf' | 'print',
+  ) => {
+    const safeCat = buildSafeExportSlug(categoryName, 'category');
     const prefix = buildBrandExportPrefix(brand);
     const catBundle = buildReconciledReportExport({
       startDate,
@@ -696,82 +838,135 @@ export const ReportsPage: React.FC = () => {
       expenses: data.expenses,
       incomes: [],
       goals: [],
+      categories: data.categories,
       budgetAmount: null,
-      categoryFilter: category,
+      categoryFilterState: { mode: 'specific', categoryId, categoryName },
+      paymentMethodFilter: selectedPaymentMethod,
       filteredMode: true,
-      filterLabel: `Category: ${category}`,
       timeZone: tz,
     });
-    if (format === 'csv') {
-      downloadTextFile(
-        `${prefix}-${safeCat}-${startDate}-to-${endDate}.csv`,
-        catBundle.csvText,
-        'text/csv;charset=utf-8;',
-      );
-      pushToast(`Exported ${category} CSV only (income & other categories excluded).`, 'success');
-    } else {
-      downloadXlsxFile(
-        `${prefix}-${safeCat}-${startDate}-to-${endDate}.xlsx`,
-        category.slice(0, 31) || 'Filtered',
-        catBundle.xlsxRows,
-      );
-      pushToast(`Exported ${category} Excel only (income & other categories excluded).`, 'success');
+    const baseName = `${prefix}-${safeCat}-${startDate}-to-${endDate}`;
+    if (format === 'print') {
+      const res = await printReportDocument(buildPrintableModel(catBundle, `${categoryName} Report`));
+      reportExportResultToast(res, `Print preview opened for ${categoryName}.`);
+      return;
+    }
+    setExportBusy(true);
+    try {
+      if (format === 'csv') {
+        const res = await exportTextFile({
+          fileName: `${baseName}.csv`,
+          content: catBundle.csvText,
+          mimeType: 'text/csv;charset=utf-8;',
+        });
+        reportExportResultToast(res, `Exported ${categoryName} CSV only (income & other categories excluded).`);
+      } else if (format === 'xlsx') {
+        const res = await exportXlsxFile(`${baseName}.xlsx`, categoryName, catBundle.xlsxRows);
+        reportExportResultToast(res, `Exported ${categoryName} Excel only (income & other categories excluded).`);
+      } else {
+        const res = await exportReportPdfFile({
+          fileName: `${baseName}.pdf`,
+          model: buildPrintableModel(catBundle, `${categoryName} Report`),
+        });
+        reportExportResultToast(res, `Exported ${categoryName} PDF only.`);
+      }
+    } finally {
+      setExportBusy(false);
     }
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     const prefix = buildBrandExportPrefix(brand);
-    downloadTextFile(
-      `${prefix}-report-${startDate}-to-${endDate}.csv`,
-      exportBundle.csvText,
-      'text/csv;charset=utf-8;',
-    );
-    pushToast('Reconciled CSV report (income, expenses, refunds & summary) downloaded.', 'success');
+    setExportBusy(true);
+    try {
+      const res = await exportTextFile({
+        fileName: `${prefix}-${reportFileSlug}-${startDate}-to-${endDate}.csv`,
+        content: exportBundle.csvText,
+        mimeType: 'text/csv;charset=utf-8;',
+      });
+      reportExportResultToast(
+        res,
+        exportBundle.filteredMode
+          ? 'Filtered CSV report downloaded.'
+          : 'Reconciled CSV report (income, expenses, refunds & summary) downloaded.',
+      );
+    } finally {
+      setExportBusy(false);
+    }
   };
 
-  const handleExportXlsx = () => {
+  const handleExportXlsx = async (action: 'save' | 'share' = 'save') => {
     const prefix = buildBrandExportPrefix(brand);
-    downloadXlsxFile(
-      `${prefix}-report-${startDate}-to-${endDate}.xlsx`,
-      'Report',
-      exportBundle.xlsxRows,
-    );
-    pushToast('Reconciled Excel (.xlsx) report downloaded.', 'success');
+    setExportBusy(true);
+    try {
+      const res = await exportXlsxFile(
+        `${prefix}-${reportFileSlug}-${startDate}-to-${endDate}.xlsx`,
+        exportBundle.filteredMode ? (selectedCategoryObj?.name || 'Filtered') : 'Report',
+        exportBundle.xlsxRows,
+        action,
+      );
+      reportExportResultToast(
+        res,
+        action === 'share'
+          ? 'Excel report ready to share.'
+          : 'Reconciled Excel (.xlsx) report downloaded.',
+      );
+    } finally {
+      setExportBusy(false);
+    }
   };
 
-  const handleExportJson = () => {
+  const handleExportJson = async () => {
     const prefix = buildBrandExportPrefix(brand);
-    downloadTextFile(
-      `${prefix}-report-${startDate}-to-${endDate}.json`,
-      JSON.stringify(
-        {
-          exportedAt: new Date().toISOString(),
-          range: { startDate, endDate, label: rangeLabel },
-          summary: {
-            ...exportBundle.summary,
-            netWorth: netWorth.netWorth,
-          },
-          categoryTotals: report.categoryTotals,
-          paymentMethodTotals: report.paymentMethodTotals,
-          incomes: matchingIncomes,
-          transactions: report.filteredExpenses,
-        },
-        null,
-        2,
-      ),
-      'application/json',
-    );
-    pushToast('Report exported as JSON.', 'success');
+    setExportBusy(true);
+    try {
+      const payload = buildReportJsonPayload({
+        range: { startDate, endDate, label: rangeLabel },
+        bundle: exportBundle,
+        netWorth: exportBundle.filteredMode ? null : netWorth.netWorth,
+      });
+      const res = await exportTextFile({
+        fileName: `${prefix}-${reportFileSlug}-${startDate}-to-${endDate}.json`,
+        content: JSON.stringify(payload, null, 2),
+        mimeType: 'application/json',
+      });
+      reportExportResultToast(res, 'Report exported as JSON.');
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const handleExportPdf = async (action: 'save' | 'share' = 'save') => {
+    const prefix = buildBrandExportPrefix(brand);
+    setExportBusy(true);
+    try {
+      const res = await exportReportPdfFile({
+        fileName: `${prefix}-${reportFileSlug}-${startDate}-to-${endDate}.pdf`,
+        model: buildPrintableModel(),
+        action,
+      });
+      reportExportResultToast(
+        res,
+        action === 'share' ? 'PDF report ready to share.' : 'PDF report downloaded.',
+      );
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const handlePrintPreview = async () => {
+    const res = await printReportDocument(buildPrintableModel());
+    reportExportResultToast(res, 'Print preview opened.');
   };
 
   const budgetVariance =
-    budgetForPeriod !== null
-      ? fromPaise(toPaise(budgetForPeriod) - toPaise(report.netExpenses))
+    effectiveBudget !== null
+      ? fromPaise(toPaise(effectiveBudget) - toPaise(report.netExpenses))
       : null;
   const isOverBudget = budgetVariance !== null && budgetVariance < 0;
   const budgetUsedPct =
-    budgetForPeriod && budgetForPeriod > 0
-      ? Math.min(100, Math.round((report.netExpenses / budgetForPeriod) * 100))
+    effectiveBudget && effectiveBudget > 0
+      ? Math.min(100, Math.round((report.spendingLimitUsed / effectiveBudget) * 100))
       : 0;
 
   return (
@@ -796,15 +991,15 @@ export const ReportsPage: React.FC = () => {
                 }}
                 className="pb-input min-h-[44px] py-1.5 pl-2.5 pr-6 text-xs sm:text-sm font-semibold"
               >
-                <option value="today">Today</option>
-                <option value="yesterday">Yesterday</option>
-                <option value="week">This Week</option>
-                <option value="last_week">Last Week</option>
-                <option value="month">This Month</option>
-                <option value="last_month">Last Month</option>
-                <option value="fy">FY (Apr–Mar)</option>
-                <option value="cal_year">Calendar Year</option>
-                <option value="custom">Custom</option>
+                <option value="today">{t(lang, 'reportPresetToday')}</option>
+                <option value="yesterday">{t(lang, 'reportPresetYesterday')}</option>
+                <option value="week">{t(lang, 'reportPresetWeek')}</option>
+                <option value="last_week">{t(lang, 'reportPresetLastWeek')}</option>
+                <option value="month">{t(lang, 'reportPresetMonth')}</option>
+                <option value="last_month">{t(lang, 'reportPresetLastMonth')}</option>
+                <option value="fy">{t(lang, 'reportPresetFy')}</option>
+                <option value="cal_year">{t(lang, 'reportPresetCalYear')}</option>
+                <option value="custom">{t(lang, 'reportPresetCustom')}</option>
               </select>
             </div>
 
@@ -812,11 +1007,12 @@ export const ReportsPage: React.FC = () => {
               <button
                 ref={exportButtonRef}
                 type="button"
+                disabled={exportBusy}
                 aria-label="Export or print report"
                 aria-haspopup="menu"
                 aria-expanded={exportMenuOpen}
                 onClick={() => setExportMenuOpen((v) => !v)}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)] disabled:opacity-60"
               >
                 <Download className="h-[18px] w-[18px]" aria-hidden="true" />
               </button>
@@ -825,62 +1021,143 @@ export const ReportsPage: React.FC = () => {
                 <div
                   role="menu"
                   aria-label="Export options"
-                  className="absolute right-0 z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] py-1 shadow-xl"
+                  className="absolute right-0 z-30 mt-1.5 w-56 overflow-hidden rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] py-1 shadow-xl"
                 >
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setExportMenuOpen(false);
-                      handleExportXlsx();
+                      void handleExportPdf('save');
                     }}
                     className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
                   >
-                    <FileSpreadsheet className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
-                    <span>XLSX</span>
+                    <FileDown className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
+                    <span>{t(lang, 'reportDownloadPdf')}</span>
+                  </button>
+                  {hasAndroidShare ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        void handleExportPdf('share');
+                      }}
+                      className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                    >
+                      <Share2 className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
+                      <span>{t(lang, 'reportSharePdf')}</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      void handlePrintPreview();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                  >
+                    <Printer className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
+                    <span>{t(lang, 'reportPrintPreview')}</span>
                   </button>
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setExportMenuOpen(false);
-                      handleExportCsv();
-                    }}
-                    className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
-                  >
-                    <Download className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
-                    <span>CSV</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      handleExportJson();
-                    }}
-                    className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
-                  >
-                    <Download className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
-                    <span>JSON</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      window.print();
+                      void handleExportXlsx('save');
                     }}
                     className="flex min-h-[44px] w-full items-center gap-2.5 border-t border-[var(--pb-border)] px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
                   >
-                    <Printer className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
-                    <span>PDF / Print</span>
+                    <FileSpreadsheet className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
+                    <span>{t(lang, 'reportExportXlsx')}</span>
+                  </button>
+                  {hasAndroidShare ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        void handleExportXlsx('share');
+                      }}
+                      className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                    >
+                      <Share2 className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
+                      <span>{t(lang, 'reportShareXlsx')}</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      void handleExportCsv();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                  >
+                    <Download className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
+                    <span>{t(lang, 'reportExportCsv')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      void handleExportJson();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 text-left text-sm font-semibold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                  >
+                    <Download className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
+                    <span>{t(lang, 'reportExportJson')}</span>
                   </button>
                 </div>
               ) : null}
             </div>
           </div>
 
-          <p className="text-[12px] text-[var(--pb-text-secondary)]">{rangeLabel}</p>
+          <p className="text-[12px] text-[var(--pb-text-secondary)]">
+            {rangeLabel}
+            {exportBundle.filterLabel ? ` · ${exportBundle.filterLabel}` : ''}
+          </p>
+
+          {/* Compact Report Scope Filters (Category ID + Payment Method) */}
+          <div className="no-print grid grid-cols-2 gap-1.5 pt-1">
+            <select
+              aria-label={t(lang, 'reportAllCategories')}
+              value={selectedCategoryId ?? ''}
+              onChange={(e) => {
+                setSelectedCategoryId(e.target.value ? e.target.value : null);
+                setDrillCategory(null);
+              }}
+              className="pb-input min-h-[40px] py-1 text-xs font-semibold"
+            >
+              <option value="">{t(lang, 'reportAllCategories')}</option>
+              {data.categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {getCategoryLabel(c.name, lang)}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label={t(lang, 'reportAllPayments')}
+              value={selectedPaymentMethod ?? ''}
+              onChange={(e) => {
+                setSelectedPaymentMethod(
+                  e.target.value ? (e.target.value as PaymentMethod) : null,
+                );
+                setDrillCategory(null);
+              }}
+              className="pb-input min-h-[40px] py-1 text-xs font-semibold"
+            >
+              <option value="">{t(lang, 'reportAllPayments')}</option>
+              {PAYMENT_METHODS.map((pm) => (
+                <option key={pm.id} value={pm.id}>
+                  {getPaymentMethodLabel(pm.id, lang)}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {/* Custom Date Range Pickers */}
@@ -950,13 +1227,13 @@ export const ReportsPage: React.FC = () => {
           <div className="divide-y divide-[var(--pb-border)]">
             <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-3' : 'py-2.5'}`}>
               <span className={`${isEasyMode ? 'text-base' : 'text-[13.5px]'} font-semibold text-[var(--pb-text-secondary)]`}>
-                Income
+                {t(lang, 'reportIncomeLabel')}
               </span>
               <span
                 data-testid="reports-summary-income"
                 className={`${isEasyMode ? 'text-lg' : 'text-[15px]'} shrink-0 whitespace-nowrap font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300`}
               >
-                {formatMoneyClean(report.totalIncome, currency)}
+                {hasActiveReportFilter ? '—' : formatMoneyClean(report.totalIncome, currency)}
               </span>
             </div>
 
@@ -964,7 +1241,7 @@ export const ReportsPage: React.FC = () => {
               <>
                 <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-2.5' : 'py-2'}`}>
                   <span className={`${isEasyMode ? 'text-base' : 'text-[13px]'} font-medium text-[var(--pb-text-secondary)]`}>
-                    Gross Expense
+                    {t(lang, 'reportGrossExpense')}
                   </span>
                   <span
                     data-testid="reports-summary-gross-expense"
@@ -975,7 +1252,7 @@ export const ReportsPage: React.FC = () => {
                 </div>
                 <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-2.5' : 'py-2'}`}>
                   <span className={`${isEasyMode ? 'text-base' : 'text-[13px]'} font-medium text-[#087F5B] dark:text-emerald-300`}>
-                    Refunds
+                    {t(lang, 'reportRefunds')}
                   </span>
                   <span
                     data-testid="reports-summary-refunds"
@@ -990,7 +1267,7 @@ export const ReportsPage: React.FC = () => {
             <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-3' : 'py-2.5'}`}>
               <div className="min-w-0">
                 <span className={`${isEasyMode ? 'text-base' : 'text-[13.5px]'} font-semibold text-[var(--pb-text-secondary)]`}>
-                  {report.refundsTotal > 0 ? 'Net Expense' : 'Expense'}
+                  {t(lang, 'reportNetExpense')}
                 </span>
                 {report.refundsTotal > 0 ? (
                   <span className="block sm:inline sm:ml-1.5 text-[11px] leading-tight text-[var(--pb-text-secondary)] whitespace-nowrap">
@@ -1000,40 +1277,63 @@ export const ReportsPage: React.FC = () => {
               </div>
               <span
                 data-testid="reports-summary-expense"
-                className={`${isEasyMode ? 'text-lg' : 'text-[15px]'} shrink-0 whitespace-nowrap font-extrabold tabular-nums text-[#C2413B] dark:text-red-300`}
-              >
-                {formatMoneyClean(report.netExpenses, currency)}
-              </span>
-            </div>
-
-            <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-3' : 'py-2.5'}`}>
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className={`${isEasyMode ? 'text-base' : 'text-[13.5px]'} font-bold text-[var(--pb-text-primary)]`}>
-                  Net Savings
-                </span>
-                {savingsPct !== null ? (
-                  <span className="rounded-md bg-[var(--pb-surface-muted)] px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-[var(--pb-text-secondary)]">
-                    {savingsPct}%
-                  </span>
-                ) : null}
-              </div>
-              <span
-                data-testid="reports-summary-net"
                 className={`${isEasyMode ? 'text-lg' : 'text-[15px]'} shrink-0 whitespace-nowrap font-extrabold tabular-nums ${
-                  report.netBalance < 0
-                    ? 'text-[#C2413B] dark:text-red-300'
-                    : 'text-[var(--pb-text-primary)]'
+                  report.netExpenses < 0
+                    ? 'text-[#087F5B] dark:text-emerald-300'
+                    : 'text-[#C2413B] dark:text-red-300'
                 }`}
               >
-                {formatMoneyClean(report.netBalance, currency)}
+                {report.netExpenses < 0
+                  ? `−${formatMoneyClean(Math.abs(report.netExpenses), currency)}`
+                  : formatMoneyClean(report.netExpenses, currency)}
               </span>
             </div>
 
-            {budgetForPeriod !== null && budgetForPeriod > 0 ? (
+            {report.netExpenses < 0 ? (
+              <div className="flex items-center justify-between gap-3 py-1.5 text-[11px] text-[var(--pb-text-secondary)]">
+                <span>{t(lang, 'reportSpendingLimitFloor')}</span>
+                <span className="font-bold tabular-nums">
+                  {formatMoneyClean(report.spendingLimitUsed, currency)}
+                </span>
+              </div>
+            ) : null}
+
+            {!hasActiveReportFilter ? (
+              <div className={`flex items-center justify-between gap-3 ${isEasyMode ? 'py-3' : 'py-2.5'}`}>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className={`${isEasyMode ? 'text-base' : 'text-[13.5px]'} font-bold text-[var(--pb-text-primary)]`}>
+                    {report.netBalance > 0 && report.totalIncome === 0
+                      ? t(lang, 'reportCashSurplus')
+                      : t(lang, 'reportNetSavings')}
+                  </span>
+                  {savingsPct !== null ? (
+                    <span className="rounded-md bg-[var(--pb-surface-muted)] px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-[var(--pb-text-secondary)]">
+                      {savingsPct}%
+                    </span>
+                  ) : null}
+                </div>
+                <span
+                  data-testid="reports-summary-net"
+                  className={`${isEasyMode ? 'text-lg' : 'text-[15px]'} shrink-0 whitespace-nowrap font-extrabold tabular-nums ${
+                    report.netBalance < 0
+                      ? 'text-[#C2413B] dark:text-red-300'
+                      : report.netBalance > 0 && report.netExpenses < 0
+                        ? 'text-[#087F5B] dark:text-emerald-300'
+                        : 'text-[var(--pb-text-primary)]'
+                  }`}
+                >
+                  {report.netBalance < 0
+                    ? `−${formatMoneyClean(Math.abs(report.netBalance), currency)}`
+                    : formatMoneyClean(report.netBalance, currency)}
+                </span>
+              </div>
+            ) : null}
+
+            {effectiveBudget !== null && effectiveBudget > 0 ? (
               <div className="py-2 space-y-1">
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--pb-text-secondary)]">
                   <span className="tabular-nums">
-                    Budget: {formatMoneyClean(budgetForPeriod, currency)}
+                    Budget: {formatMoneyClean(effectiveBudget, currency)}
                   </span>
                   <span
                     className={`font-bold tabular-nums ${
@@ -1063,7 +1363,7 @@ export const ReportsPage: React.FC = () => {
                   />
                 </div>
               </div>
-            ) : budgetNote ? (
+            ) : budgetNote && !hasActiveReportFilter ? (
               <div className="py-2 text-[11px] text-[var(--pb-text-secondary)]">{budgetNote}</div>
             ) : null}
           </div>
@@ -1095,10 +1395,10 @@ export const ReportsPage: React.FC = () => {
               className="flex flex-nowrap gap-1.5 overflow-x-auto pb-1 [scrollbar-width:thin]"
             >
               {([
-                ['overview', 'Overview', PieChart],
-                ['accounts_worth', 'Accounts & Udhar', Landmark],
-                ['people_merchants', 'Members & Stores', Users],
-                ['calendar', 'Expense Calendar', Calendar],
+                ['overview', t(lang, 'reportTabOverview'), PieChart],
+                ['accounts_worth', t(lang, 'reportTabAccounts'), Landmark],
+                ['people_merchants', t(lang, 'reportTabMembers'), Users],
+                ['calendar', t(lang, 'reportTabCalendar'), Calendar],
               ] as const).map(([id, label, TabIcon]) => (
                 <button
                   key={id}
@@ -1140,8 +1440,8 @@ export const ReportsPage: React.FC = () => {
           report.filteredExpenses.length === 0 ? (
             <EmptyState
               icon={BarChart3}
-              title="No expenses in this period"
-              description="Select a wider date range or add transactions to view category & payment details."
+              title={t(lang, 'reportNoExpensesTitle')}
+              description={t(lang, 'reportNoExpensesDesc')}
             />
           ) : (
             <div className="space-y-3 sm:space-y-4">
@@ -1156,7 +1456,7 @@ export const ReportsPage: React.FC = () => {
                       isEasyMode ? 'text-[18px]' : 'text-[14.5px] sm:text-[17px]'
                     }`}
                   >
-                    Category Breakdown
+                    {t(lang, 'reportCategoryBreakdown')}
                   </h2>
                   <button
                     type="button"
@@ -1165,7 +1465,7 @@ export const ReportsPage: React.FC = () => {
                     className="no-print inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 sm:px-3 text-[11.5px] sm:text-xs font-bold text-[var(--pb-primary-text)] hover:bg-[var(--pb-surface-muted)]"
                   >
                     <BarChart3 className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" aria-hidden="true" />
-                    <span>{showCharts ? 'Hide charts' : 'View charts'}</span>
+                    <span>{showCharts ? t(lang, 'reportHideCharts') : t(lang, 'reportViewCharts')}</span>
                   </button>
                 </div>
 
@@ -1212,7 +1512,20 @@ export const ReportsPage: React.FC = () => {
                   <ul className="divide-y divide-[var(--pb-border)]">
                     {report.categoryTotals.map((c) => {
                       const CatIcon = getCategoryIcon(c.category);
-                      const isExpanded = drillCategory === c.category;
+                      const matchingCats = data.categories.filter(
+                        (cat) => cat.name.trim().toLowerCase() === c.category.trim().toLowerCase(),
+                      );
+                      const rowCatId =
+                        selectedCategoryObj &&
+                        selectedCategoryObj.name.trim().toLowerCase() === c.category.trim().toLowerCase()
+                          ? selectedCategoryObj.id
+                          : matchingCats.length === 1
+                            ? matchingCats[0]!.id
+                            : null;
+                      const isExpanded =
+                        drillCategory !== null &&
+                        drillCategory.categoryName === c.category &&
+                        drillCategory.categoryId === rowCatId;
                       const isRefundCredit = c.netAmount < 0;
                       const isFullyRefunded = c.netAmount === 0 && c.refundAmount > 0;
                       const pctSumLabel = isRefundCredit ? 'Credit' : `${c.pct}%`;
@@ -1224,7 +1537,9 @@ export const ReportsPage: React.FC = () => {
                             aria-expanded={isExpanded}
                             onClick={() =>
                               setDrillCategory((prev) =>
-                                prev === c.category ? null : c.category,
+                                prev && prev.categoryName === c.category && prev.categoryId === rowCatId
+                                  ? null
+                                  : { categoryName: c.category, categoryId: rowCatId },
                               )
                             }
                             className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-1.5 text-left transition-colors ${
@@ -1315,11 +1630,12 @@ export const ReportsPage: React.FC = () => {
                                   {drilledExpenses.length}{' '}
                                   {drilledExpenses.length === 1 ? 'entry' : 'entries'}
                                 </span>
-                                <div className="flex items-center gap-1">
+                                <div className="flex flex-wrap items-center gap-1">
                                   <button
                                     type="button"
-                                    onClick={() => handleExportCategory(c.category, 'csv')}
-                                    className="no-print inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 text-[11px] font-bold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                                    disabled={exportBusy}
+                                    onClick={() => void handleExportCategory(c.category, rowCatId, 'csv')}
+                                    className="no-print inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 text-[11px] font-bold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)] disabled:opacity-60"
                                     aria-label={`Export ${c.category} CSV`}
                                   >
                                     <Download className="h-3 w-3" aria-hidden="true" />
@@ -1327,12 +1643,32 @@ export const ReportsPage: React.FC = () => {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => handleExportCategory(c.category, 'xlsx')}
-                                    className="no-print inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 text-[11px] font-bold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                                    disabled={exportBusy}
+                                    onClick={() => void handleExportCategory(c.category, rowCatId, 'xlsx')}
+                                    className="no-print inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 text-[11px] font-bold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)] disabled:opacity-60"
                                     aria-label={`Export ${c.category} Excel`}
                                   >
                                     <FileSpreadsheet className="h-3 w-3" aria-hidden="true" />
                                     XLSX
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={exportBusy}
+                                    onClick={() => void handleExportCategory(c.category, rowCatId, 'pdf')}
+                                    className="no-print inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 text-[11px] font-bold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)] disabled:opacity-60"
+                                    aria-label={`Export ${c.category} PDF`}
+                                  >
+                                    <FileDown className="h-3 w-3" aria-hidden="true" />
+                                    PDF
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleExportCategory(c.category, rowCatId, 'print')}
+                                    className="no-print inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--pb-border)] bg-[var(--pb-surface)] px-2 text-[11px] font-bold text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]"
+                                    aria-label={`Print ${c.category}`}
+                                  >
+                                    <Printer className="h-3 w-3" aria-hidden="true" />
+                                    Print
                                   </button>
                                   <button
                                     type="button"
@@ -1390,7 +1726,7 @@ export const ReportsPage: React.FC = () => {
 
               {/* Payment Method Breakdown (compact rows with refund reconciliation) */}
               <section className="pb-card p-3 sm:p-4 space-y-1.5">
-                <h2 className="pb-heading-section">Payment Method Breakdown</h2>
+                <h2 className="pb-heading-section">{t(lang, 'reportPaymentBreakdown')}</h2>
                 <ul className="divide-y divide-[var(--pb-border)]">
                   {report.paymentMethodTotals.map((pm) => {
                     const isCredit = pm.netAmount < 0;
@@ -1442,7 +1778,7 @@ export const ReportsPage: React.FC = () => {
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               <div className="pb-card p-3">
                 <div className="text-[11px] font-bold text-[var(--pb-text-secondary)]">
-                  Transfers (Excluded)
+                  {t(lang, 'reportTransfersExcluded')}
                 </div>
                 <div className="mt-0.5 text-base font-extrabold tabular-nums">
                   {formatMoneyClean(report.transfersTotal, currency)}
@@ -1450,7 +1786,7 @@ export const ReportsPage: React.FC = () => {
               </div>
               <div className="pb-card p-3">
                 <div className="text-[11px] font-bold text-[var(--pb-text-secondary)]">
-                  CC Payments (Excluded)
+                  {t(lang, 'reportCcPaymentsExcluded')}
                 </div>
                 <div className="mt-0.5 text-base font-extrabold tabular-nums">
                   {formatMoneyClean(report.ccPaymentsTotal, currency)}
@@ -1458,7 +1794,7 @@ export const ReportsPage: React.FC = () => {
               </div>
               <div className="pb-card p-3">
                 <div className="text-[11px] font-bold text-[var(--pb-text-secondary)]">
-                  Udhar Receivable
+                  {t(lang, 'reportUdharReceivable')}
                 </div>
                 <div className="mt-0.5 text-base font-extrabold tabular-nums text-[#087F5B] dark:text-emerald-300">
                   {formatMoneyClean(udharSummary.totalReceivable, currency)}
@@ -1466,7 +1802,7 @@ export const ReportsPage: React.FC = () => {
               </div>
               <div className="pb-card p-3">
                 <div className="text-[11px] font-bold text-[var(--pb-text-secondary)]">
-                  Udhar Payable
+                  {t(lang, 'reportUdharPayable')}
                 </div>
                 <div className="mt-0.5 text-base font-extrabold tabular-nums text-[#C2413B] dark:text-red-300">
                   {formatMoneyClean(udharSummary.totalPayable, currency)}
@@ -1475,7 +1811,7 @@ export const ReportsPage: React.FC = () => {
             </div>
             <div className="pb-card p-3 sm:p-4 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="pb-heading-section">Account-wise Balances</h2>
+                <h2 className="pb-heading-section">{t(lang, 'reportAccountBalances')}</h2>
                 <span className="text-xs font-bold tabular-nums text-[var(--pb-text-secondary)]">
                   Net Worth: {formatMoneyClean(netWorth.netWorth, currency)}
                 </span>
@@ -1508,7 +1844,7 @@ export const ReportsPage: React.FC = () => {
         {viewTab === 'people_merchants' ? (
           <div className="grid gap-3 md:grid-cols-2">
             <div className="pb-card p-3 sm:p-4 space-y-2">
-              <h2 className="pb-heading-section">Family Member Spending</h2>
+              <h2 className="pb-heading-section">{t(lang, 'reportMemberSpending')}</h2>
               {memberTotals.length === 0 ? (
                 <p className="text-xs text-[var(--pb-text-secondary)]">
                   No spending records in this period.
@@ -1540,7 +1876,7 @@ export const ReportsPage: React.FC = () => {
               )}
             </div>
             <div className="pb-card p-3 sm:p-4 space-y-2">
-              <h2 className="pb-heading-section">Top Merchants / Descriptions</h2>
+              <h2 className="pb-heading-section">{t(lang, 'reportTopMerchants')}</h2>
               {merchantTotals.length === 0 ? (
                 <p className="text-xs text-[var(--pb-text-secondary)]">
                   No spending records in this period.
@@ -1581,18 +1917,18 @@ export const ReportsPage: React.FC = () => {
           >
             <h2 className="pb-heading-section flex items-center gap-2">
               <Calendar className="h-4 w-4 shrink-0 text-[var(--pb-primary-text)]" aria-hidden="true" />
-              <span>Expense Calendar</span>
+              <span>{t(lang, 'reportExpenseCalendar')}</span>
             </h2>
             {dailyCalendar.length === 0 ? (
               <p className="text-xs text-[var(--pb-text-secondary)]">
-                No expense days recorded in this range.
+                {t(lang, 'reportNoCalendarDays')}
               </p>
             ) : (
               <table className="w-full text-left">
                 <thead>
                   <tr className="border-b border-[var(--pb-border)] text-[11px] font-bold uppercase text-[var(--pb-text-secondary)]">
-                    <th className="py-1.5 pr-2">Date</th>
-                    <th className="py-1.5 pl-2 text-right">Total</th>
+                    <th className="py-1.5 pr-2">{t(lang, 'reportDateCol')}</th>
+                    <th className="py-1.5 pl-2 text-right">{t(lang, 'reportTotalCol')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--pb-border)]">
@@ -1633,9 +1969,17 @@ export const ReportsPage: React.FC = () => {
                 </tbody>
                 <tfoot>
                   <tr className="border-t border-[var(--pb-border)] text-xs font-bold">
-                    <td className="py-2 pr-2 text-[var(--pb-text-secondary)]">Net Total</td>
-                    <td className="py-2 pl-2 text-right tabular-nums text-[var(--pb-text-primary)]">
-                      {formatMoneyClean(report.netExpenses, currency)}
+                    <td className="py-2 pr-2 text-[var(--pb-text-secondary)]">{t(lang, 'reportNetTotal')}</td>
+                    <td
+                      className={`py-2 pl-2 text-right tabular-nums ${
+                        report.netExpenses < 0
+                          ? 'text-[#087F5B] dark:text-emerald-300'
+                          : 'text-[var(--pb-text-primary)]'
+                      }`}
+                    >
+                      {report.netExpenses < 0
+                        ? `−${formatMoneyClean(Math.abs(report.netExpenses), currency)}`
+                        : formatMoneyClean(report.netExpenses, currency)}
                     </td>
                   </tr>
                 </tfoot>

@@ -23,7 +23,7 @@ import {
   selectBackupsToPrune,
   type SanitizedBackupPayload,
 } from '@/lib/backupService';
-import { downloadTextFile } from '@/lib/format';
+import { exportTextFile } from '@/lib/fileExport';
 import { createDefaultAppState } from '@/lib/migrationV1';
 import type { BackupSettings } from '@/types/domain';
 
@@ -150,7 +150,20 @@ export const BackupRestoreCard: React.FC = () => {
       });
       const envelopeText = JSON.stringify(envelope, null, 2);
       const fileName = buildBackupFilename(new Date(), settings.timezone || data.profile.timezone);
-      downloadTextFile(fileName, envelopeText, 'application/octet-stream');
+      const exportRes = await exportTextFile({
+        fileName,
+        content: envelopeText,
+        mimeType: 'application/octet-stream',
+        action: 'save',
+      });
+      if (!exportRes.ok) {
+        if (!exportRes.cancelled) {
+          const msg = exportRes.error || 'Backup file could not be saved.';
+          updateBackupSettings({ lastBackupStatus: 'failed', lastBackupError: msg });
+          pushToast(msg, 'error');
+        }
+        return;
+      }
 
       const sizeBytes = new Blob([envelopeText]).size;
       const logEntry = {
@@ -233,16 +246,19 @@ export const BackupRestoreCard: React.FC = () => {
         }
         // Guest Mode local replace with automatic pre-restore safety backup copy
         const safetyPayload = buildSanitizedBackupPayload(data, 'device_local');
-        downloadTextFile(
-          `PaisaBachao_PRE_RESTORE_SAFETY_${Date.now()}.json`,
-          JSON.stringify(safetyPayload, null, 2),
-          'application/json',
-        );
+        const safetyRes = await exportTextFile({
+          fileName: `PaisaBachao_PRE_RESTORE_SAFETY_${Date.now()}.json`,
+          content: JSON.stringify(safetyPayload, null, 2),
+          mimeType: 'application/json',
+          action: 'save',
+        });
         const prevSnapshot = restoreAppDataSnapshot(pendingRestore.payload.data);
         setPendingRestore(null);
         setRestorePassphrase('');
         pushToast(
-          'Guest data replaced locally from backup. Pre-restore safety copy downloaded.',
+          safetyRes.ok
+            ? 'Guest data replaced locally from backup. Pre-restore safety copy saved.'
+            : 'Guest data replaced locally from backup (safety copy was cancelled or skipped).',
           'success',
           {
             label: 'Rollback',
@@ -267,17 +283,20 @@ export const BackupRestoreCard: React.FC = () => {
 
       // Guest Mode local merge
       const safetyPayload = buildSanitizedBackupPayload(data, 'device_local');
-      downloadTextFile(
-        `PaisaBachao_PRE_RESTORE_SAFETY_${Date.now()}.json`,
-        JSON.stringify(safetyPayload, null, 2),
-        'application/json',
-      );
+      const safetyRes = await exportTextFile({
+        fileName: `PaisaBachao_PRE_RESTORE_SAFETY_${Date.now()}.json`,
+        content: JSON.stringify(safetyPayload, null, 2),
+        mimeType: 'application/json',
+        action: 'save',
+      });
       const nextState = mergeBackupIntoState(data, pendingRestore.payload.data);
       const prevSnapshot = restoreAppDataSnapshot(nextState);
       setPendingRestore(null);
       setRestorePassphrase('');
       pushToast(
-        'Backup merged locally (duplicates skipped). Pre-restore safety copy downloaded.',
+        safetyRes.ok
+          ? 'Backup merged locally (duplicates skipped). Pre-restore safety copy saved.'
+          : 'Backup merged locally (duplicates skipped).',
         'success',
         {
           label: 'Rollback',

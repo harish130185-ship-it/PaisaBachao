@@ -680,7 +680,13 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                 <div className="grid gap-2.5 sm:grid-cols-2">
                   <div>
                     <label htmlFor="sheet-income-source" className="mb-1 block text-xs font-semibold text-[var(--pb-text-secondary)]">
-                      {lang === 'hi' ? 'आय का स्रोत' : lang === 'hg' ? 'Income kahan se aayi?' : 'Income Source'}
+                      {lang === 'hi'
+                        ? 'आय का स्रोत'
+                        : lang === 'gu'
+                          ? 'આવકનો સ્ત્રોત'
+                          : lang === 'hg'
+                            ? 'Income kahan se aayi?'
+                            : 'Income Source'}
                     </label>
                     <input
                       id="sheet-income-source"
@@ -754,6 +760,47 @@ export const QuickExpenseSheet: React.FC<QuickExpenseSheetProps> = ({
                         </button>
                       ) : null}
                     </div>
+                    {!quickCategories.includes(category) ? (() => {
+                      const SelectedIcon = getCategoryIcon(category);
+                      return (
+                        <div
+                          data-testid="sheet-selected-nonfav-category"
+                          className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border-2 border-[#087F5B] bg-[#E8F8F0] px-2.5 py-1.5 text-[#065F46] dark:bg-emerald-950/60 dark:text-emerald-200"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${getCategoryAccentClass(category)}`}
+                            >
+                              <SelectedIcon className="h-4 w-4" aria-hidden="true" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-[10px] font-bold uppercase opacity-80">
+                                {lang === 'hi'
+                                  ? 'चुनी हुई श्रेणी'
+                                  : lang === 'gu'
+                                    ? 'પસંદ કરેલ શ્રેણી'
+                                    : lang === 'hg'
+                                      ? 'Selected category'
+                                      : 'Selected'}
+                              </div>
+                              <div className="truncate text-xs font-extrabold">
+                                {getCategoryLabel(category, lang)}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <CheckCircle2 className="h-4 w-4 text-[#087F5B] dark:text-emerald-300" aria-hidden="true" />
+                            <button
+                              type="button"
+                              onClick={() => setAllCatsOpen(true)}
+                              className="rounded-lg border border-current/30 bg-white/80 px-2 py-1 text-[11px] font-bold hover:bg-white dark:bg-slate-900/60"
+                            >
+                              {lang === 'hi' ? 'बदलें' : lang === 'gu' ? 'બદલો' : lang === 'hg' ? 'Change' : 'Change'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })() : null}
                     <div className="grid grid-cols-4 gap-1.5 min-[430px]:grid-cols-5">
                       {quickCategories.map((catName) => {
                         const active = category === catName;

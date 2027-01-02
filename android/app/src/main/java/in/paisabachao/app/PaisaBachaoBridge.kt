@@ -27,7 +27,47 @@ class PaisaBachaoBridge(
     private val isNativeGoogleAuthAvailable: () -> Boolean = { false },
     private val isNativeGoogleAuthConfigured: () -> Boolean = { false },
     private val isNativeAppUpdateAvailable: () -> Boolean = { false },
+    private val onSaveOrShareFile: (String, String, String, String, String) -> Boolean = { _, _, _, _, _ -> false },
+    private val onExportPdfFromReport: (String, String, String, String) -> Boolean = { _, _, _, _ -> false },
+    private val onPrintHtmlDocument: (String, String) -> Boolean = { _, _ -> false },
+    private val onShareText: (String, String) -> Boolean = { _, _ -> false },
 ) {
+    @JavascriptInterface
+    fun saveOrShareFileBase64(
+        requestId: String?,
+        fileName: String?,
+        mimeType: String?,
+        base64Data: String?,
+        action: String?,
+    ): Boolean = onSaveOrShareFile(
+        requestId?.trim().orEmpty(),
+        fileName?.trim().orEmpty(),
+        mimeType?.trim().orEmpty(),
+        base64Data.orEmpty(),
+        action?.trim().orEmpty().ifEmpty { "save" },
+    )
+
+    @JavascriptInterface
+    fun exportPdfFromReport(
+        requestId: String?,
+        fileName: String?,
+        reportJson: String?,
+        action: String?,
+    ): Boolean = onExportPdfFromReport(
+        requestId?.trim().orEmpty(),
+        fileName?.trim().orEmpty(),
+        reportJson.orEmpty(),
+        action?.trim().orEmpty().ifEmpty { "save" },
+    )
+
+    @JavascriptInterface
+    fun printHtmlDocument(jobName: String?, html: String?): Boolean =
+        onPrintHtmlDocument(jobName?.trim().orEmpty(), html.orEmpty())
+
+    @JavascriptInterface
+    fun shareText(title: String?, text: String?): Boolean =
+        onShareText(title?.trim().orEmpty(), text.orEmpty())
+
     @JavascriptInterface
     fun isNativeVoiceAvailable(): Boolean = isVoiceAvailable()
 

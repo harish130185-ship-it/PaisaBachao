@@ -4,6 +4,9 @@ import {
   AlertTriangle,
   BarChart3,
   Download,
+  FileDown,
+  FileSpreadsheet,
+  Lock,
   Pencil,
   Plus,
   Printer,
@@ -31,14 +34,23 @@ import { fromPaise, toPaise } from '@/lib/finance';
 import {
   compareExpensesLatestFirst,
   currentMonthPrefix,
-  downloadTextFile,
   formatExpenseTime,
   formatIndianDate,
   formatMoney,
   formatShortIndianDate,
   todayIso,
 } from '@/lib/format';
-import { buildReconciledReportExport, getMonthDateRange } from '@/lib/reportExports';
+import { exportTextFile } from '@/lib/fileExport';
+import { exportReportPdfFile, printReportDocument, type PrintableReportModel } from '@/lib/pdfExport';
+import {
+  buildReconciledReportExport,
+  buildSafeExportSlug,
+  getMonthDateRange,
+  matchesExpenseCategoryFilter,
+  type ReportCategoryFilterState,
+} from '@/lib/reportExports';
+import { exportXlsxFile } from '@/lib/xlsxExport';
+import { isLinkedUdharExpense } from '@/lib/udharAccounting';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
 import { PAYMENT_METHODS, type ExpenseEntry, type IncomeEntry, type PaymentMethod } from '@/types/domain';
 
@@ -146,20 +158,34 @@ export const ExpensesPage: React.FC = () => {
     return undefined;
   }, [searchOpen]);
 
-  // Filters
+  // Explicit filters (null = no filter; NEVER use magic string "ALL" so a custom category named "ALL" works safely)
   const [period, setPeriod] = useState<ReportPeriod>('monthly');
   const [searchTerm, setSearchTerm] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
-  const [memberFilter, setMemberFilter] = useState('ALL');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState<PaymentMethod | null>(null);
+  const [memberFilter, setMemberFilter] = useState<string | null>(null);
+
+  const selectedCategoryObj = useMemo(
+    () => (selectedCategoryId ? data.categories.find((c) => c.id === selectedCategoryId) ?? null : null),
+    [selectedCategoryId, data.categories],
+  );
+  const activeCategoryFilterState: ReportCategoryFilterState = selectedCategoryObj
+    ? { mode: 'specific', categoryId: selectedCategoryObj.id, categoryName: selectedCategoryObj.name }
+    : { mode: 'all_categories' };
 
   const isEasyMode = Boolean(data.profile.easyMode);
   const hasActiveFilters =
-    Boolean(searchTerm.trim()) || categoryFilter !== 'ALL' || memberFilter !== 'ALL' || period !== 'monthly';
+    Boolean(searchTerm.trim()) ||
+    selectedCategoryObj !== null ||
+    paymentMethodFilter !== null ||
+    memberFilter !== null ||
+    period !== 'monthly';
 
   const clearFilters = () => {
     setSearchTerm('');
-    setCategoryFilter('ALL');
-    setMemberFilter('ALL');
+    setSelectedCategoryId(null);
+    setPaymentMethodFilter(null);
+    setMemberFilter(null);
     setPeriod('all');
     setVisibleLimit(PAGE_SIZE);
   };
@@ -263,8 +289,16 @@ export const ExpensesPage: React.FC = () => {
         if (period === 'weekly' && (e.date < weekAgo || e.date > today)) return false;
         if (period === 'monthly' && !e.date.startsWith(monthPrefix)) return false;
         if (period === 'yearly' && !e.date.startsWith(yearPrefix)) return false;
-        if (categoryFilter !== 'ALL' && e.category !== categoryFilter) return false;
-        if (memberFilter !== 'ALL' && e.memberLabel !== memberFilter) return false;
+        if (
+          activeCategoryFilterState.mode === 'specific' &&
+          !matchesExpenseCategoryFilter(e, activeCategoryFilterState, data.categories)
+        ) {
+          return false;
+        }
+        if (paymentMethodFilter !== null && (e.paymentMethod ?? 'other') !== paymentMethodFilter) {
+          return false;
+        }
+        if (memberFilter !== null && e.memberLabel !== memberFilter) return false;
         if (searchTerm.trim()) {
           const q = searchTerm.trim().toLowerCase();
           if (
@@ -279,11 +313,12 @@ export const ExpensesPage: React.FC = () => {
         return true;
       })
       .sort((a, b) => compareExpensesLatestFirst(a, b, tz));
-  }, [data.expenses, period, today, monthPrefix, categoryFilter, memberFilter, searchTerm, tz]);
+  }, [data.expenses, data.categories, period, today, monthPrefix, activeCategoryFilterState, paymentMethodFilter, memberFilter, searchTerm, tz]);
 
   const visibleExpenses = filteredExpenses.slice(0, visibleLimit);
 
-  // Integer-paise net spending (refunds subtract; transfers, goal contributions, Udhar & CC payments excluded)
+  // Integer-paise SIGNED net spending (refunds subtract; negative = refund credit surplus;
+  // transfers, goal contributions, Udhar & CC payments excluded).
   const periodTotal = useMemo(() => {
     let netPaise = 0;
     for (const e of filteredExpenses) {
@@ -301,7 +336,7 @@ export const ExpensesPage: React.FC = () => {
       if (tx === 'refund') netPaise -= toPaise(e.amount);
       else netPaise += toPaise(e.amount);
     }
-    return fromPaise(Math.max(0, netPaise));
+    return fromPaise(netPaise);
   }, [filteredExpenses]);
 
   const currentMonthExpenses = data.expenses.filter(
@@ -323,7 +358,7 @@ export const ExpensesPage: React.FC = () => {
     return rupeeMap;
   }, [currentMonthExpenses]);
 
-  const handleExportCsv = () => {
+  const buildExpensesExportBundle = () => {
     const dt = new Date(`${today}T12:00:00Z`);
     dt.setUTCDate(dt.getUTCDate() - 6);
     const weekAgo = dt.toISOString().slice(0, 10);
@@ -340,10 +375,14 @@ export const ExpensesPage: React.FC = () => {
               : { startDate: '1970-01-01', endDate: '2099-12-31' };
 
     const isFiltered =
-      categoryFilter !== 'ALL' || memberFilter !== 'ALL' || Boolean(searchTerm.trim());
+      selectedCategoryObj !== null ||
+      paymentMethodFilter !== null ||
+      memberFilter !== null ||
+      Boolean(searchTerm.trim());
     const activeFilterLabel = [
-      categoryFilter !== 'ALL' ? `Category: ${categoryFilter}` : null,
-      memberFilter !== 'ALL' ? `Member: ${memberFilter}` : null,
+      selectedCategoryObj ? `Category: ${selectedCategoryObj.name}` : null,
+      paymentMethodFilter ? `Payment: ${getPaymentMethodLabel(paymentMethodFilter, lang)}` : null,
+      memberFilter ? `Member: ${memberFilter}` : null,
       searchTerm.trim() ? `Search: ${searchTerm.trim()}` : null,
     ]
       .filter(Boolean)
@@ -352,29 +391,102 @@ export const ExpensesPage: React.FC = () => {
     const bundle = buildReconciledReportExport({
       startDate,
       endDate,
-      expenses: filteredExpenses,
+      expenses: data.expenses,
       incomes: isFiltered ? [] : data.incomes,
       goals: isFiltered ? [] : data.goals,
+      categories: data.categories,
       budgetAmount: !isFiltered && period === 'monthly' ? data.profile.monthlyBudget : null,
-      categoryFilter: categoryFilter !== 'ALL' ? categoryFilter : null,
+      categoryFilterState: activeCategoryFilterState,
+      paymentMethodFilter,
+      memberFilter,
+      searchTerm: searchTerm.trim() || null,
       filteredMode: isFiltered,
       filterLabel: activeFilterLabel || null,
       timeZone: tz,
     });
     const suffix = isFiltered
-      ? `-${categoryFilter !== 'ALL' ? categoryFilter.toLowerCase().replace(/[^a-z0-9]+/g, '-') : 'filtered'}`
+      ? `-${buildSafeExportSlug(selectedCategoryObj ? selectedCategoryObj.name : 'filtered', 'filtered')}`
       : '';
-    downloadTextFile(
-      `${buildBrandExportPrefix(brand)}-transactions-${period}${suffix}-${today}.csv`,
-      bundle.csvText,
-      'text/csv;charset=utf-8;',
+    return { bundle, startDate, endDate, isFiltered, activeFilterLabel, suffix };
+  };
+
+  const buildExpensesPrintModel = (): PrintableReportModel => {
+    const { bundle, startDate, endDate, activeFilterLabel } = buildExpensesExportBundle();
+    return {
+      brandName: brand.displayName,
+      title: t(lang, 'expenses'),
+      dateRangeLabel: period === 'all' ? 'All Dates' : `${formatIndianDate(startDate, tz)} – ${formatIndianDate(endDate, tz)}`,
+      startDate,
+      endDate,
+      generatedAtLabel: formatIndianDate(today, tz),
+      filterLabel: activeFilterLabel || null,
+      currency,
+      lang,
+      bundle,
+    };
+  };
+
+  const handleExportCsv = async () => {
+    const { bundle, isFiltered, suffix } = buildExpensesExportBundle();
+    const res = await exportTextFile({
+      fileName: `${buildBrandExportPrefix(brand)}-transactions-${period}${suffix}-${today}.csv`,
+      content: bundle.csvText,
+      mimeType: 'text/csv;charset=utf-8;',
+      action: 'save',
+      addUtf8Bom: true,
+    });
+    if (res.ok) {
+      pushToast(
+        isFiltered
+          ? 'Filtered CSV exported (selected records only; income & unrelated entries excluded).'
+          : 'Reconciled CSV report exported.',
+        'success',
+      );
+    } else if (!res.cancelled) {
+      pushToast(res.error || 'Could not export CSV.', 'error');
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    const { bundle, isFiltered, suffix } = buildExpensesExportBundle();
+    const sheetTitle = selectedCategoryObj ? selectedCategoryObj.name : 'Transactions';
+    const res = await exportXlsxFile(
+      `${buildBrandExportPrefix(brand)}-transactions-${period}${suffix}-${today}.xlsx`,
+      sheetTitle,
+      bundle.xlsxRows,
+      'save',
     );
-    pushToast(
-      isFiltered
-        ? 'Filtered CSV downloaded (selected records only; income & unrelated entries excluded).'
-        : 'Reconciled CSV report (income, expenses, refunds & summary) downloaded.',
-      'success',
-    );
+    if (res.ok) {
+      pushToast(
+        isFiltered
+          ? 'Filtered Excel (.xlsx) exported.'
+          : 'Reconciled Excel (.xlsx) exported.',
+        'success',
+      );
+    } else if (!res.cancelled) {
+      pushToast(res.error || 'Could not export Excel file.', 'error');
+    }
+  };
+
+  const handleExportPdf = async () => {
+    const { suffix } = buildExpensesExportBundle();
+    const res = await exportReportPdfFile({
+      fileName: `${buildBrandExportPrefix(brand)}-transactions-${period}${suffix}-${today}.pdf`,
+      model: buildExpensesPrintModel(),
+      action: 'save',
+    });
+    if (res.ok) {
+      pushToast('PDF exported successfully.', 'success');
+    } else if (!res.cancelled) {
+      pushToast(res.error || 'Could not generate PDF.', 'error');
+    }
+  };
+
+  const handlePrint = async () => {
+    const res = await printReportDocument(buildExpensesPrintModel());
+    if (!res.ok) {
+      pushToast(res.error || 'Could not open print preview.', 'error');
+    }
   };
 
   return (
@@ -406,13 +518,13 @@ export const ExpensesPage: React.FC = () => {
                   aria-label="Filter transactions"
                   aria-expanded={filterOpen}
                   className={`relative inline-flex h-11 w-11 items-center justify-center rounded-xl border transition-colors ${
-                    filterOpen || categoryFilter !== 'ALL' || memberFilter !== 'ALL' || period !== 'monthly'
+                    filterOpen || selectedCategoryObj !== null || paymentMethodFilter !== null || memberFilter !== null || period !== 'monthly'
                       ? 'border-[var(--pb-primary)] bg-[var(--pb-primary-light)] text-[var(--pb-primary-text)]'
                       : 'border-[var(--pb-border)] bg-[var(--pb-surface)] text-[var(--pb-text-primary)] hover:bg-[var(--pb-surface-muted)]'
                   }`}
                 >
                   <SlidersHorizontal className="h-[18px] w-[18px]" aria-hidden="true" />
-                  {categoryFilter !== 'ALL' || memberFilter !== 'ALL' || period !== 'monthly' ? (
+                  {selectedCategoryObj !== null || paymentMethodFilter !== null || memberFilter !== null || period !== 'monthly' ? (
                     <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[var(--pb-primary)]" aria-hidden="true" />
                   ) : null}
                 </button>
@@ -484,8 +596,16 @@ export const ExpensesPage: React.FC = () => {
 
           {sectionTab === 'expenses' ? (
             <div className="hidden sm:flex shrink-0 items-center gap-2 text-xs text-[var(--pb-text-secondary)]">
-              <span className="font-bold text-[var(--pb-text-primary)] tabular-nums">
-                {formatMoney(periodTotal, currency)}
+              <span
+                className={`font-bold tabular-nums ${
+                  periodTotal < 0
+                    ? 'text-[#087F5B] dark:text-emerald-300'
+                    : 'text-[var(--pb-text-primary)]'
+                }`}
+              >
+                {periodTotal < 0
+                  ? `−${formatMoney(Math.abs(periodTotal), currency)}`
+                  : formatMoney(periodTotal, currency)}
               </span>
               <span>· {filteredExpenses.length}</span>
             </div>
@@ -548,27 +668,42 @@ export const ExpensesPage: React.FC = () => {
                     </button>
                   ))}
                 </div>
-                <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid gap-2 sm:grid-cols-3">
                   <select
                     aria-label="Filter by category"
-                    value={categoryFilter}
-                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    value={selectedCategoryId ?? ''}
+                    onChange={(e) => setSelectedCategoryId(e.target.value ? e.target.value : null)}
                     className="pb-input"
                   >
-                    <option value="ALL">All categories</option>
+                    <option value="">All categories</option>
                     {data.categories.map((c) => (
-                      <option key={c.id} value={c.name}>
+                      <option key={c.id} value={c.id}>
                         {getCategoryLabel(c.name, lang)}
                       </option>
                     ))}
                   </select>
                   <select
-                    aria-label="Filter by family member"
-                    value={memberFilter}
-                    onChange={(e) => setMemberFilter(e.target.value)}
+                    aria-label="Filter by payment method"
+                    value={paymentMethodFilter ?? ''}
+                    onChange={(e) =>
+                      setPaymentMethodFilter(e.target.value ? (e.target.value as PaymentMethod) : null)
+                    }
                     className="pb-input"
                   >
-                    <option value="ALL">All family members</option>
+                    <option value="">All payment methods</option>
+                    {PAYMENT_METHODS.map((pm) => (
+                      <option key={pm.id} value={pm.id}>
+                        {getPaymentMethodLabel(pm.id, lang)}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Filter by family member"
+                    value={memberFilter ?? ''}
+                    onChange={(e) => setMemberFilter(e.target.value ? e.target.value : null)}
+                    className="pb-input"
+                  >
+                    <option value="">All family members</option>
                     {data.localFamilyLabels.map((m) => (
                       <option key={m} value={m}>
                         {m}
@@ -581,10 +716,16 @@ export const ExpensesPage: React.FC = () => {
                     <Link to="/app/reports" className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
                       <BarChart3 className="h-3.5 w-3.5 text-[var(--pb-primary-text)]" /> {t(lang, 'reports')}
                     </Link>
-                    <button type="button" onClick={handleExportCsv} className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
+                    <button type="button" onClick={() => void handleExportXlsx()} className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
+                      <FileSpreadsheet className="h-3.5 w-3.5" /> XLSX
+                    </button>
+                    <button type="button" onClick={() => void handleExportCsv()} className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
                       <Download className="h-3.5 w-3.5" /> CSV
                     </button>
-                    <button type="button" onClick={() => window.print()} className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
+                    <button type="button" onClick={() => void handleExportPdf()} className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
+                      <FileDown className="h-3.5 w-3.5" /> PDF
+                    </button>
+                    <button type="button" onClick={() => void handlePrint()} className="pb-btn-secondary min-h-[38px] px-2.5 text-xs">
                       <Printer className="h-3.5 w-3.5" /> Print
                     </button>
                   </div>
@@ -605,8 +746,16 @@ export const ExpensesPage: React.FC = () => {
             <div className={`pb-card ${isEasyMode ? 'p-3.5 sm:p-5 space-y-3' : 'px-1.5 py-1.5 sm:p-4 space-y-1.5'}`}>
               <div className="flex items-center justify-between gap-2 px-1 sm:hidden text-[12px] text-[var(--pb-text-secondary)]">
                 <span className="capitalize">{period} · {filteredExpenses.length} entries</span>
-                <span className="font-bold text-[var(--pb-text-primary)] tabular-nums">
-                  {formatMoney(periodTotal, currency)}
+                <span
+                  className={`font-bold tabular-nums ${
+                    periodTotal < 0
+                      ? 'text-[#087F5B] dark:text-emerald-300'
+                      : 'text-[var(--pb-text-primary)]'
+                  }`}
+                >
+                  {periodTotal < 0
+                    ? `−${formatMoney(Math.abs(periodTotal), currency)}`
+                    : formatMoney(periodTotal, currency)}
                 </span>
               </div>
 
@@ -733,25 +882,37 @@ export const ExpensesPage: React.FC = () => {
                               ) : null}
                             </button>
                             <div className="no-print flex items-center justify-end gap-1 border-t border-[var(--pb-border)] pt-2">
-                              <button
-                                type="button"
-                                onClick={() => startEdit(exp)}
-                                aria-label={`Edit ${exp.description}`}
-                                className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--pb-border)] px-3 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
-                              >
-                                <Pencil className="h-4 w-4" aria-hidden="true" />
-                                <span>{t(lang, 'editBtn')}</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={deletingId === exp.id}
-                                onClick={() => setPendingDeleteExpense(exp)}
-                                aria-label={`Delete ${exp.description}`}
-                                className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-red-200 px-3 text-sm font-semibold text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:hover:bg-red-950/40"
-                              >
-                                <Trash2 className="h-4 w-4" aria-hidden="true" />
-                                <span>{t(lang, 'deleteBtn')}</span>
-                              </button>
+                              {isLinkedUdharExpense(exp) ? (
+                                <Link
+                                  to="/app/accounts?tab=udhar"
+                                  className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+                                >
+                                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>{t(lang, 'manageInUdharBtn')}</span>
+                                </Link>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => startEdit(exp)}
+                                    aria-label={`Edit ${exp.description}`}
+                                    className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--pb-border)] px-3 text-sm font-semibold hover:bg-[var(--pb-surface-muted)]"
+                                  >
+                                    <Pencil className="h-4 w-4" aria-hidden="true" />
+                                    <span>{t(lang, 'editBtn')}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingId === exp.id}
+                                    onClick={() => setPendingDeleteExpense(exp)}
+                                    aria-label={`Delete ${exp.description}`}
+                                    className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-red-200 px-3 text-sm font-semibold text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:hover:bg-red-950/40"
+                                  >
+                                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                                    <span>{t(lang, 'deleteBtn')}</span>
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </li>
                         );
@@ -792,23 +953,37 @@ export const ExpensesPage: React.FC = () => {
                           </button>
 
                           <div className="no-print flex shrink-0 items-center">
-                            <button
-                              type="button"
-                              onClick={() => startEdit(exp)}
-                              aria-label={`Edit ${exp.description}`}
-                              className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
-                            >
-                              <Pencil className="h-4 w-4" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={deletingId === exp.id}
-                              onClick={() => setPendingDeleteExpense(exp)}
-                              aria-label={`Delete ${exp.description}`}
-                              className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
-                            >
-                              <Trash2 className="h-4 w-4" aria-hidden="true" />
-                            </button>
+                            {isLinkedUdharExpense(exp) ? (
+                              <Link
+                                to="/app/accounts?tab=udhar"
+                                aria-label={t(lang, 'manageInUdharBtn')}
+                                title={t(lang, 'udharProtectedNotice')}
+                                className="inline-flex h-[44px] items-center gap-1 rounded-lg px-2 text-[11px] font-bold text-amber-800 hover:bg-amber-50 dark:text-amber-200 dark:hover:bg-amber-950/40"
+                              >
+                                <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <span>Udhar</span>
+                              </Link>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => startEdit(exp)}
+                                  aria-label={`Edit ${exp.description}`}
+                                  className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+                                >
+                                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingId === exp.id}
+                                  onClick={() => setPendingDeleteExpense(exp)}
+                                  aria-label={`Delete ${exp.description}`}
+                                  className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
+                                >
+                                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </li>
                       );
@@ -887,23 +1062,36 @@ export const ExpensesPage: React.FC = () => {
                                 className="no-print py-1 pl-3 text-right whitespace-nowrap"
                                 onClick={(e) => e.stopPropagation()}
                               >
-                                <button
-                                  type="button"
-                                  onClick={() => startEdit(exp)}
-                                  aria-label={`Edit ${exp.description}`}
-                                  className="mr-0.5 inline-flex h-[44px] w-[44px] items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
-                                >
-                                  <Pencil className="h-4 w-4" aria-hidden="true" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={deletingId === exp.id}
-                                  onClick={() => setPendingDeleteExpense(exp)}
-                                  aria-label={`Delete ${exp.description}`}
-                                  className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-lg text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
-                                >
-                                  <Trash2 className="h-4 w-4" aria-hidden="true" />
-                                </button>
+                                {isLinkedUdharExpense(exp) ? (
+                                  <Link
+                                    to="/app/accounts?tab=udhar"
+                                    title={t(lang, 'udharProtectedNotice')}
+                                    className="inline-flex h-9 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-xs font-bold text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+                                  >
+                                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                                    Udhar Khata
+                                  </Link>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => startEdit(exp)}
+                                      aria-label={`Edit ${exp.description}`}
+                                      className="mr-0.5 inline-flex h-[44px] w-[44px] items-center justify-center rounded-lg text-[var(--pb-text-secondary)] hover:bg-[var(--pb-surface-muted)]"
+                                    >
+                                      <Pencil className="h-4 w-4" aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={deletingId === exp.id}
+                                      onClick={() => setPendingDeleteExpense(exp)}
+                                      aria-label={`Delete ${exp.description}`}
+                                      className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-lg text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:hover:bg-red-950/40"
+                                    >
+                                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                                    </button>
+                                  </>
+                                )}
                               </td>
                             </tr>
                           );

@@ -1,8 +1,10 @@
 import React, { useRef } from 'react';
-import { Pencil, Trash2, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Lock, Pencil, Trash2, X } from 'lucide-react';
 import { useAccessibleDialog } from '@/components/common/useAccessibleDialog';
 import { formatExpenseTime, formatIndianDate, formatMoney } from '@/lib/format';
 import { getCategoryLabel, getPaymentMethodLabel, t } from '@/lib/i18n';
+import { isLinkedUdharExpense } from '@/lib/udharAccounting';
 import type { CurrencyCode, ExpenseEntry, LanguageCode } from '@/types/domain';
 
 interface ExpenseRowDetailSheetProps {
@@ -37,6 +39,7 @@ export const ExpenseRowDetailSheet: React.FC<ExpenseRowDetailSheetProps> = ({
 
   const tx = expense.transactionType ?? 'expense';
   const isRefund = tx === 'refund';
+  const isUdharLinked = isLinkedUdharExpense(expense);
   const isTransfer = tx === 'transfer' || tx === 'cc_payment';
   const isNonSpend =
     isTransfer || tx === 'goal_contribution' || tx === 'loan_given' || tx === 'loan_received' || tx === 'loan_repayment';
@@ -176,31 +179,47 @@ export const ExpenseRowDetailSheet: React.FC<ExpenseRowDetailSheetProps> = ({
           ) : null}
         </dl>
 
-        <div className="flex gap-2 pt-2">
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onEdit(expense);
-            }}
-            className="pb-btn-secondary flex-1"
-          >
-            <Pencil className="h-4 w-4" aria-hidden="true" />
-            {t(lang, 'editBtn')}
-          </button>
-          <button
-            type="button"
-            disabled={deleting}
-            onClick={() => {
-              onClose();
-              onDelete(expense);
-            }}
-            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[var(--pb-radius-btn)] border border-red-200 px-3 text-sm font-bold text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:hover:bg-red-950/40"
-          >
-            <Trash2 className="h-4 w-4" />
-            {t(lang, 'deleteBtn')}
-          </button>
-        </div>
+        {isUdharLinked ? (
+          <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/80 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+            <div className="flex items-center gap-1.5 font-bold">
+              <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{t(lang, 'udharProtectedNotice')}</span>
+            </div>
+            <Link
+              to="/app/accounts?tab=udhar"
+              onClick={onClose}
+              className="pb-btn-primary w-full text-xs"
+            >
+              {t(lang, 'manageInUdharBtn')}
+            </Link>
+          </div>
+        ) : (
+          <div className="flex gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onEdit(expense);
+              }}
+              className="pb-btn-secondary flex-1"
+            >
+              <Pencil className="h-4 w-4" aria-hidden="true" />
+              {t(lang, 'editBtn')}
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => {
+                onClose();
+                onDelete(expense);
+              }}
+              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[var(--pb-radius-btn)] border border-red-200 px-3 text-sm font-bold text-[#C2413B] hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:hover:bg-red-950/40"
+            >
+              <Trash2 className="h-4 w-4" />
+              {t(lang, 'deleteBtn')}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

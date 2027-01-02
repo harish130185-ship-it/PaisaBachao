@@ -80,6 +80,17 @@
             </intent-filter>
         </service>
 
+        <!-- Least-privilege FileProvider exposing ONLY cacheDir/exports/ for Save/Share intents -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- Local bill/EMI reminder alarm receiver (no Firebase, no exact alarm permission) -->
         <receiver
             android:name=".BillReminderReceiver"

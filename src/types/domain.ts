@@ -290,6 +290,7 @@ export interface ExpenseEntry {
   description: string;
   amount: number;
   category: string;
+  categoryId?: string | null;
   memberLabel: string;
   date: string;
   visibility: 'private' | 'family';

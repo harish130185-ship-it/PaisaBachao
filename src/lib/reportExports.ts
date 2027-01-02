@@ -1,5 +1,18 @@
-import type { ExpenseEntry, IncomeEntry, SavingsGoal } from '@/types/domain';
-import { computeDateRangeSummary, fromPaise, getDaysInMonth, toPaise } from './finance';
+import type {
+  ExpenseCategory,
+  ExpenseEntry,
+  IncomeEntry,
+  PaymentMethod,
+  SavingsGoal,
+} from '@/types/domain';
+import {
+  computeDateRangeSummary,
+  fromPaise,
+  getDaysInMonth,
+  toPaise,
+  type CategoryBreakdownItem,
+  type PaymentMethodBreakdownItem,
+} from './finance';
 import { csvEscape } from './format';
 import type { XlsxCell } from './xlsxExport';
 
@@ -10,6 +23,14 @@ export function getMonthDateRange(monthPrefix: string): { startDate: string; end
     endDate: `${monthPrefix}-${String(days).padStart(2, '0')}`,
   };
 }
+
+/**
+ * Explicit category filter state — NEVER uses magic text sentinel like "ALL"
+ * so a custom category literally named "ALL" can never bypass filtering.
+ */
+export type ReportCategoryFilterState =
+  | { mode: 'all_categories' }
+  | { mode: 'specific'; categoryId?: string | null; categoryName: string };
 
 export interface ReconciledExportRow {
   date: string;
@@ -32,11 +53,16 @@ export interface ReconciledReportExport {
   rows: ReconciledExportRow[];
   filteredMode: boolean;
   filterLabel: string | null;
+  categoryTotals: CategoryBreakdownItem[];
+  paymentMethodTotals: PaymentMethodBreakdownItem[];
+  incomes: IncomeEntry[];
+  filteredExpenses: ExpenseEntry[];
   summary: {
     totalIncome: number;
     grossExpenses: number;
     refundsTotal: number;
     netExpenses: number;
+    spendingLimitUsed: number;
     netSavings: number;
     transfersTotal: number;
     ccPaymentsTotal: number;
@@ -74,11 +100,50 @@ function csvNumberCell(val: number): string {
 }
 
 /**
- * Builds reconciled CSV + XLSX report exports that:
- * - Include both income and expense/refund/transfer/Udhar/CC-payment rows
- * - Preserve transaction type
- * - Provide both explicit Inflow/Outflow columns AND SignedAmount so refunds
- *   and income reconcile exactly to on-screen totals
+ * Matches an expense strictly against an explicit category filter state.
+ * - When `categoryId` is set on the filter AND the expense carries a `categoryId`,
+ *   matches strictly by ID (protecting duplicate category names).
+ * - When the category has a duplicate name across `allCategories`, refuses to leak
+ *   rows that explicitly carry a different `categoryId`.
+ * - Falls back to trimmed case-insensitive name match only for legacy rows lacking `categoryId`.
+ */
+export function matchesExpenseCategoryFilter(
+  expense: Pick<ExpenseEntry, 'category' | 'categoryId'>,
+  filter: Extract<ReportCategoryFilterState, { mode: 'specific' }>,
+  allCategories?: ExpenseCategory[],
+): boolean {
+  const filterId = filter.categoryId?.trim() || null;
+  const expId = expense.categoryId?.trim() || null;
+
+  if (filterId && expId) {
+    return expId === filterId;
+  }
+
+  const targetName = filter.categoryName.trim().toLowerCase();
+  const expName = expense.category.trim().toLowerCase();
+  if (!targetName || expName !== targetName) {
+    return false;
+  }
+
+  // If filter targets a specific ID and multiple categories share this name,
+  // only match legacy rows with NO categoryId when the target is the sole matching row or matches ID.
+  if (filterId && allCategories && allCategories.length > 0) {
+    const dupCount = allCategories.filter(
+      (c) => c.name.trim().toLowerCase() === targetName,
+    ).length;
+    if (dupCount > 1 && expId !== filterId) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Builds reconciled CSV + XLSX + Print/PDF/JSON report exports that:
+ * - Use explicit category filter state / category ID (custom category "ALL" NEVER bypasses filter)
+ * - Preserve signed net expense and cash flow for refund-only / refund-heavy periods
+ * - Track zero-floored `spendingLimitUsed` separately from actual cash flow
+ * - Include both income and expense/refund/transfer/Udhar/CC-payment rows in full exports
  * - Never count Udhar or internal transfers as spending
  */
 export function buildReconciledReportExport(params: {
@@ -87,9 +152,16 @@ export function buildReconciledReportExport(params: {
   expenses: ExpenseEntry[];
   incomes: IncomeEntry[];
   goals?: SavingsGoal[];
+  categories?: ExpenseCategory[];
   budgetAmount?: number | null;
   timeZone?: string;
+  /** Preferred explicit filter state (never interprets category name "ALL" as wildcard). */
+  categoryFilterState?: ReportCategoryFilterState | null;
+  /** Legacy literal category filter string — ANY non-empty string filters literally (even "ALL"). */
   categoryFilter?: string | null;
+  paymentMethodFilter?: PaymentMethod | null;
+  memberFilter?: string | null;
+  searchTerm?: string | null;
   filteredMode?: boolean;
   filterLabel?: string | null;
 }): ReconciledReportExport {
@@ -99,22 +171,67 @@ export function buildReconciledReportExport(params: {
     expenses,
     incomes,
     goals = [],
+    categories,
     budgetAmount = null,
     timeZone,
+    categoryFilterState = null,
     categoryFilter = null,
+    paymentMethodFilter = null,
+    memberFilter = null,
+    searchTerm = null,
     filterLabel = null,
   } = params;
-  const activeCategoryFilter =
-    categoryFilter && categoryFilter !== 'ALL' ? categoryFilter.trim() : null;
-  const filteredMode = Boolean(params.filteredMode || activeCategoryFilter);
-  const resolvedFilterLabel =
-    filterLabel?.trim() || (activeCategoryFilter ? `Category: ${activeCategoryFilter}` : null);
 
-  const scopedExpenses = activeCategoryFilter
-    ? expenses.filter(
-        (e) => e.category.trim().toLowerCase() === activeCategoryFilter.toLowerCase(),
-      )
-    : expenses;
+  const resolvedCatFilter: ReportCategoryFilterState =
+    categoryFilterState !== null
+      ? categoryFilterState
+      : typeof categoryFilter === 'string' && categoryFilter.trim().length > 0
+        ? { mode: 'specific', categoryName: categoryFilter.trim() }
+        : { mode: 'all_categories' };
+
+  const activeCategoryFilter =
+    resolvedCatFilter.mode === 'specific' ? resolvedCatFilter : null;
+  const activeMethodFilter = paymentMethodFilter ?? null;
+  const activeMemberFilter = memberFilter?.trim() ? memberFilter.trim() : null;
+  const activeSearch = searchTerm?.trim() ? searchTerm.trim().toLowerCase() : null;
+
+  const filteredMode = Boolean(
+    params.filteredMode ||
+      activeCategoryFilter ||
+      activeMethodFilter ||
+      activeMemberFilter ||
+      activeSearch,
+  );
+
+  const labelParts: string[] = [];
+  if (filterLabel?.trim()) {
+    labelParts.push(filterLabel.trim());
+  } else {
+    if (activeCategoryFilter) labelParts.push(`Category: ${activeCategoryFilter.categoryName}`);
+    if (activeMethodFilter) labelParts.push(`Payment: ${activeMethodFilter.toUpperCase()}`);
+    if (activeMemberFilter) labelParts.push(`Member: ${activeMemberFilter}`);
+    if (activeSearch) labelParts.push(`Search: ${searchTerm!.trim()}`);
+  }
+  const resolvedFilterLabel = labelParts.length > 0 ? labelParts.join(' · ') : null;
+
+  const scopedExpenses = expenses.filter((e) => {
+    if (activeCategoryFilter && !matchesExpenseCategoryFilter(e, activeCategoryFilter, categories)) {
+      return false;
+    }
+    if (activeMethodFilter && (e.paymentMethod ?? 'other') !== activeMethodFilter) {
+      return false;
+    }
+    if (activeMemberFilter && (e.memberLabel ?? '').trim().toLowerCase() !== activeMemberFilter.toLowerCase()) {
+      return false;
+    }
+    if (activeSearch) {
+      const hay = `${e.description ?? ''} ${e.category ?? ''} ${e.memberLabel ?? ''} ${e.notes ?? ''} ${e.merchant ?? ''}`.toLowerCase();
+      if (!hay.includes(activeSearch)) return false;
+    }
+    return true;
+  });
+
+  // Never include unrelated income, goals, or account budget in filtered exports
   const scopedIncomes = filteredMode ? [] : incomes;
   const scopedGoals = filteredMode ? [] : goals;
   const scopedBudget = filteredMode ? null : budgetAmount;
@@ -204,6 +321,7 @@ export function buildReconciledReportExport(params: {
     grossExpenses: calc.grossExpenses,
     refundsTotal: calc.refundsTotal,
     netExpenses: calc.netExpenses,
+    spendingLimitUsed: calc.spendingLimitUsed,
     netSavings: filteredMode ? 0 : calc.netBalance,
     transfersTotal: calc.transfersTotal,
     ccPaymentsTotal: calc.ccPaymentsTotal,
@@ -225,14 +343,15 @@ export function buildReconciledReportExport(params: {
         ],
         ['Summary: Filtered Gross Expenses', summary.grossExpenses, 'Outflow before refunds'],
         ['Summary: Filtered Refunds', summary.refundsTotal, 'Reduces spending'],
-        ['Summary: Filtered Net Spending', summary.netExpenses, 'Gross Expenses minus Refunds'],
+        ['Summary: Filtered Net Spending', summary.netExpenses, 'Gross Expenses minus Refunds (signed)'],
       ]
     : [
-        ['Summary: Total Income', summary.totalIncome, 'Inflow from income rows'],
+        ['Summary: Total Income', summary.totalIncome, 'Actual income received in selected period'],
         ['Summary: Gross Expenses', summary.grossExpenses, 'Outflow before refunds'],
-        ['Summary: Refunds', summary.refundsTotal, 'Reduces spending'],
-        ['Summary: Net Spending', summary.netExpenses, 'Gross Expenses minus Refunds'],
-        ['Summary: Net Savings', summary.netSavings, 'Total Income minus Net Spending'],
+        ['Summary: Refunds', summary.refundsTotal, 'Reduces spending / adds cash surplus'],
+        ['Summary: Net Spending', summary.netExpenses, 'Gross Expenses minus Refunds (signed)'],
+        ['Summary: Spending Limit Used (Zero Floor)', summary.spendingLimitUsed, 'Non-negative floor for budget limits only'],
+        ['Summary: Net Savings', summary.netSavings, 'Actual Income minus signed Net Spending'],
         ['Summary: Transfers Excluded', summary.transfersTotal, 'Not counted as spending'],
         ['Summary: CC Bill Payments Excluded', summary.ccPaymentsTotal, 'Not counted as spending'],
         ['Summary: Udhar Given Excluded', summary.loansGivenTotal, 'Not counted as spending'],
@@ -243,7 +362,9 @@ export function buildReconciledReportExport(params: {
     summaryPairs.push([
       'Summary: Budget',
       scopedBudget,
-      budgetVariance < 0 ? `Over budget by ${Math.abs(budgetVariance).toFixed(2)}` : `Remaining ${budgetVariance.toFixed(2)}`,
+      budgetVariance < 0
+        ? `Over budget by ${Math.abs(budgetVariance).toFixed(2)}`
+        : `Remaining ${budgetVariance.toFixed(2)}`,
     ]);
   }
 
@@ -298,8 +419,65 @@ export function buildReconciledReportExport(params: {
     rows,
     filteredMode,
     filterLabel: resolvedFilterLabel,
+    categoryTotals: calc.categoryTotals,
+    paymentMethodTotals: calc.paymentMethodTotals,
+    incomes: matchingIncomes,
+    filteredExpenses: calc.filteredExpenses,
     summary,
     csvText: csvLines.join('\n'),
     xlsxRows,
   };
+}
+
+const SECRET_JSON_KEY_RE =
+  /(password|passwd|secret|token|refresh_?token|access_?token|api_?key|service_?role|authorization|private_?key|passphrase)/i;
+
+export function stripSecretsFromJson<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripSecretsFromJson(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SECRET_JSON_KEY_RE.test(k)) continue;
+      out[k] = stripSecretsFromJson(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export function buildReportJsonPayload(params: {
+  range: { startDate: string; endDate: string; label: string };
+  bundle: ReconciledReportExport;
+  netWorth?: number | null;
+}): Record<string, unknown> {
+  const { range, bundle, netWorth = null } = params;
+  return stripSecretsFromJson({
+    format: 'paisabachao-report-json',
+    schemaVersion: 2,
+    exportedAt: new Date().toISOString(),
+    scope: bundle.filteredMode ? 'filtered_report' : 'period_report',
+    filterLabel: bundle.filterLabel,
+    range,
+    summary: bundle.filteredMode
+      ? bundle.summary
+      : {
+          ...bundle.summary,
+          ...(netWorth !== null ? { netWorth } : {}),
+        },
+    categoryTotals: bundle.categoryTotals,
+    paymentMethodTotals: bundle.paymentMethodTotals,
+    incomes: bundle.filteredMode ? [] : bundle.incomes,
+    transactions: bundle.filteredExpenses,
+  });
+}
+
+export function buildSafeExportSlug(raw: string, fallback = 'export'): string {
+  const stripped = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0900-\u097F\u0A80-\u0AFF]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return (stripped || fallback).slice(0, 48);
 }

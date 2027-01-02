@@ -9,7 +9,7 @@ export const ToastContainer: React.FC = () => {
   return (
     <div
       aria-live="polite"
-      className="no-print fixed bottom-20 left-4 right-4 z-50 flex flex-col gap-2 sm:left-auto sm:right-4 sm:max-w-sm md:bottom-5"
+      className="no-print pointer-events-none fixed left-3 right-3 top-[calc(env(safe-area-inset-top,0px)+64px)] z-[80] flex flex-col gap-2 sm:left-auto sm:right-4 sm:max-w-sm"
     >
       {toasts.map((toast) => {
         const Icon =
@@ -20,41 +20,41 @@ export const ToastContainer: React.FC = () => {
               : Info;
         const color =
           toast.type === 'success'
-            ? 'border-emerald-200 bg-emerald-50 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100'
+            ? 'border-emerald-200 bg-emerald-50/95 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/95 dark:text-emerald-100'
             : toast.type === 'error'
-              ? 'border-red-200 bg-red-50 text-red-950 dark:border-red-800 dark:bg-red-950 dark:text-red-100'
-              : 'border-slate-200 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
+              ? 'border-red-200 bg-red-50/95 text-red-950 dark:border-red-800 dark:bg-red-950/95 dark:text-red-100'
+              : 'border-slate-200 bg-white/95 text-slate-900 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100';
 
         return (
           <div
             key={toast.id}
             role={toast.type === 'error' ? 'alert' : 'status'}
-            className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm shadow-lg ${color}`}
+            className={`pointer-events-auto flex items-center gap-2 rounded-xl border px-3 py-2 text-xs sm:text-sm shadow-lg backdrop-blur-sm ${color}`}
           >
-            <Icon className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="flex-1 space-y-2">
-              <p>{toast.text}</p>
-              {toast.action ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    dismissToast(toast.id);
-                    toast.action?.onClick();
-                  }}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-current/25 bg-white/90 px-3.5 py-2 text-xs font-bold hover:bg-white dark:bg-slate-900/80"
-                >
-                  <RotateCw className="h-3.5 w-3.5" />
-                  {toast.action.label}
-                </button>
-              ) : null}
+            <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <p className="leading-snug">{toast.text}</p>
             </div>
+            {toast.action ? (
+              <button
+                type="button"
+                onClick={() => {
+                  dismissToast(toast.id);
+                  toast.action?.onClick();
+                }}
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-lg border border-current/30 bg-white/90 px-2.5 text-xs font-extrabold hover:bg-white dark:bg-slate-900/80"
+              >
+                <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                {toast.action.label}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => dismissToast(toast.id)}
               aria-label="Dismiss notification"
-              className="flex h-11 w-11 items-center justify-center rounded-lg opacity-70 hover:opacity-100"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg opacity-70 hover:opacity-100"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         );
